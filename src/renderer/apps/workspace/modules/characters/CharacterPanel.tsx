@@ -558,7 +558,12 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
     const hasNoData = !loading && filteredCharacters.length === 0 && groups.length === 0;
 
     return (
-        <div className="h-full flex flex-col" data-panel-id={panelId} onClick={setFocusToPanel}>
+        <div
+            className="h-full flex flex-col"
+            data-panel-id={panelId}
+            data-tour="workspace-characters-panel"
+            onClick={setFocusToPanel}
+        >
             <div className="px-3 py-2 border-b border-edge space-y-3">
                 <SearchBox
                     value={searchQuery}
@@ -571,6 +576,7 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
                     38/38/38/32 - three numbers in a row four buttons long. */}
                 <div className="flex items-center gap-2">
                     <button
+                        data-tour="characters-add"
                         onClick={(event) => { event.stopPropagation(); handleCreateCharacter(); }}
                         className="grid h-9 w-9 shrink-0 cursor-default place-items-center rounded-md border border-primary/30 bg-primary/5 text-primary hover:bg-primary/15 hover:border-primary/50 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                         aria-label={t("characters.panel.addCharacter")}

@@ -119,6 +119,13 @@ export type WindowProps = {
             /** What that server calls itself, for the one line that names it. */
             server: string;
         };
+        /**
+         * The guided tour run this wizard belongs to, when it was opened by the tour.
+         *
+         * Carried on the window rather than read from global state alone so an ordinary wizard
+         * opened while a tour is active in another window does not accidentally join it.
+         */
+        tutorialRunId?: string;
     },
     [WindowAppType.DevMode]: {
         projectPath: string;

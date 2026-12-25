@@ -90,12 +90,11 @@ files:
     to: public
     filter:
       - '**/*'
-# The one thing the patterns above cannot say. node_modules is copied by a
-# separate walker that reads only the `!` patterns from `files` and applies an
-# extension blocklist of its own, so no pattern here can put back a file that
-# list drops - and it drops every `*.a`, which is how @narraleaf/bindings names
-# the precompiled archives a protected game build links against. This hook is
-# the only way to keep them; it explains itself.
+# The private @narraleaf/bindings package ships through extraResources below,
+# whose file matcher does not apply the node_modules extension blocklist. This
+# hook remains a guard for any copy electron-builder still collects from
+# node_modules, where it drops every `*.a` - the extension of the precompiled
+# archives a protected game build links against. It explains itself.
 onNodeModuleFile: ./project/build/keep-precompiled-archives.js
 extraMetadata:
   main: dist/main/index.js
@@ -133,6 +132,14 @@ fileAssociations:
     mimeType: application/x-narraleaf-project-package
     icon: resources/studio-icon/narra
     role: Editor
+# `narraleaf://` links from Team servers and the MCP guide server. Linux builds
+# put every scheme here into the .desktop file's MimeType, and macOS puts them
+# into the bundle's CFBundleURLTypes; registering at runtime alone is not enough
+# for a desktop environment to know Studio owns the scheme before it has run.
+protocols:
+  - name: NarraLeaf Deep Link
+    schemes:
+      - narraleaf
 
 asar: true
 # The in-app game build worker runs electron-builder with Electron's asar fs
@@ -186,6 +193,12 @@ electronFuses:
 # The half that is easy to forget is on the other side: release.yml has to *attach* `*.yml` and
 # `*.blockmap`. Without them the release looks complete and every installed Studio checks forever
 # against a 404.
+# The 1.0.3 static AppImage runtime probes whether the host can sandbox and adds --no-sandbox
+# only when it cannot. The legacy 0.0.0 runtime needs libfuse2 (absent by default on Ubuntu 24.04)
+# and hard-codes --no-sandbox in the desktop entry.
+# The in-app Linux game builder uses this same toolset version (linuxPackage/appImageToolset.ts).
+toolsets:
+  appimage: "1.0.3"
 publish:
   provider: github
   owner: NarraLeaf
@@ -472,6 +485,10 @@ win:
 linux:
   target: AppImage
   icon: resources/studio-icon/narra.png
+  # Match Electron's app_id/WM_CLASS (from desktopName in package.json) to the .desktop entry's
+  # StartupWMClass so GNOME/KDE group the running window under Studio's launcher icon.
+  syncDesktopName: true
+  category: Development
   extraResources:
     - from: ./resources/codesign/linux
       to: resources/codesign/linux

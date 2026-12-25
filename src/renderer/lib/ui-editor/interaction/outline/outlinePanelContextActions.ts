@@ -4,6 +4,7 @@ import type { InputDialog } from "@/lib/components/dialogs";
 import type { BuildOutlineContextMenuInput } from "@/lib/ui-editor/context-menu/types";
 import { uiEditorArrange } from "@/lib/ui-editor/commands/uiEditorArrange";
 import { uiEditorAlign } from "@/lib/ui-editor/commands/uiEditorAlign";
+import { uiEditorAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import {
     uiEditorCopySelection,
     uiEditorCutSelection,
@@ -130,6 +131,9 @@ export function createOutlinePanelMenuActions(params: {
         },
         groupSelection: () => {
             uiEditorGroupSelection(documentService, stateService, surfaceId, menuSel);
+        },
+        autoLayoutSelection: () => {
+            uiEditorAutoLayoutSelection(documentService, stateService, surfaceId, menuSel);
         },
         ungroupSelection: () => {
             uiEditorUngroupSelection(documentService, stateService, surfaceId, menuSel, uiService);

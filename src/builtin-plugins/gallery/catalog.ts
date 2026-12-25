@@ -78,6 +78,10 @@ export type GalleryVariant = {
     voiceUnitId?: string | null;
     /** `voice`: the line text as it read when picked, for a subtitle in the viewer. */
     lineText?: string | null;
+    /** `music`: lyrics shown in the viewer, newlines preserved. */
+    lyrics?: string | null;
+    /** `music`: a short author's note about the track. */
+    annotation?: string | null;
 };
 
 /**
@@ -184,6 +188,11 @@ function readNullableAssetId(value: unknown): string | null {
     return readTrimmedString(value) || null;
 }
 
+/** Multiline prose is kept as written, but whitespace alone carries no content. */
+function readMultilineString(value: unknown): string | null {
+    return typeof value === "string" && value.trim() ? value : null;
+}
+
 function readTimestamp(value: unknown, fallback: number): number {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -230,6 +239,8 @@ function normalizeVariant(raw: unknown, index: number): GalleryVariant | null {
     const durationSec = readPositiveNumber(record.durationSec);
     const voiceUnitId = readNullableAssetId(record.voiceUnitId);
     const lineText = typeof record.lineText === "string" && record.lineText ? record.lineText : null;
+    const lyrics = readMultilineString(record.lyrics);
+    const annotation = readMultilineString(record.annotation);
     // Kind-specific fields are omitted rather than nulled, so a CG variant does
     // not carry four empty audio keys through every projection and save.
     return {
@@ -248,6 +259,8 @@ function normalizeVariant(raw: unknown, index: number): GalleryVariant | null {
         ...(durationSec !== null ? { durationSec } : {}),
         ...(voiceUnitId ? { voiceUnitId } : {}),
         ...(lineText ? { lineText } : {}),
+        ...(lyrics ? { lyrics } : {}),
+        ...(annotation ? { annotation } : {}),
     };
 }
 
@@ -624,6 +637,10 @@ export type GalleryEntryView = {
      * the way a CG row is recognised by its picture. Empty while locked, like the clip.
      */
     lineText: string;
+    /** `music`: the shown track's lyrics. Empty while locked or for other kinds. */
+    lyrics: string;
+    /** `music`: the shown track's annotation. Empty while locked or for other kinds. */
+    annotation: string;
     /** `scene`: where Start Game should replay from. Empty while locked. */
     storyId: string;
     sceneId: string;
@@ -638,7 +655,7 @@ export type GalleryEntryView = {
 export const GALLERY_ROW_FIELDS_BY_KIND: Record<GalleryEntryKind, readonly (keyof GalleryEntryView)[]> = {
     cg: ["name", "image", "unlocked", "variantCount"],
     scene: ["name", "image", "unlocked", "storyId", "sceneId"],
-    music: ["name", "audioAssetId", "durationSec", "unlocked"],
+    music: ["name", "audioAssetId", "durationSec", "lyrics", "annotation", "unlocked"],
     voice: ["name", "voiceUnitId", "lineText", "unlocked"],
 };
 
@@ -661,6 +678,9 @@ export type GalleryVariantView = {
     /** `voice`: unit id and the line text for a subtitle. Empty while locked. */
     voiceUnitId: string;
     lineText: string;
+    /** `music`: lyrics and annotation. Empty while locked. */
+    lyrics: string;
+    annotation: string;
 };
 
 export type GalleryProjectionOptions = {
@@ -686,6 +706,8 @@ export const GALLERY_WORDS_IDS = {
     entryName: (artworkId: string) => `entry.${artworkId}.name`,
     entryDescription: (artworkId: string) => `entry.${artworkId}.description`,
     memberName: (variantId: string) => `member.${variantId}.name`,
+    memberLyrics: (variantId: string) => `member.${variantId}.lyrics`,
+    memberAnnotation: (variantId: string) => `member.${variantId}.annotation`,
     groupName: (groupId: string) => `group.${groupId}.name`,
     lockedNameMask: "lockedNameMask",
 } as const;
@@ -713,6 +735,12 @@ export function galleryWords(data: GalleryStoreData): GalleryWordsEntry[] {
         }
         for (const variant of artwork.variants) {
             out.push({ id: GALLERY_WORDS_IDS.memberName(variant.id), text: variant.name, context: artwork.name });
+            if (variant.lyrics) {
+                out.push({ id: GALLERY_WORDS_IDS.memberLyrics(variant.id), text: variant.lyrics, context: artwork.name });
+            }
+            if (variant.annotation) {
+                out.push({ id: GALLERY_WORDS_IDS.memberAnnotation(variant.id), text: variant.annotation, context: artwork.name });
+            }
         }
     }
     if (data.settings.lockedNameMask) {
@@ -741,6 +769,8 @@ export function localizeGalleryStore(data: GalleryStoreData, words: (id: string,
             variants: artwork.variants.map(variant => ({
                 ...variant,
                 name: words(GALLERY_WORDS_IDS.memberName(variant.id), variant.name),
+                ...(variant.lyrics ? { lyrics: words(GALLERY_WORDS_IDS.memberLyrics(variant.id), variant.lyrics) } : {}),
+                ...(variant.annotation ? { annotation: words(GALLERY_WORDS_IDS.memberAnnotation(variant.id), variant.annotation) } : {}),
             })),
         })),
         settings: {
@@ -829,6 +859,8 @@ export function projectGalleryEntries(
             durationSec: isUnlocked ? cover?.durationSec ?? 0 : 0,
             voiceUnitId: isUnlocked ? cover?.voiceUnitId ?? "" : "",
             lineText: isUnlocked ? cover?.lineText ?? "" : "",
+            lyrics: isUnlocked ? cover?.lyrics ?? "" : "",
+            annotation: isUnlocked ? cover?.annotation ?? "" : "",
             storyId: isUnlocked ? artwork.scene?.storyId ?? "" : "",
             sceneId: isUnlocked ? artwork.scene?.sceneId ?? "" : "",
             startBlockId: isUnlocked ? artwork.scene?.startBlockId ?? "" : "",
@@ -873,6 +905,8 @@ export function projectGalleryVariants(
             durationSec: isUnlocked ? variant.durationSec ?? 0 : 0,
             voiceUnitId: isUnlocked ? variant.voiceUnitId ?? "" : "",
             lineText: isUnlocked ? variant.lineText ?? "" : "",
+            lyrics: isUnlocked ? variant.lyrics ?? "" : "",
+            annotation: isUnlocked ? variant.annotation ?? "" : "",
         });
     }
     return views;

@@ -32,6 +32,8 @@ interface ProjectStepProps {
      * names the server in its place.
      */
     versionControlSettled?: boolean;
+    /** Guided tour lock: version control stays enabled so the tour can restore the project. */
+    tutorialActive?: boolean;
 }
 
 /**
@@ -62,6 +64,7 @@ export function ProjectStep({
     onSelectDirectory,
     isSelectingDirectory,
     versionControlSettled = false,
+    tutorialActive = false,
 }: ProjectStepProps) {
     const { t } = useTranslation();
     const [appIdError, setAppIdError] = useState("");
@@ -74,21 +77,30 @@ export function ProjectStep({
         // Removed rather than shown disabled: `Select` has no per-option disabled state, and a
         // choice that cannot be taken is not information the author of a new project needs -
         // the line under the field says why it is missing.
-        .filter(option => option.value !== "lore" || versioningOffered)
+        .filter(option => option.value !== "lore" || versioningOffered || tutorialActive)
         .map(option => ({
             ...option,
             label: option.labelKey ? t(option.labelKey) : option.label,
         }));
 
-    // Nobody can create a repository on this host, so the field must not be left saying it
-    // will. Written back into the wizard's own data instead of only being displayed as `none`,
-    // because `ProjectService.createProject` reads that data and not this render.
+    // Nobody can create a repository on this host, so the ordinary wizard must not leave the field
+    // saying it will. Written back into the wizard's own data instead of only being displayed as
+    // `none`, because `ProjectService.createProject` reads that data and not this render. The
+    // guided tour is the exception: it always creates a versioned project so it can be restored.
     useEffect(() => {
+        if (tutorialActive) {
+            // The tour creates a versioned project even on a host whose probe says otherwise:
+            // its final offer can only restore the project through version history.
+            if (projectData.versionControl !== "lore") {
+                updateProjectData({ versionControl: "lore" });
+            }
+            return;
+        }
         if (versionControlSettled) return;
         if (vcsAvailability && !vcsAvailability.available && projectData.versionControl !== "none") {
             updateProjectData({ versionControl: "none" });
         }
-    }, [versionControlSettled, vcsAvailability, projectData.versionControl, updateProjectData]);
+    }, [tutorialActive, versionControlSettled, vcsAvailability, projectData.versionControl, updateProjectData]);
 
     const handleAppIdChange = (value: string) => {
         updateAppId(value);
@@ -102,58 +114,60 @@ export function ProjectStep({
     };
 
     return (
-        <div className="h-full overflow-y-auto p-5">
+        <div className="h-full overflow-y-auto p-5" data-tour="wizard-project-form">
             <div className="max-w-xl space-y-4">
-                <InputGroup label={t("wizard.project.name")} required>
-                    <Input
-                        autoFocus
-                        placeholder={t("wizard.project.namePlaceholder")}
-                        value={projectData.name}
-                        onChange={event => updateProjectName(event.target.value)}
-                    />
-                </InputGroup>
+                <div className="space-y-4" data-tour="wizard-project">
+                    <InputGroup label={t("wizard.project.name")} required>
+                        <Input
+                            autoFocus
+                            placeholder={t("wizard.project.namePlaceholder")}
+                            value={projectData.name}
+                            onChange={event => updateProjectName(event.target.value)}
+                        />
+                    </InputGroup>
 
-                <InputGroup
-                    label={t("wizard.fields.appId")}
-                    required
-                    error={appIdError || (appIdTakenBy !== null ? t("wizard.project.appIdInUse", { name: appIdTakenBy }) : "")}
-                    helper={t("wizard.project.appIdHelper")}
-                >
-                    <Input
-                        placeholder={t("wizard.project.appIdPlaceholder")}
-                        value={projectData.appId}
-                        onChange={event => handleAppIdChange(event.target.value)}
-                        variant={appIdError || appIdTakenBy !== null ? "error" : "default"}
-                        pattern="[a-z0-9-]*"
-                    />
-                </InputGroup>
+                    <InputGroup
+                        label={t("wizard.fields.appId")}
+                        required
+                        error={appIdError || (appIdTakenBy !== null ? t("wizard.project.appIdInUse", { name: appIdTakenBy }) : "")}
+                        helper={t("wizard.project.appIdHelper")}
+                    >
+                        <Input
+                            placeholder={t("wizard.project.appIdPlaceholder")}
+                            value={projectData.appId}
+                            onChange={event => handleAppIdChange(event.target.value)}
+                            variant={appIdError || appIdTakenBy !== null ? "error" : "default"}
+                            pattern="[a-z0-9-]*"
+                        />
+                    </InputGroup>
 
-                <InputGroup
-                    label={t("wizard.fields.location")}
-                    required
-                    error={validationErrors.location || validationErrors.directory}
-                    helper={isValidatingDirectory
-                        ? t("wizard.project.validatingDirectory")
-                        : (directoryValidation && !directoryValidation.exists
-                            ? t("wizard.project.directoryWillBeCreated")
-                            : undefined)}
-                >
-                    <Input
-                        placeholder={t("wizard.project.locationPlaceholder")}
-                        value={projectData.location}
-                        onChange={event => onLocationChange(event.target.value)}
-                        onBlur={onLocationBlur}
-                        onFocus={onLocationFocus}
-                        disabled={isValidatingDirectory}
-                        rightIcon={<FolderOpen className="h-4 w-4" />}
-                        rightIconLabel={t("wizard.project.browseLocation")}
-                        onRightIconClick={() => {
-                            if (!isSelectingDirectory && !isValidatingDirectory) {
-                                void onSelectDirectory();
-                            }
-                        }}
-                    />
-                </InputGroup>
+                    <InputGroup
+                        label={t("wizard.fields.location")}
+                        required
+                        error={validationErrors.location || validationErrors.directory}
+                        helper={isValidatingDirectory
+                            ? t("wizard.project.validatingDirectory")
+                            : (directoryValidation && !directoryValidation.exists
+                                ? t("wizard.project.directoryWillBeCreated")
+                                : undefined)}
+                    >
+                        <Input
+                            placeholder={t("wizard.project.locationPlaceholder")}
+                            value={projectData.location}
+                            onChange={event => onLocationChange(event.target.value)}
+                            onBlur={onLocationBlur}
+                            onFocus={onLocationFocus}
+                            disabled={isValidatingDirectory}
+                            rightIcon={<FolderOpen className="h-4 w-4" />}
+                            rightIconLabel={t("wizard.project.browseLocation")}
+                            onRightIconClick={() => {
+                                if (!isSelectingDirectory && !isValidatingDirectory) {
+                                    void onSelectDirectory();
+                                }
+                            }}
+                        />
+                    </InputGroup>
+                </div>
 
                 {!versionControlSettled && <InputGroup
                     label={t("wizard.fields.versionControl")}
@@ -168,7 +182,10 @@ export function ProjectStep({
                     <Select
                         options={localizedVersionControlOptions}
                         value={projectData.versionControl}
-                        onChange={value => updateProjectData({ versionControl: value as VersionControlChoice })}
+                        onChange={value => {
+                            if (!tutorialActive) updateProjectData({ versionControl: value as VersionControlChoice });
+                        }}
+                        disabled={tutorialActive}
                         fullWidth
                         ariaLabel={t("wizard.fields.versionControl")}
                     />

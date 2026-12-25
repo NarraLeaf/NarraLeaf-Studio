@@ -164,6 +164,7 @@ describe("what the model is sent", () => {
         const text = message && message.role === "tool" ? message.results[0].content.map(piece => (piece.type === "text" ? piece.text : "")).join("") : "";
         expect(text.length).toBeLessThan(long.length);
         expect(text).toMatch(/Call the tool again with a narrower request/);
+        expect(messagesForRequest(sent)).toEqual(sent);
     });
 
     it("keeps the two most recent screenshots and stands the rest in for text", () => {
@@ -176,6 +177,32 @@ describe("what the model is sent", () => {
         expect(images.map(piece => (piece.type === "image" ? piece.data : ""))).toEqual(["b", "c"]);
         const first = sent[0];
         expect(first && first.role === "tool" && first.results[0].content.some(piece => piece.type === "text" && /screenshot was left out/.test(piece.text))).toBe(true);
+    });
+
+    it("keeps quoted workspace references with the author's message", async () => {
+        const reference = {
+            kind: "scene" as const,
+            name: "Corridor",
+            subtitle: "Starfall",
+            path: "story:story-1/scene:scene-1",
+            storyId: "story-1",
+            sceneId: "scene-1",
+        };
+        const { provider, requests } = scriptedProvider([turn([text("Done.")])]);
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages,
+            text: "go",
+            references: [reference],
+            signal: new AbortController().signal,
+            onView: () => undefined,
+            titleOf: name => name,
+        });
+        expect(requests[0].messages[0]).toEqual({ role: "user", text: "go", references: [reference] });
     });
 });
 

@@ -116,6 +116,10 @@ export const actions = {
             label: "開啟歡迎頁",
             tooltip: "開啟歡迎介面"
         },
+        tutorial: {
+            label: "開啟新手引導",
+            tooltip: "一步一步認識基礎操作"
+        },
         about: {
             label: "關於",
             tooltip: "關於 NarraLeaf Studio"

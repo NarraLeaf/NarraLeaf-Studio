@@ -28,6 +28,10 @@
  * hook before applying the extension list). It is deliberately narrow - the
  * defaults are worth keeping for every other package, and for every other part
  * of this one.
+ *
+ * Official Studio stages the private package under resources/private-bindings,
+ * which extraResources copies without this node_modules blocklist. This hook
+ * remains for any copy electron-builder collects from node_modules.
  */
 
 const path = require('path');

@@ -9,7 +9,7 @@ import {
 } from "@shared/types/assetCompression";
 import { splitAssetStorageId } from "@shared/utils/assetStorageId";
 import { characterAvatarAssetId } from "@shared/utils/characterAvatar";
-import { optimizeProjectImages } from "./optimizeAssetImages";
+import { imageEncodeMemoryBudget, optimizeProjectImages } from "./optimizeAssetImages";
 import type { WebImageCodec, WebImageEncodeRequest, WebImageEncodeResult } from "./webImageCodec";
 
 const ASSET_A = "3f2a1c04-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
@@ -775,5 +775,20 @@ describe("optimizeProjectImages, several images at once", () => {
             images: Object.fromEntries(Object.entries(result.images).map(([id, image]) => [id, { ...image, path: path.basename(image.path) }])),
         });
         expect(shape(parallel)).toEqual(shape(serial));
+    });
+});
+
+describe("imageEncodeMemoryBudget", () => {
+    const MiB = 1024 * 1024;
+    const GiB = 1024 * MiB;
+
+    it("scales down with free memory instead of pinning a gigabyte floor", () => {
+        expect(imageEncodeMemoryBudget(2 * GiB)).toBe(512 * MiB);
+        expect(imageEncodeMemoryBudget(512 * MiB)).toBe(256 * MiB);
+        expect(imageEncodeMemoryBudget(0)).toBe(256 * MiB);
+    });
+
+    it("caps at three gigabytes when plenty is free", () => {
+        expect(imageEncodeMemoryBudget(32 * GiB)).toBe(3 * GiB);
     });
 });

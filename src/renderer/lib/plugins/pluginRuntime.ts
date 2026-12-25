@@ -2,6 +2,7 @@ import { registerPluginUIStructs } from "@shared/types/ui-editor/builtinStructs"
 import { getInterface } from "@/lib/app/bridge";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { loadFramedPlugin } from "./realm/framedPlugin";
+import { workspaceTabs } from "./realm/hostTabs";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
@@ -18,6 +19,8 @@ import {
     type PluginBlueprintNodeDef,
     type PluginCleanup,
     type PluginMessageBundle,
+    type PluginReference,
+    type PluginReferenceCandidate,
     type PluginTranslator,
     type PluginVoiceUnitEntry,
     type PluginWidgetTypeInfo,
@@ -28,7 +31,7 @@ import type {
     RuntimePluginLogLevel,
 } from "@/lib/ui-editor/runtime/plugins/runtimePluginApi";
 import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimePluginHost";
-import { i18nStore } from "@/lib/i18n/store";
+import { i18nStore, translate } from "@/lib/i18n";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
 import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
@@ -69,6 +72,14 @@ import { projectHistoryScope } from "@/lib/workspace/services/history/historySco
 import { pluginAgentToolRegistry } from "@/lib/workspace/services/agent/pluginToolRegistry";
 import { createPluginAgentFacade } from "./pluginAgentTools";
 import { inlineTextEffectRegistry, normalizeInlineTextEffectDef } from "./inlineTextEffectRegistry";
+import { editorSubjectOf } from "@/apps/workspace/modules/lint/problemsScope";
+import { isTextEditableAsset } from "@/apps/workspace/modules/assets/editors/text/textEditableFiles";
+import { blueprintListCommand } from "@/lib/agent-core";
+import { blueprintDisplayName } from "@shared/types/ui-editor/ownerLabels";
+import { categoryOfAssetType } from "@/lib/workspace/services/assets/assetTypes";
+import type { Asset } from "@/lib/workspace/services/assets/types";
+import type { EditorTab } from "@/lib/workspace/services/ui/types";
+import { subscribeWorkspaceReferenceQuote } from "./workspaceReferenceBridge";
 
 type PluginModule = {
     default?: unknown;
@@ -271,8 +282,9 @@ async function runPluginEntry(
     app: PluginApp,
 ): Promise<RunningPluginEntry> {
     if (descriptor.frameUrl) {
+        const ui = ctx.services.get<UIService>(Services.UI);
         const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
-        const uiStore = ctx.services.get<UIService>(Services.UI).getStore();
+        const uiStore = ui.getStore();
         const framed = await loadFramedPlugin({
             app,
             frameUrl: descriptor.frameUrl,
@@ -281,10 +293,22 @@ async function runPluginEntry(
             log: (level, message) => {
                 (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
             },
-            tabs: {
-                isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
-                close: tabId => uiStore.closeEditorTab(tabId),
+            panels: {
+                getVisibility: () => ui.panels.getVisibility(),
+                onChange: listener => {
+                    const offVisibility = ui.getEvents().on("panelVisibilityChanged", () => listener());
+                    const offState = ui.getEvents().on("stateChanged", change => {
+                        if (change.panelVisibility) {
+                            listener();
+                        }
+                    });
+                    return () => {
+                        offVisibility();
+                        offState();
+                    };
+                },
             },
+            tabs: workspaceTabs(uiStore),
             // The catalogue is too large to compare on every exchange, so its changes are
             // announced. `groupsUpdated` among them: it is all that is said when the whole library
             // is read again from disk - a version restored, a past one opened.
@@ -707,6 +731,267 @@ export function createPluginApp(
     const freeze = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze);
     const workspaceReload = ctx.services.get<WorkspaceReloadService>(Services.WorkspaceReload);
     const uiEditorState = ctx.services.get<UIEditorStateService>(Services.UIEditorState);
+
+    const referenceSignature = (reference: PluginReference | null): string =>
+        reference ? JSON.stringify(reference) : "null";
+
+    /** The focused editor tab, tolerating a partial UI service in tests and early startup. */
+    const currentEditorTab = (): EditorTab | null =>
+        typeof ui.editor?.getActive === "function" ? ui.editor.getActive() : null;
+
+    const activeReferenceOf = (tab: EditorTab | null): PluginReference | null => {
+        if (!tab) {
+            return null;
+        }
+        const subject = editorSubjectOf(tab);
+        if (!subject) {
+            return null;
+        }
+        const payload = tab.payload && typeof tab.payload === "object"
+            ? tab.payload as Record<string, unknown>
+            : null;
+        const payloadAsset = payload && typeof payload.asset === "object" && payload.asset !== null
+            ? payload.asset as Asset<AssetType, AssetSource>
+            : undefined;
+        const title = tab.title.trim();
+        switch (subject.kind) {
+            case "storyScene": {
+                const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+                const storyName = stories.find(entry => entry.id === subject.storyId)?.name;
+                const sceneName = title || subject.sceneId;
+                return {
+                    kind: "scene",
+                    name: sceneName,
+                    ...(storyName ? { subtitle: storyName, storyName } : {}),
+                    storyId: subject.storyId,
+                    sceneId: subject.sceneId,
+                    sceneName,
+                    path: `story:${subject.storyId}/scene:${subject.sceneId}`,
+                };
+            }
+            case "story": {
+                const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+                const storyName = title || stories.find(entry => entry.id === subject.storyId)?.name || subject.storyId;
+                return {
+                    kind: "story",
+                    name: storyName,
+                    storyId: subject.storyId,
+                    storyName,
+                    path: `story:${subject.storyId}`,
+                };
+            }
+            case "surface": {
+                let name = "";
+                try {
+                    name = uiDocument.getDocument().surfaces.find(surface => surface.id === subject.surfaceId)?.name ?? "";
+                } catch {
+                    // The document may not be loaded yet during recovery; the tab title still locates it.
+                }
+                name ||= title;
+                return {
+                    kind: "surface",
+                    name: name || subject.surfaceId,
+                    surfaceId: subject.surfaceId,
+                    path: `ui:surface/${subject.surfaceId}`,
+                };
+            }
+            case "component": {
+                let name = "";
+                try {
+                    name = uiDocument.getDocument().components?.find(component => component.id === subject.componentId)?.name ?? "";
+                } catch {
+                    // Same as above: the id is still a usable locator.
+                }
+                name ||= title;
+                return {
+                    kind: "component",
+                    name: name || subject.componentId,
+                    componentId: subject.componentId,
+                    path: `ui:component/${subject.componentId}`,
+                };
+            }
+            case "blueprint": {
+                let name = "";
+                try {
+                    const blueprint = localBlueprint.getBlueprintDocument().blueprints[subject.blueprintId];
+                    name = blueprint ? blueprintDisplayName(blueprint, translate) : "";
+                } catch {
+                    // Fall back to the tab title or id if the graph document is not ready.
+                }
+                name ||= title;
+                return {
+                    kind: "blueprint",
+                    name: name || subject.blueprintId,
+                    blueprintId: subject.blueprintId,
+                    path: `blueprint:${subject.blueprintId}`,
+                };
+            }
+            case "character": {
+                let name = "";
+                try {
+                    const character = ctx.services.get<CharacterService>(Services.Character)?.getCharacter(subject.characterId);
+                    name = character?.profile.getName() ?? "";
+                } catch {
+                    // The cast may be unavailable in recovery; fall back to the tab title or id.
+                }
+                name ||= title;
+                return {
+                    kind: "character",
+                    name: name || subject.characterId,
+                    characterId: subject.characterId,
+                    path: `character:${subject.characterId}`,
+                };
+            }
+            case "asset": {
+                const isText = tab.id.startsWith("narraleaf-studio:assets:text-editor-")
+                    || (payloadAsset ? isTextEditableAsset(payloadAsset) : false);
+                const previewType = /^narraleaf-studio:assets:([a-z]+)-preview-/.exec(tab.id)?.[1];
+                const assetType = payloadAsset?.type ?? (isText ? AssetType.Other : previewType);
+                return {
+                    kind: isText ? "text" : "asset",
+                    name: payloadAsset?.name || title || subject.assetId,
+                    assetId: subject.assetId,
+                    ...(assetType ? { assetType } : {}),
+                    path: `asset:${assetType ?? "unknown"}/${subject.assetId}`,
+                };
+            }
+        }
+    };
+
+    const assetFolderName = (asset: Asset<AssetType, AssetSource>): string | undefined => {
+        if (!asset.groupId) {
+            return undefined;
+        }
+        try {
+            const groups = assets.getGroupAssetsManager().getGroups(categoryOfAssetType(asset.type));
+            return groups.find(group => group.id === asset.groupId)?.name;
+        } catch {
+            return undefined;
+        }
+    };
+
+    const listReferenceCandidates = async (): Promise<PluginReferenceCandidate[]> => {
+        const out: PluginReferenceCandidate[] = [];
+        const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+        for (const entry of stories) {
+            out.push({
+                key: `story:${entry.id}`,
+                kind: "story",
+                name: entry.name || entry.id,
+                storyId: entry.id,
+                storyName: entry.name,
+                path: `story:${entry.id}`,
+            });
+            if (typeof story?.loadStory !== "function") {
+                continue;
+            }
+            let document: Awaited<ReturnType<StoryService["loadStory"]>>;
+            try {
+                document = await story.loadStory(entry.id);
+            } catch {
+                continue;
+            }
+            for (const sceneId of listSceneIdsInDocumentOrder(document)) {
+                const scene = document.scenes[sceneId];
+                if (!scene) {
+                    continue;
+                }
+                const sceneName = scene.name || scene.runtimeName || scene.id;
+                out.push({
+                    key: `scene:${entry.id}:${scene.id}`,
+                    kind: "scene",
+                    name: sceneName,
+                    subtitle: entry.name,
+                    storyId: entry.id,
+                    storyName: entry.name,
+                    sceneId: scene.id,
+                    sceneName,
+                    path: `story:${entry.id}/scene:${scene.id}`,
+                });
+            }
+        }
+
+        try {
+            const document = uiDocument.getDocument();
+            for (const surface of document.surfaces) {
+                out.push({
+                    key: `surface:${surface.id}`,
+                    kind: "surface",
+                    name: surface.name || surface.id,
+                    surfaceId: surface.id,
+                    path: `ui:surface/${surface.id}`,
+                });
+            }
+            for (const component of document.components ?? []) {
+                out.push({
+                    key: `component:${component.id}`,
+                    kind: "component",
+                    name: component.name || component.id,
+                    componentId: component.id,
+                    path: `ui:component/${component.id}`,
+                });
+            }
+        } catch {
+            // A recovery window may not have a readable interface document.
+        }
+
+        try {
+            const document = localBlueprint.getBlueprintDocument();
+            const listed = blueprintListCommand(document, { withGraphs: true, json: true });
+            const rows = JSON.parse(listed.out[0] ?? "[]") as Array<{ id: string; name: string }>;
+            for (const row of rows) {
+                const blueprint = document.blueprints[row.id];
+                out.push({
+                    key: `blueprint:${row.id}`,
+                    kind: "blueprint",
+                    name: blueprint ? blueprintDisplayName(blueprint, translate) : row.name || row.id,
+                    blueprintId: row.id,
+                    path: `blueprint:${row.id}`,
+                });
+            }
+        } catch {
+            // Blueprints are optional while the project is still starting up.
+        }
+
+        try {
+            const characters = ctx.services.get<CharacterService>(Services.Character);
+            for (const character of characters?.listCharacter() ?? []) {
+                const profile = character.profile.getProfile();
+                out.push({
+                    key: `character:${profile.id}`,
+                    kind: "character",
+                    name: profile.name || profile.id,
+                    characterId: profile.id,
+                    path: `character:${profile.id}`,
+                });
+            }
+        } catch {
+            // The cast service may be unavailable in recovery.
+        }
+
+        try {
+            const map = assets.getAssets();
+            for (const records of Object.values(map)) {
+                for (const asset of Object.values(records) as Asset<AssetType, AssetSource>[]) {
+                    const isText = isTextEditableAsset(asset);
+                    const folder = assetFolderName(asset);
+                    out.push({
+                        key: `asset:${asset.type}:${asset.id}`,
+                        kind: isText ? "text" : "asset",
+                        name: asset.name || asset.id,
+                        ...(folder ? { subtitle: folder } : {}),
+                        assetId: asset.id,
+                        assetType: asset.type,
+                        path: `asset:${asset.type}/${asset.id}`,
+                    });
+                }
+            }
+        } catch {
+            // An empty asset map is the right answer before the library loads.
+        }
+
+        return out;
+    };
     // One per plugin, shared by every node it registers - the runtime loader
     // hands a node's execute the same `game` object `setup(app)` received.
     const nodeGame = createEditorRuntimePluginGame(descriptor);
@@ -1035,6 +1320,10 @@ export function createPluginApp(
                 panels: {
                     register: panel => registerPanel(panel as PanelDefinition),
                     registerMany: panels => combine(panels.map(panel => registerPanel(panel as PanelDefinition))),
+                    show: panelId => ui.panels.show(panelId),
+                    hide: panelId => ui.panels.hide(panelId),
+                    toggle: panelId => ui.panels.toggle(panelId),
+                    isVisible: panelId => ui.panels.isVisible(panelId),
                 },
                 actions: {
                     register: registerAction,
@@ -1200,6 +1489,33 @@ export function createPluginApp(
                         return trackReturn(story.registerPluginAction(registration, descriptor.plugin.id));
                     })),
                 },
+            },
+            references: {
+                list: listReferenceCandidates,
+                active: () => activeReferenceOf(currentEditorTab()),
+                onActiveChange: listener => {
+                    const events = ui.getEvents?.();
+                    if (!events) {
+                        return () => undefined;
+                    }
+                    let last = referenceSignature(activeReferenceOf(currentEditorTab()));
+                    const notify = () => {
+                        const next = activeReferenceOf(currentEditorTab());
+                        const signature = referenceSignature(next);
+                        if (signature === last) {
+                            return;
+                        }
+                        last = signature;
+                        listener(next);
+                    };
+                    const unsubscribeLayout = events.on("editorLayoutChanged", notify);
+                    const unsubscribeActivated = events.on("editorTabActivatedInGroup", notify);
+                    return trackReturn(() => {
+                        unsubscribeLayout();
+                        unsubscribeActivated();
+                    });
+                },
+                onQuote: listener => trackReturn(subscribeWorkspaceReferenceQuote(ctx, listener)),
             },
             voice: {
                 /**

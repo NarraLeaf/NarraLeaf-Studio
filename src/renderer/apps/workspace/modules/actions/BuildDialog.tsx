@@ -272,6 +272,8 @@ export function BuildDialogContent({
     onCancel,
     runPreflight,
     onCreateDistributionKey,
+    tutorial = false,
+    onTutorialCommit,
 }: {
     info: BuildDialogInfo;
     initialState: BuildDialogState;
@@ -330,6 +332,14 @@ export function BuildDialogContent({
      * already told the author why. Absent, the notice asking for a key is shown without a button.
      */
     onCreateDistributionKey?: () => Promise<boolean>;
+    /**
+     * Tutorial mode. The dialog still documents the build settings, but committing it ends the
+     * tutorial instead of starting a build: no build configuration is written and no artifacts are
+     * produced. See {@link BuildDialogOpenOptions}.
+     */
+    tutorial?: boolean;
+    /** Called when the tutorial's Start Build ends the tour; no build is started. */
+    onTutorialCommit?: () => void;
 }) {
     const { t, locale } = useTranslation();
     const [state, setState] = useState<BuildDialogState>(initialState);
@@ -591,6 +601,13 @@ export function BuildDialogContent({
     const blocking = useMemo(() => findings.filter(f => f.severity === "error"), [findings]);
 
     const commit = () => {
+        // The tour's last step ends here. Intercepted before the blocking check: this is not a
+        // build, so neither a finding nor anything else may keep the author in the tutorial.
+        if (tutorial) {
+            onTutorialCommit?.();
+            onCancel();
+            return;
+        }
         // Never a disabled button: a build that cannot run sends the user to the
         // reason instead of going grey and silent.
         if (blocking.length > 0) {
@@ -606,7 +623,16 @@ export function BuildDialogContent({
         // Negative margins undo DialogContainer's content padding so the rail and
         // footer meet the dialog edges; the footer lives here because
         // dialogs.show snapshots `buttons` and could not follow preflight state.
-        <div className="-mx-6 -my-4 flex flex-col text-sm">
+        <div className="-mx-6 -my-4 flex flex-col text-sm" data-tour="build-dialog" data-build-page={page}>
+            {tutorial ? (
+                <div
+                    role="status"
+                    data-tour="build-tutorial-notice"
+                    className="border-b border-edge bg-primary/10 px-6 py-2 text-xs leading-relaxed text-fg"
+                >
+                    {t("tutorial.build.notice")}
+                </div>
+            ) : null}
             <div className="flex h-96 items-stretch">
                 <nav className="w-32 shrink-0 space-y-0.5 border-r border-edge p-2">
                     {pages.map(id => (
@@ -716,7 +742,7 @@ export function BuildDialogContent({
                     {t("common.cancel")}
                 </Button>
                 {isLastPage ? (
-                    <Button variant="primary" onClick={commit}>
+                    <Button variant="primary" onClick={commit} data-tour="build-start">
                         {t("build.dialog.start")}
                     </Button>
                 ) : (
@@ -1800,19 +1826,33 @@ export function OutputSection({
  */
 let buildDialogOpening = false;
 
-export async function openBuildDialog(workspace: Workspace): Promise<void> {
+/** Options for opening the build dialog, beyond the project it reads. */
+export type BuildDialogOpenOptions = {
+    /**
+     * Tutorial mode: the dialog documents the build settings and ends when Start Build is pressed,
+     * without writing the build configuration, opening the console, or starting a build.
+     */
+    tutorial?: boolean;
+    /** The page to open on; overrides the parked draft's page and the default first page. */
+    initialPage?: BuildDialogPage;
+    /** Called when the tutorial's Start Build ends the tour; no build is started. */
+    onTutorialCommit?: () => void;
+};
+
+export async function openBuildDialog(workspace: Workspace, options?: BuildDialogOpenOptions): Promise<void> {
     if (buildDialogOpening) {
         return;
     }
     buildDialogOpening = true;
     try {
-        await openBuildDialogNow(workspace);
+        await openBuildDialogNow(workspace, options);
     } finally {
         buildDialogOpening = false;
     }
 }
 
-async function openBuildDialogNow(workspace: Workspace): Promise<void> {
+async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpenOptions): Promise<void> {
+    const tutorial = options?.tutorial === true;
     const context = workspace.getContext();
     const services = context.services;
     const uiService = services.get<UIService>(Services.UI);
@@ -1949,7 +1989,7 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     let request: GameBuildRequest = stateToRequest(initialState);
     // The dialog clamps this to a page it is actually showing, which is where the list of variants
     // is in hand.
-    let page: BuildDialogPage = draft?.page ?? "variant";
+    let page: BuildDialogPage = options?.initialPage ?? draft?.page ?? "variant";
 
     const dialogId = uiService.dialogs.show({
         title: translate("build.dialog.title"),
@@ -2052,6 +2092,8 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
                 // Project ▸ Project's own action, so the key is minted, written and reported the one
                 // way. The panel follows the manifest, so it shows the key the moment this lands.
                 onCreateDistributionKey={async () => Boolean(await rotateDistributionKey(projectService, uiService))}
+                tutorial={tutorial}
+                onTutorialCommit={options?.onTutorialCommit}
             />
         ),
     });

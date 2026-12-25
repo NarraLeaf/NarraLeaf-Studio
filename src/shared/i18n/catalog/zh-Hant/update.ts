@@ -39,6 +39,7 @@ export const update = {
     unsupported: {
         macos: "此版本的 Studio 無法自行安裝更新。請下載新版本並取代應用程式一次，此後的更新將自動安裝",
         macosLocation: "Studio 無法在目前位置取代自身。請將 NarraLeaf Studio 移至「應用程式」資料夾後重新開啟",
+        linuxAppImage: "Studio 只有在從可寫入資料夾中的 AppImage 執行時，才能自動安裝更新。請將 AppImage 移至可寫入的資料夾後重新開啟，或從發佈頁下載新版本",
         development: "開發版本無法自行更新",
         platform: "此版本無法自行安裝更新。請從發佈頁下載新版本"
     },

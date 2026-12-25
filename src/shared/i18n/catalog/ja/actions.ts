@@ -122,6 +122,10 @@ export const actions = {
             label: "ようこそページを開く",
             tooltip: "ようこそ画面を開く",
         },
+        tutorial: {
+            label: "チュートリアルを開く",
+            tooltip: "基本操作を順番に確認する",
+        },
         about: {
             label: "このアプリについて",
             tooltip: "NarraLeaf Studio について",

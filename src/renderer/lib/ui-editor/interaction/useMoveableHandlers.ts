@@ -30,6 +30,7 @@ import {
 } from "./utils";
 import { createGestureDeadzone, type GestureDeadzone } from "./gestureDeadzone";
 import { applyLockedAspectToResizePreview } from "@/lib/ui-editor/layout/aspectRatioLock";
+import { hasDynamicAutoLayoutSizing, normalizeUILayoutSizing } from "@/lib/ui-editor/layout/autoLayout";
 import { isUIElementFlowLayoutChild, type UIDocument, type UILayout } from "@shared/types/ui-editor/document";
 import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import { UIEditorStateService } from "@/lib/workspace/services/ui-editor/UIEditorStateService";
@@ -66,6 +67,29 @@ type ResizeStartEntry = {
     aspectInitialSx: number;
     aspectInitialSy: number;
 };
+
+/** Inline styles a dynamic-size element had before a resize preview borrowed its size controls. */
+type ResizeOriginalStyle = {
+    width: string;
+    height: string;
+    flexGrow: string;
+    flexShrink: string;
+    flexBasis: string;
+    alignSelf: string;
+    minWidth: string;
+    minHeight: string;
+};
+
+function restoreResizeStyle(target: HTMLElement, style: ResizeOriginalStyle): void {
+    target.style.width = style.width;
+    target.style.height = style.height;
+    target.style.flexGrow = style.flexGrow;
+    target.style.flexShrink = style.flexShrink;
+    target.style.flexBasis = style.flexBasis;
+    target.style.alignSelf = style.alignSelf;
+    target.style.minWidth = style.minWidth;
+    target.style.minHeight = style.minHeight;
+}
 
 function setImagePreviewFlipVars(target: HTMLElement, flipX: number, flipY: number) {
     target.style.setProperty("--nl-image-drag-flip-x", String(flipX));
@@ -258,6 +282,7 @@ export function useMoveableHandlers({
     const dragDeltaCache = useRef<Map<string, [number, number]>>(new Map());
     const resizeCache = useRef<Map<string, ResizeCacheEntry>>(new Map());
     const resizeStartCache = useRef<Map<string, ResizeStartEntry>>(new Map());
+    const resizeOriginalStyleCache = useRef<Map<string, ResizeOriginalStyle>>(new Map());
     const rotateCache = useRef<Map<string, number>>(new Map());
     const snapLinesCacheRef = useRef<SnapGuideLine[]>([]);
     // Moveable runs one able at a time, so drag, resize and rotate can share a single deadzone.
@@ -487,6 +512,23 @@ export function useMoveableHandlers({
             if (cached?.height !== undefined) {
                 patch.height = Math.max(1, wholePixel(Math.abs(cached.height)));
             }
+            // Dragging a Hug/Fill edge is how Figma switches that axis to a fixed size. Only the
+            // axis whose rendered size actually changed becomes fixed, so resizing a wide Hug frame
+            // horizontally leaves its height hugging its contents.
+            if (element && initialLayout) {
+                if (
+                    cached?.width !== undefined
+                    && Math.abs(Math.abs(cached.width) - Math.abs(initialLayout.width)) > 0.01
+                ) {
+                    patch.widthSizing = "fixed";
+                }
+                if (
+                    cached?.height !== undefined
+                    && Math.abs(Math.abs(cached.height) - Math.abs(initialLayout.height)) > 0.01
+                ) {
+                    patch.heightSizing = "fixed";
+                }
+            }
             if (!isFlowChild && cached?.x !== undefined) {
                 patch.x = wholePixel(cached.x);
             } else if (!isFlowChild && initialLayout) {
@@ -518,18 +560,31 @@ export function useMoveableHandlers({
                     imageFlipPatches[elementId] = nextProps;
                 }
             }
+            const originalStyle = resizeOriginalStyleCache.current.get(elementId);
+            resizeOriginalStyleCache.current.delete(elementId);
             layoutCache.current.delete(elementId);
             resizeCache.current.delete(elementId);
             resizeStartCache.current.delete(elementId);
             dragDeltaCache.current.delete(elementId);
             clearImagePreviewFlipVars(target);
             applyFinalTransform(target, initialLayout?.rotation);
+            if (originalStyle && isHTMLElement(target)) {
+                restoreResizeStyle(target, originalStyle);
+            }
             if (patch.width !== undefined || patch.height !== undefined) {
                 const finalWidth = patch.width ?? (initialLayout ? Math.abs(initialLayout.width) : 0);
                 const finalHeight = patch.height ?? (initialLayout ? Math.abs(initialLayout.height) : 0);
-                target.style.width = `${finalWidth}px`;
-                target.style.height = `${finalHeight}px`;
-            } else {
+                // A non-resized dynamic axis keeps its browser-managed size until React's updated
+                // props arrive; the other axis gets the committed pixel size immediately.
+                const widthMode = element ? normalizeUILayoutSizing(element.layout.widthSizing) : "fixed";
+                const heightMode = element ? normalizeUILayoutSizing(element.layout.heightSizing) : "fixed";
+                if (!originalStyle || widthMode === "fixed" || patch.widthSizing === "fixed") {
+                    target.style.width = `${finalWidth}px`;
+                }
+                if (!originalStyle || heightMode === "fixed" || patch.heightSizing === "fixed") {
+                    target.style.height = `${finalHeight}px`;
+                }
+            } else if (isHTMLElement(target)) {
                 target.style.width = "";
                 target.style.height = "";
             }
@@ -610,11 +665,16 @@ export function useMoveableHandlers({
                 return;
             }
             const layout = layoutCache.current.get(elementId);
+            const originalStyle = resizeOriginalStyleCache.current.get(elementId);
+            resizeOriginalStyleCache.current.delete(elementId);
             layoutCache.current.delete(elementId);
             resizeCache.current.delete(elementId);
             resizeStartCache.current.delete(elementId);
             dragDeltaCache.current.delete(elementId);
             clearImagePreviewFlipVars(target);
+            if (originalStyle && isHTMLElement(target)) {
+                restoreResizeStyle(target, originalStyle);
+            }
             applyFinalTransform(target, layout?.rotation);
         });
         clearPerformanceHints();
@@ -943,14 +1003,47 @@ export function useMoveableHandlers({
 
     const handleResizeStart = useCallback(
         (e: OnResizeStart) => {
-        gestureRef.current = "resize";
-        cancelledRef.current = false;
+            gestureRef.current = "resize";
+            cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (isGroupSelection) {
                 return;
             }
             ensureSelectionLayoutsCached();
             rebuildSmartSnapCandidateLines();
+            // A Hug/Fill wrapper's rendered size can differ from its stored fallback width/height.
+            // Start the drag at what is on screen and temporarily borrow the size controls so the
+            // preview moves while the document still describes the auto layout result.
+            const target = isHTMLElement(e.target) ? e.target : null;
+            const targetId = target?.dataset.uiElementId;
+            if (target && targetId) {
+                const cachedForTarget = layoutCache.current.get(targetId);
+                if (cachedForTarget && hasDynamicAutoLayoutSizing(cachedForTarget)) {
+                    const measuredWidth = target.offsetWidth > 0 ? target.offsetWidth : Math.abs(cachedForTarget.width);
+                    const measuredHeight = target.offsetHeight > 0 ? target.offsetHeight : Math.abs(cachedForTarget.height);
+                    layoutCache.current.set(targetId, {
+                        ...cachedForTarget,
+                        width: measuredWidth,
+                        height: measuredHeight,
+                    });
+                    resizeOriginalStyleCache.current.set(targetId, {
+                        width: target.style.width,
+                        height: target.style.height,
+                        flexGrow: target.style.flexGrow,
+                        flexShrink: target.style.flexShrink,
+                        flexBasis: target.style.flexBasis,
+                        alignSelf: target.style.alignSelf,
+                        minWidth: target.style.minWidth,
+                        minHeight: target.style.minHeight,
+                    });
+                    target.style.width = `${measuredWidth}px`;
+                    target.style.height = `${measuredHeight}px`;
+                    target.style.flexGrow = "0";
+                    target.style.flexShrink = "0";
+                    target.style.flexBasis = "auto";
+                    target.style.alignSelf = "auto";
+                }
+            }
             selectionIds.forEach(elementId => {
                 const layout = cacheLayoutForElement(elementId);
                 if (!layout) {

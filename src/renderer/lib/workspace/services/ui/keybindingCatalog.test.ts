@@ -23,6 +23,7 @@ describe("KEYBINDING_CATALOG", () => {
 
     it("resolves entries by id", () => {
         expect(getKeybindingCatalogEntry("story.duplicate")).toMatchObject({ key: "mod+d" });
+        expect(getKeybindingCatalogEntry("ui-editor.auto-layout")).toMatchObject({ key: "shift+a" });
         expect(getKeybindingCatalogEntry("nope")).toBeUndefined();
     });
 

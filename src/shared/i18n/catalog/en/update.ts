@@ -67,6 +67,8 @@ export const update = {
         macos: "This copy of Studio cannot install its own updates. Download the new version and replace the app once; later updates install themselves.",
         /** A macOS copy running from the disk image, a translocated folder, or a folder it cannot write. */
         macosLocation: "Studio cannot replace itself where it is now. Move NarraLeaf Studio to the Applications folder and reopen it.",
+        /** A Linux copy that is not a real AppImage in a folder Studio can write. */
+        linuxAppImage: "Studio can install updates automatically only when it runs from an AppImage in a writable folder. Move the AppImage to a writable folder and reopen it, or download the new version from the releases page.",
         development: "A development build cannot update itself.",
         platform: "This build cannot install its own updates. Download the new version from the releases page.",
     },

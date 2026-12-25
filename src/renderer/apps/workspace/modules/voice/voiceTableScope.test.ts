@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileMatcher } from "@/lib/workspace/services/search/textMatcher";
 import {
-    ALL_SPEAKERS_VALUE,
     CHOICE_GROUP_KEY,
     isBareSpeakerKey,
     NARRATION_GROUP_KEY,
@@ -42,24 +41,35 @@ describe("voiceSpeakerKey", () => {
 
 describe("scopeVoiceRows", () => {
     it("hands back the same list when nothing narrows it", () => {
-        expect(scopeVoiceRows(rows, ALL_SPEAKERS_VALUE, null, haystack)).toBe(rows);
+        expect(scopeVoiceRows(rows, [], null, haystack)).toBe(rows);
     });
 
     it("keeps one speaker's lines, narration and choices included", () => {
-        expect(scopeVoiceRows(rows, "char-kaede", null, haystack)).toEqual([kaede]);
-        expect(scopeVoiceRows(rows, "name:Voice on the phone", null, haystack)).toEqual([bare]);
-        expect(scopeVoiceRows(rows, NARRATION_GROUP_KEY, null, haystack)).toEqual([narration]);
-        expect(scopeVoiceRows(rows, CHOICE_GROUP_KEY, null, haystack)).toEqual([choice]);
+        expect(scopeVoiceRows(rows, ["char-kaede"], null, haystack)).toEqual([kaede]);
+        expect(scopeVoiceRows(rows, ["name:Voice on the phone"], null, haystack)).toEqual([bare]);
+        expect(scopeVoiceRows(rows, [NARRATION_GROUP_KEY], null, haystack)).toEqual([narration]);
+        expect(scopeVoiceRows(rows, [CHOICE_GROUP_KEY], null, haystack)).toEqual([choice]);
+    });
+
+    it("keeps the union of several selected speakers in narrative order", () => {
+        expect(
+            scopeVoiceRows(
+                rows,
+                ["char-kaede", NARRATION_GROUP_KEY, "name:Voice on the phone"],
+                null,
+                haystack,
+            ),
+        ).toEqual([kaede, bare, narration]);
     });
 
     it("searches the row's own text, ignoring case", () => {
-        expect(scopeVoiceRows(rows, ALL_SPEAKERS_VALUE, literal("DARK"), haystack)).toEqual([narration]);
-        expect(scopeVoiceRows(rows, ALL_SPEAKERS_VALUE, literal("phone"), haystack)).toEqual([bare]);
+        expect(scopeVoiceRows(rows, [], literal("DARK"), haystack)).toEqual([narration]);
+        expect(scopeVoiceRows(rows, [], literal("phone"), haystack)).toEqual([bare]);
     });
 
     it("applies both at once, in narrative order", () => {
         const second = { ...kaede, line: "Good night" };
-        const scoped = scopeVoiceRows([narration, kaede, second], "char-kaede", literal("good"), haystack);
+        const scoped = scopeVoiceRows([narration, kaede, second], ["char-kaede"], literal("good"), haystack);
         expect(scoped.map(row => row.line)).toEqual(["Good morning", "Good night"]);
     });
 });

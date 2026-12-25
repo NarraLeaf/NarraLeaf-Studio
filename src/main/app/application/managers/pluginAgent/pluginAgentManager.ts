@@ -19,6 +19,7 @@ import { agentRefusal, type AgentCallResult } from "@shared/agent/protocol";
 import { agentToolTitle } from "@shared/agent/toolTitles";
 import { validateAgentArgs } from "@shared/agent/validateArgs";
 import { isRecord } from "@shared/utils/isRecord";
+import { pluginAskerName } from "@shared/utils/pluginAttribution";
 import type { App } from "../../../app";
 import type { AppWindow } from "../window/appWindow";
 import { windowProjectPath } from "../../utils/windowProject";
@@ -26,7 +27,7 @@ import { refuseOwnLoopbackDestination } from "../../utils/ownLoopbackDestination
 import { currentUseSystemProxy } from "../downloadProxy";
 import { machineVault } from "../security/machineVault";
 import { describeCallChange } from "./callSummary";
-import { getMainTranslator } from "../../i18n";
+import { getMainLocale, getMainTranslator } from "../../i18n";
 import {
     originOf,
     pluginRequestHeaders,
@@ -262,10 +263,11 @@ export class PluginAgentManager {
             return true;
         }
         const clientName = await this.clientName(pluginId);
+        const asker = await this.askerName(pluginId);
         window.refuseUnattendedPrompt(`${clientName} asked to send requests to ${origin}`);
         const answer = await this.app.askAgentAccess(
             window,
-            { kind: "pluginNetwork", clientName, origin },
+            { kind: "pluginNetwork", clientName: asker, origin },
             { activate: false },
         );
         if (answer?.allowed !== true) {
@@ -374,10 +376,11 @@ export class PluginAgentManager {
         }
         const label = typeof request.label === "string" && request.label.trim() ? request.label.trim().slice(0, 80) : name;
         const clientName = await this.clientName(actor.pluginId);
+        const asker = await this.askerName(actor.pluginId);
         window.refuseUnattendedPrompt(`${clientName} asked for a credential`);
         const answer = await this.app.askAgentAccess(
             window,
-            { kind: "pluginSecret", clientName, name, label },
+            { kind: "pluginSecret", clientName: asker, name, label },
             { activate: true },
         );
         const value = answer?.allowed === true ? answer.secret : undefined;
@@ -452,10 +455,11 @@ export class PluginAgentManager {
             return this.toolsState(actor);
         }
         const clientName = await this.clientName(actor.pluginId);
+        const asker = await this.askerName(actor.pluginId);
         window.refuseUnattendedPrompt(`${clientName} asked to change projects without asking`);
         const answer = await this.app.askAgentAccess(
             window,
-            { kind: "pluginFullAccess", clientName },
+            { kind: "pluginFullAccess", clientName: asker },
             { activate: false },
         );
         if (answer?.allowed === true) {
@@ -529,7 +533,7 @@ export class PluginAgentManager {
             const answers = (await this.takesCorrection(actor.pluginId)) ? "correction" : "session";
             const decision = await this.confirmWrite(window, actor.pluginId, {
                 kind: "pluginToolCall",
-                clientName,
+                clientName: await this.askerName(actor.pluginId),
                 tool: descriptor.name,
                 title: this.toolTitle(descriptor.name, descriptor.title),
                 // Named as where the change lands only when it does land there. The project is
@@ -590,7 +594,7 @@ export class PluginAgentManager {
         if (window.isClosed()) {
             return { kind: "window_closed" };
         }
-        window.refuseUnattendedPrompt(`${question.clientName} asked to run ${tool}`);
+        window.refuseUnattendedPrompt(`${this.names.get(pluginId) ?? pluginId} asked to run ${tool}`);
         const controller = new AbortController();
         this.nextCallNumber += 1;
         const callNumber = String(this.nextCallNumber);
@@ -643,7 +647,24 @@ export class PluginAgentManager {
         return machineVault(this.app.storageManager.getNamespacePath(UserDataNamespace.Signing));
     }
 
-    /** The plugin's own name, as its manifest gives it. Main's record, never the renderer's. */
+    /**
+     * What a question calls the plugin that asks it; see `pluginAskerName`. Read afresh each time,
+     * so it is in the language the interface is in now.
+     */
+    private async askerName(pluginId: string): Promise<string> {
+        let locale: string | undefined;
+        try {
+            locale = getMainLocale(this.app);
+        } catch {
+            // No language to be had; the plugin's plain name serves.
+        }
+        return pluginAskerName(pluginId, await this.app.pluginManager.listPlugins(), locale);
+    }
+
+    /**
+     * The plugin's own name, as its manifest gives it: what logs and the Agent log record a call
+     * under. Main's record, never the renderer's. A question is asked under {@link askerName}.
+     */
     private async clientName(pluginId: string): Promise<string> {
         const known = this.names.get(pluginId);
         if (known) {

@@ -26,6 +26,8 @@ export type UiEditorContextMenuActions = {
     setSelectedVisible: (visible: boolean) => void;
     /** Wrap the selection in a new group. */
     groupSelection: () => void;
+    /** Convert a free container or wrap the selection in an auto layout stack. */
+    autoLayoutSelection: () => void;
     /** Dissolve the selected groups; their children take their place. */
     ungroupSelection: () => void;
     addSelectionToComponentLibrary: () => void;
@@ -42,6 +44,8 @@ export type BuildCanvasContextMenuInput = {
     actions: UiEditorContextMenuActions;
     /** The selection can be wrapped in a new group (see `canGroupSelection`). */
     canGroup: boolean;
+    /** The selection can be wrapped or converted into an auto layout stack. */
+    canAutoLayout: boolean;
     /** At least one selected element is a group that can be dissolved */
     canUngroup: boolean;
     allowAddToComponentLibrary?: boolean;
@@ -86,6 +90,8 @@ export type BuildOutlineContextMenuInput = {
         insertChildInOutline: (type: string) => void;
     };
     canGroup: boolean;
+    /** The selection can be wrapped or converted into an auto layout stack. */
+    canAutoLayout: boolean;
     /** At least one selected element is a group that can be dissolved */
     canUngroup: boolean;
     allowAddToComponentLibrary?: boolean;

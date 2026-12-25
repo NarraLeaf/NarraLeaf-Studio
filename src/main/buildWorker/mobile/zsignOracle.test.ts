@@ -3,7 +3,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { wrapPackKey } from "@narraleaf/bindings";
+import { privateBindingsAvailable, wrapPackKey } from "@narraleaf/bindings";
 import { validateMobileShellManifest, type MobileShellManifest } from "./mobileShellManifest";
 import { runMobileRepack } from "./runMobileRepack";
 import {
@@ -204,6 +204,8 @@ async function readExecutable(ipaPath: string, templateManifest: MobileShellMani
     return readEntryBytes(ipa, entry!);
 }
 
+const privateBindings = privateBindingsAvailable();
+
 describe("the zsign oracle's availability", () => {
     it("is present when CI demands it", () => {
         if (oracleRequired) {
@@ -215,7 +217,7 @@ describe("the zsign oracle's availability", () => {
     });
 });
 
-describe.skipIf(!zsign.available)("zsign on a Studio-built .ipa", () => {
+describe.skipIf(!zsign.available || !privateBindings)("zsign on a Studio-built .ipa", () => {
     it("signs the package the repack produced", async () => {
         const { ipaPath, templateManifest } = await buildSignedIpa();
         const { directory, hasCms } = readCodeSignature(await readExecutable(ipaPath, templateManifest));

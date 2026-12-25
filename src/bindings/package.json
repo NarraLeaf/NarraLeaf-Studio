@@ -1,0 +1,20 @@
+{
+  "name": "@narraleaf/bindings",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Community development shim for the optional private NarraLeaf bindings package.",
+  "license": "MPL-2.0",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./read": {
+      "types": "./read.d.ts",
+      "default": "./read.js"
+    },
+    "./package.json": "./package.json"
+  }
+}

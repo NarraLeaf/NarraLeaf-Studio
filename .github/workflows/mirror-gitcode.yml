@@ -87,6 +87,11 @@ jobs:
           if [ -z "$TAG" ]; then
             TAG=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
           fi
+          prerelease=$(gh release view "$TAG" --repo "$REPO" --json isPrerelease --jq .isPrerelease)
+          if [ "$prerelease" = "true" ]; then
+            echo "::error::Refusing to mirror prerelease $TAG to GitCode."
+            exit 1
+          fi
           echo "Copying $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -99,7 +104,7 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           gh release download "$TAG" --repo "$REPO" --dir release-files \
-            -p '*.exe' -p '*.dmg' -p '*.zip' -p '*.blockmap' -p 'latest*.yml'
+            -p '*.exe' -p '*.dmg' -p '*.AppImage' -p '*.zip' -p '*.blockmap' -p 'latest*.yml'
           # On their own, because a release from before signing has none, and asking for a
           # pattern nothing matches must not fail the files above. The script leaves out any feed
           # whose signature did not arrive.

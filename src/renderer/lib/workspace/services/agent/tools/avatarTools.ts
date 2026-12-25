@@ -1,5 +1,5 @@
 /**
- * `character_avatars_autoframe`: dialog avatars framed on the head Studio's detector finds.
+ * `character_avatars_autoframe`: dialog avatars framed on the head Studio's detector model finds.
  *
  * The same run as the Characters panel's "Auto-frame all dialog avatars" (`avatarAutoFrame.ts`),
  * without bringing the console up - its bar and summary still land on the console's avatars channel
@@ -17,7 +17,10 @@ import { AgentRefusal, answerJson, readOptionalBoolean, readOptionalString, refu
 import { assertAgentMayStillWrite } from "../agentCommitGate";
 import { findCharacter } from "./castTools";
 
-/** The detector, loaded on the first call: nothing else in the tool table needs its trained numbers. */
+/**
+ * The detector, loaded on the first call: it pulls in onnxruntime-web, which nothing else in the tool
+ * table needs and which only resolves in a browser.
+ */
 const detect: HeadFrameDetector = async layers => (await import("../../character/headDetector")).detectHeadFrame(layers);
 
 /** The report in the words the other cast tools use: looks by name, crops as the model stores them. */

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "url";
 import { NLPROJ_EXT } from "@shared/utils/nlproj";
 import { PROJECT_PACKAGE_EXTENSION } from "@shared/utils/projectPackage";
 
@@ -6,7 +7,9 @@ import { PROJECT_PACKAGE_EXTENSION } from "@shared/utils/projectPackage";
  *
  * "From outside" is the file manager (a double-clicked `.nlproj`), the shell (`NarraLeaf-Studio
  * some/project`), and macOS's `open-file` - all of which arrive as bare paths with no way to say
- * what they are for. Studio decides that here, once, so every entry point agrees.
+ * what they are for. Linux desktop entries pass `%U`, so the file manager hands over a `file:`
+ * URL instead; that is decoded to the path it names before the disk lookup. Studio decides what
+ * the candidate is here, once, so every entry point agrees.
  */
 export type LaunchOpenRequest =
     | { kind: "project"; projectPath: string }
@@ -23,6 +26,20 @@ export interface LaunchOpenLookup {
     dirname(filePath: string): string;
     /** The lowercase extension of a path, including the dot, or "" when it has none. */
     extname(filePath: string): string;
+}
+
+/** A `file:` URL from a Linux file manager, as the filesystem path it names; anything else unchanged. */
+function launchCandidatePath(candidate: string): string {
+    if (!candidate.startsWith("file:")) {
+        return candidate;
+    }
+    try {
+        return fileURLToPath(candidate);
+    } catch {
+        // Not a local file URL (a remote host, for example). Leave it as-is so it cannot be mistaken
+        // for a path that exists here.
+        return candidate;
+    }
 }
 
 /**
@@ -47,7 +64,7 @@ export function resolveLaunchOpenRequest(
     candidate: string,
     lookup: LaunchOpenLookup,
 ): LaunchOpenRequest | null {
-    const wanted = candidate.trim();
+    const wanted = launchCandidatePath(candidate.trim());
     if (wanted === "") {
         return null;
     }

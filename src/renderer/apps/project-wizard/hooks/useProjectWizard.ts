@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { getInterface } from "@/lib/app/bridge";
 import { translate, useTranslation } from "@/lib/i18n";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
@@ -13,6 +13,7 @@ import { CloneService } from "../services/cloneService";
 import { ImportService } from "../services/importService";
 import { dirname, join } from "@shared/utils/path";
 import { appIdCollisionKey } from "@shared/project/appIdSuggestion";
+import { TUTORIAL_TEMPLATE_ID } from "@shared/constants/tutorial";
 
 /** A project on this machine, as far as its app ID goes - what `listLocalAppIds` answers. */
 type LocalAppId = { appId: string; key: string; projectName: string };
@@ -36,9 +37,31 @@ function packageBaseName(packagePath: string): string {
 }
 
 /**
+ * Keep the guided tour on the bundled skeleton project with every part kept and version control
+ * enabled. The other fields remain the author's to fill in.
+ */
+function lockTutorialProjectData(data: ProjectData): ProjectData {
+    if (
+        data.template === TUTORIAL_TEMPLATE_ID &&
+        data.contentTemplateId === TUTORIAL_TEMPLATE_ID &&
+        data.leaveOutParts.length === 0 &&
+        data.versionControl === "lore"
+    ) {
+        return data;
+    }
+    return {
+        ...data,
+        template: TUTORIAL_TEMPLATE_ID,
+        contentTemplateId: TUTORIAL_TEMPLATE_ID,
+        leaveOutParts: [],
+        versionControl: "lore",
+    };
+}
+
+/**
  * Custom hook for managing project wizard state and logic
  */
-export function useProjectWizard() {
+export function useProjectWizard(tutorialActive = false) {
     const { locale } = useTranslation();
     const [currentStep, setCurrentStep] = useState<WizardStep>("origin");
     const [appIdManuallyEdited, setAppIdManuallyEdited] = useState(false);
@@ -68,6 +91,7 @@ export function useProjectWizard() {
      * control is answered, and the review page has a server to name.
      */
     const [publishTo, setPublishTo] = useState<PublishTarget | null>(null);
+    const [tutorialRunId, setTutorialRunId] = useState<string | null>(null);
     /**
      * Whether the address on screen is still the one this window was handed.
      *
@@ -81,6 +105,8 @@ export function useProjectWizard() {
     const [givenTitle, setGivenTitle] = useState<string | null>(null);
 
     const [projectData, setProjectData] = useState<ProjectData>(defaultProjectData);
+    const tutorialActiveRef = useRef(tutorialActive);
+    tutorialActiveRef.current = tutorialActive;
 
     /**
      * Which of the three wizards the author is in.
@@ -89,8 +115,34 @@ export function useProjectWizard() {
      * the first page now asks the two questions separately, and a template belongs only to the
      * flow that makes one here.
      */
-    const [flow, setFlow] = useState<ProjectFlow>("create");
+    const [flow, setFlowState] = useState<ProjectFlow>("create");
     const steps = WIZARD_FLOW_STEPS[flow];
+    const setFlow = useCallback((nextFlow: ProjectFlow) => {
+        if (tutorialActiveRef.current && nextFlow !== "create") {
+            return;
+        }
+        setFlowState(nextFlow);
+    }, []);
+
+    // A tutorial window always runs the create flow on the skeleton project, even if a stale window
+    // prop or an earlier render got another answer in first. Keeping the navigation state in the
+    // dependencies also repairs an async prop handler that landed after the tutorial became active.
+    useEffect(() => {
+        if (!tutorialActive) {
+            return;
+        }
+        setFlowState("create");
+        setCurrentStep(current => WIZARD_FLOW_STEPS.create.includes(current) ? current : "origin");
+        setProjectData(prev => lockTutorialProjectData(prev));
+    }, [
+        tutorialActive,
+        flow,
+        currentStep,
+        projectData.template,
+        projectData.contentTemplateId,
+        projectData.leaveOutParts,
+        projectData.versionControl,
+    ]);
 
     /**
      * The story is written in the language the author is reading this in, until they say otherwise.
@@ -144,6 +196,7 @@ export function useProjectWizard() {
                 if (!alive || !props.success) {
                     return;
                 }
+                setTutorialRunId(typeof props.data?.tutorialRunId === "string" ? props.data.tutorialRunId : null);
                 const packagePath = props.data?.packagePath;
                 if (packagePath) {
                     setFlow("import");
@@ -339,7 +392,10 @@ export function useProjectWizard() {
      * Update project data
      */
     const updateProjectData = useCallback((updates: Partial<ProjectData>) => {
-        setProjectData(prevData => ({ ...prevData, ...updates }));
+        setProjectData(prevData => {
+            const nextData = { ...prevData, ...updates };
+            return tutorialActiveRef.current ? lockTutorialProjectData(nextData) : nextData;
+        });
 
         // If location changed, mark input as dirty (will be validated on blur)
         if (updates.location) {
@@ -596,8 +652,16 @@ export function useProjectWizard() {
     /**
      * Create project
      */
-    const createProject = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
-        const validation = ProjectService.validateProjectData(projectData);
+    const createProject = useCallback(async (): Promise<{
+        success: boolean;
+        error?: string;
+        versionControlError?: string;
+        open?: () => void;
+    }> => {
+        const projectToCreate = tutorialActiveRef.current
+            ? lockTutorialProjectData(projectData)
+            : projectData;
+        const validation = ProjectService.validateProjectData(projectToCreate);
         if (!validation.isValid) {
             // Joined in the language's own way: a Chinese list is not separated by an English comma.
             const error = validation.errors.join(translate("wizard.error.listSeparator"));
@@ -608,7 +672,7 @@ export function useProjectWizard() {
         setIsCreatingProject(true);
         setCreationError(null);
         try {
-            const result = await ProjectService.createProject(projectData);
+            const result = await ProjectService.createProject(projectToCreate);
             if (!result.success) {
                 setCreationError(result.error || translate("wizard.validation.createFailed"));
             } else if (result.versionControlError !== undefined && result.open) {
@@ -732,6 +796,7 @@ export function useProjectWizard() {
         importStatus,
         importFailure,
         publishTo,
+        tutorialRunId,
         addressGiven,
         givenTitle,
         locationInputDirty,

@@ -46,6 +46,7 @@ import {
 } from "@shared/utils/userDataLocation";
 import { buildGameRuntimeAssetVersionArg } from "@shared/utils/gameRuntimeAssetUrl";
 import { buildGameRuntimeIndexUrl } from "@shared/utils/gameRuntimeIndexUrl";
+import { installGameSessionPermissions, refuseBluetoothDevices } from "@shared/utils/gamePermissions";
 import {
     resolveGameRuntimeEntrySurface,
     resolveGameRuntimeInitialBackgroundColor,
@@ -132,7 +133,7 @@ import { nodeSandboxProbeHost, probeLinuxSandbox, type SandboxProbeResult } from
 import { silenceRuntimeConsole } from "./runtimeConsole";
 import type { GameLaunchTiming } from "@shared/types/gameLaunchTiming";
 import { summarizeGameProcessMemory } from "@shared/types/gameProcessMemory";
-import { installWindowTag, readWindowTag } from "@shared/utils/windowTag";
+import { installWindowTag, keepTaggedWindowsDrawing, readWindowTag } from "@shared/utils/windowTag";
 import { installRuntimeIpcSenderGuard, installRuntimeNavigationGuard } from "./navigationGuard";
 
 /**
@@ -287,6 +288,7 @@ const testDriven = shellMode !== "production" && process.env.NARRALEAF_TEST_DRIV
 // packaged game started for an acceptance run needs it as much as a preview does, and a player's
 // environment does not carry the variable. See `windowTag.ts`.
 installWindowTag(app, readWindowTag(process.env));
+keepTaggedWindowsDrawing(app.commandLine, readWindowTag(process.env));
 
 // Preview keeps saves next to the compiled app; a shipped game names its
 // per-user directory explicitly (see resolvePlayerDataDir).
@@ -748,6 +750,8 @@ void app.whenReady().then(async () => {
             allowlist: networkAllowlist,
             blockAll: testNetworkBlocked,
         });
+        // Before the window, so the first thing its page asks for is already answered.
+        installGameSessionPermissions(session.defaultSession);
         window = createWindow(pack);
         mainWindow = window;
     } catch (error) {
@@ -1399,6 +1403,7 @@ function createWindow(pack: GameRuntimePackV1): BrowserWindow {
         },
         log: logRuntime,
     });
+    refuseBluetoothDevices(win.webContents);
     installRuntimeNavigationGuard(win.webContents, (kind, url) => {
         logRuntime("warning", `Blocked ${kind} away from the runtime document: ${url}`);
     });

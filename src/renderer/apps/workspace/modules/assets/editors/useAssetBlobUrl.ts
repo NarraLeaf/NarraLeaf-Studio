@@ -8,6 +8,8 @@ import type { AssetReadFailure } from "./useAssetReadNotice";
 
 type AssetBlobState = { url: string | null; bytes: Uint8Array | null; loading: boolean; failure: AssetReadFailure | null };
 
+const RELEASED_STATE: AssetBlobState = { url: null, bytes: null, loading: false, failure: null };
+
 /**
  * Fetch an asset's bytes and expose them as an object URL (revoked on unmount / asset change),
  * plus the raw bytes for consumers that decode themselves (waveforms, JSON text). Shared by the
@@ -15,10 +17,14 @@ type AssetBlobState = { url: string | null; bytes: Uint8Array | null; loading: b
  *
  * A read that fails answers what it failed with - the read's code - and not its message, which is
  * English and names the asset's storage path. `useAssetReadNotice` words it.
+ *
+ * `enabled` lets a kept-alive preview in its released state stop fetching and let go of its bytes
+ * and object URL; turning it back on reads them again. Defaults to true for existing callers.
  */
 export function useAssetBlobUrl<T extends AssetType>(
     asset: Asset<T, AssetSource> | undefined,
     mimeType?: string,
+    enabled = true,
 ): AssetBlobState {
     const { context } = useWorkspace();
     const [state, setState] = useState<AssetBlobState>({
@@ -31,8 +37,12 @@ export function useAssetBlobUrl<T extends AssetType>(
 
     useEffect(() => {
         let mounted = true;
-        if (!context || !asset) {
-            setState({ url: null, bytes: null, loading: false, failure: null });
+        if (!context || !asset || !enabled) {
+            if (urlRef.current) {
+                URL.revokeObjectURL(urlRef.current);
+                urlRef.current = null;
+            }
+            setState(RELEASED_STATE);
             return;
         }
         setState(previous => ({ ...previous, loading: true, failure: null }));
@@ -70,7 +80,15 @@ export function useAssetBlobUrl<T extends AssetType>(
                 urlRef.current = null;
             }
         };
-    }, [context, asset?.id, asset?.hash, mimeType]);
+    }, [context, asset?.id, asset?.hash, mimeType, enabled]);
 
+    if (!enabled) {
+        return RELEASED_STATE;
+    }
+    // Re-enabled after a released state: the effect below has not run yet, so report loading now
+    // rather than letting a consumer mistake the empty state for a failed read.
+    if (context && asset && !state.loading && !state.failure && !state.url && !state.bytes) {
+        return { ...state, loading: true };
+    }
     return state;
 }

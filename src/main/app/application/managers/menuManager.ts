@@ -260,9 +260,11 @@ export class MenuManager {
      */
     private buildHomeTemplate(t: Translator["t"], target: AppWindow | null): MenuItemConstructorOptions[] {
         // Menu actions land in a renderer that handles them, and outside the workspace only the
-        // launcher does. With Settings or the project wizard focused the items would silently
-        // no-op, so they grey out instead.
-        const canDispatch = target?.getWindowType() === WindowAppType.Launcher;
+        // launcher does. Before first-run setup is answered even the launcher is still a setup
+        // surface rather than its home screen, so New/Open/Tutorial stay off there too. With
+        // Settings or the project wizard focused the items would silently no-op, so they grey out.
+        const canDispatch = target?.getWindowType() === WindowAppType.Launcher
+            && !this.app.isFirstRunSetupWindow(target);
 
         return [
             this.buildAppMenu(t),
@@ -299,6 +301,15 @@ export class MenuManager {
                 submenu: [
                     // The welcome page is a workspace editor tab; there is nowhere to open it from home.
                     { label: t("menu.help.welcome"), enabled: false },
+                    {
+                        // The tour starts from home: the launcher spotlights Add Project, then
+                        // opens the project wizard and follows the project it creates into the workspace.
+                        label: t("menu.help.tutorial"),
+                        enabled: canDispatch,
+                        click: () => {
+                            this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenTutorial);
+                        },
+                    },
                     { type: "separator" },
                     {
                         label: t("menu.help.docs"),
@@ -402,6 +413,14 @@ export class MenuManager {
                         label: t("menu.help.welcome"),
                         click: () => {
                             this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenWelcome);
+                        },
+                    },
+                    {
+                        // Like Welcome, the renderer resolves this id against the Help group
+                        // (see useMenuActionHandler).
+                        label: t("menu.help.tutorial"),
+                        click: () => {
+                            this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenTutorial);
                         },
                     },
                     { type: "separator" },

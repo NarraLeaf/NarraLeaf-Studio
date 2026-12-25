@@ -26,11 +26,16 @@ import { freezeUnavailableKey, isFreezeBlocking, useFreezeGuard } from "@/apps/w
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
 import { useCharacterListGrouping } from "@/apps/workspace/hooks/useCharacterListGrouping";
+import {
+    TableEditorToolbar,
+    TableEditorToolbarControls,
+    TableEditorToolbarGroup,
+    TableEditorToolbarIdentity,
+} from "@/apps/workspace/components/ui/TableEditorToolbar";
 import { TableFindOverlay } from "@/apps/workspace/components/ui/TableFindOverlay";
 import { useTableFind } from "@/apps/workspace/components/ui/useTableFind";
 import { compileMatcher } from "@/lib/workspace/services/search/textMatcher";
 import {
-    ALL_SPEAKERS_VALUE,
     CHOICE_GROUP_KEY,
     isBareSpeakerKey,
     NARRATION_GROUP_KEY,
@@ -152,7 +157,7 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
     const [filter, setFilter] = useState<RowFilter>("all");
     const [auditionFilter, setAuditionFilter] = useState<AuditionFilter>("pending");
     /** Whose lines are on show, and the words they have to contain. Both narrow every other filter. */
-    const [speakerFilter, setSpeakerFilter] = useState<string>(ALL_SPEAKERS_VALUE);
+    const [speakerFilter, setSpeakerFilter] = useState<string[]>([]);
     const [query, setQuery] = useState("");
     const [assetsRev, setAssetsRev] = useState(0);
     const [lineTextRevision, setLineTextRevision] = useState(0);
@@ -578,8 +583,8 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
     }, [query]);
 
     /**
-     * The table the status filters then work on: this story's lines, narrowed to one speaker and to
-     * the words searched for.
+     * The table the status filters then work on: this story's lines, narrowed to one or more speakers
+     * and to the words searched for.
      *
      * Ahead of the state counts on purpose - "Missing (3)" has to mean three of the lines on show,
      * not three somewhere in a story whose other speakers are hidden.
@@ -590,15 +595,17 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
     );
 
     /**
-     * A speaker filter outlives neither the story it was set in nor the character it named. Left
-     * standing, it would hold back every row and read as an empty table.
+     * A speaker filter outlives neither the story it was set in nor the characters it named. Left
+     * standing, removed speakers would hold back every row and read as an empty table.
      */
     useEffect(() => {
-        if (speakerFilter === ALL_SPEAKERS_VALUE) {
+        if (speakerFilter.length === 0) {
             return;
         }
-        if (!rows.some(row => voiceSpeakerKey(row) === speakerFilter)) {
-            setSpeakerFilter(ALL_SPEAKERS_VALUE);
+        const present = new Set(rows.map(voiceSpeakerKey));
+        const next = speakerFilter.filter(key => present.has(key));
+        if (next.length !== speakerFilter.length) {
+            setSpeakerFilter(next);
         }
     }, [rows, speakerFilter]);
 
@@ -829,7 +836,7 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
         setAuditionFilter("all");
         // The speaker filter and the search hide rows the same way the state filter does, so a line
         // arrived at by deep link has to clear them too - it is somebody's line and holds some words.
-        setSpeakerFilter(ALL_SPEAKERS_VALUE);
+        setSpeakerFilter([]);
         setQuery("");
     }, []);
     const revealScrollTo = useCallback(
@@ -1019,7 +1026,6 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
             }
         }
         return [
-            { value: ALL_SPEAKERS_VALUE, label: t("workspace.voice.table.filterSpeakerAll") },
             ...cast,
             ...names,
             ...(present.has(NARRATION_GROUP_KEY) ? [{ value: NARRATION_GROUP_KEY, label: t("workspace.voice.table.narrationGroup") }] : []),
@@ -1071,102 +1077,122 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
 
     const auditionQueueEmpty = mode === "audition" && auditionFilter === "pending" && counts.clips > 0 && visibleRows.length === 0;
 
+    const storyControl = (
+        <div className="flex items-center gap-2">
+            <span className="shrink-0 text-2xs text-fg-subtle">{t("workspace.voice.table.storyLabel")}</span>
+            <Select
+                fullWidth
+                options={storyOptions}
+                value={storyId ?? undefined}
+                onChange={value => setStoryId(String(value))}
+                size="sm"
+                portalMenu
+                className="w-32 shrink-0"
+                ariaLabel={t("workspace.voice.table.storyLabel")}
+            />
+        </div>
+    );
+
+    const statusFilterControl = mode === "assign" ? (
+        <Select
+            fullWidth
+            options={filterOptions}
+            value={filter}
+            onChange={value => setFilter(value as RowFilter)}
+            size="sm"
+            portalMenu
+            className="w-28 shrink-0"
+        />
+    ) : (
+        <Select
+            fullWidth
+            options={auditionFilterOptions}
+            value={auditionFilter}
+            onChange={value => setAuditionFilter(value as AuditionFilter)}
+            size="sm"
+            portalMenu
+            className="w-28 shrink-0"
+        />
+    );
+
     return (
-        <div className="flex h-full min-h-0 flex-col bg-surface" data-help-topic="voice">
-            {/* Wraps rather than squeezes, as the translation table's toolbar does. */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-edge px-4 py-2">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Mic className="h-4 w-4 shrink-0 text-fg-muted" />
-                    <span className="truncate text-sm font-medium text-fg">{localeDisplayName}</span>
-                    <span className="rounded-md border border-edge px-1.5 py-0.5 text-2xs text-fg-subtle">{locale}</span>
-                </div>
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                        <span className="text-2xs text-fg-subtle">{t("workspace.voice.table.storyLabel")}</span>
-                        <Select
-                            options={storyOptions}
-                            value={storyId ?? undefined}
-                            onChange={value => setStoryId(String(value))}
-                            size="sm"
-                            portalMenu
-                            className="w-40"
-                        />
-                    </div>
-                    {showingOrphans ? null : (
+        <div
+            className="flex h-full min-h-0 flex-col bg-surface"
+            data-help-topic="voice"
+            data-tour="workspace-voice-table"
+        >
+            <TableEditorToolbar table="voice">
+                <TableEditorToolbarIdentity icon={<Mic className="h-4 w-4" />} name={localeDisplayName} code={locale} />
+                <TableEditorToolbarControls>
+                    {showingOrphans ? (
+                        <TableEditorToolbarGroup>{storyControl}</TableEditorToolbarGroup>
+                    ) : (
                         <>
-                            <SearchInput
-                                size="sm"
-                                value={query}
-                                onChange={event => setQuery(event.target.value)}
-                                placeholder={t("workspace.voice.table.searchPlaceholder")}
-                                aria-label={t("workspace.voice.table.searchPlaceholder")}
-                                className="w-44"
-                            />
-                            <Select
-                                options={speakerOptions}
-                                value={speakerFilter}
-                                onChange={value => setSpeakerFilter(String(value))}
-                                size="sm"
-                                portalMenu
-                                className="w-36"
-                                ariaLabel={t("workspace.voice.table.speakerFilterLabel")}
-                            />
+                            <TableEditorToolbarGroup>
+                                <SearchInput
+                                    size="sm"
+                                    value={query}
+                                    onChange={event => setQuery(event.target.value)}
+                                    placeholder={t("workspace.voice.table.searchPlaceholder")}
+                                    aria-label={t("workspace.voice.table.searchPlaceholder")}
+                                    className="w-36 shrink-0"
+                                />
+                                <div className="flex shrink-0 items-center rounded-md bg-surface-sunken p-0.5">
+                                    {groupAxisOptions.map(option => (
+                                        <button
+                                            key={option.key}
+                                            type="button"
+                                            aria-pressed={groupAxis === option.key}
+                                            onClick={() => setGroupAxis(option.key)}
+                                            data-tip={option.label}
+                                            className={`flex h-6 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
+                                                groupAxis === option.key ? "bg-surface-raised text-fg shadow-sm" : "text-fg-muted hover:text-fg"
+                                            }`}
+                                        >
+                                            {option.icon}
+                                            {option.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="flex shrink-0 items-center rounded-md bg-surface-sunken p-0.5">
+                                    {modeOptions.map(option => (
+                                        <button
+                                            key={option.key}
+                                            type="button"
+                                            aria-pressed={mode === option.key}
+                                            onClick={() => setMode(option.key)}
+                                            className={`flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+                                                mode === option.key ? "bg-surface-raised text-fg shadow-sm" : "text-fg-muted hover:text-fg"
+                                            }`}
+                                        >
+                                            {option.icon}
+                                            {option.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </TableEditorToolbarGroup>
+                            <TableEditorToolbarGroup>
+                                <Select
+                                    fullWidth
+                                    multiple
+                                    options={speakerOptions}
+                                    values={speakerFilter}
+                                    onValuesChange={values => setSpeakerFilter(values.map(String))}
+                                    allLabel={t("workspace.voice.table.filterSpeakerAll")}
+                                    selectAllLabel={t("workspace.voice.table.selectAllSpeakers")}
+                                    deselectAllLabel={t("workspace.voice.table.deselectAllSpeakers")}
+                                    size="sm"
+                                    portalMenu
+                                    className="w-28 shrink-0"
+                                    ariaLabel={t("workspace.voice.table.speakerFilterLabel")}
+                                />
+                                {storyControl}
+                                {statusFilterControl}
+                            </TableEditorToolbarGroup>
                         </>
                     )}
-                    <div className={cn("flex items-center rounded-md bg-surface-sunken p-0.5", showingOrphans && "hidden")}>
-                        {groupAxisOptions.map(option => (
-                            <button
-                                key={option.key}
-                                type="button"
-                                aria-pressed={groupAxis === option.key}
-                                onClick={() => setGroupAxis(option.key)}
-                                data-tip={option.label}
-                                className={`flex h-6 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${
-                                    groupAxis === option.key ? "bg-surface-raised text-fg shadow-sm" : "text-fg-muted hover:text-fg"
-                                }`}
-                            >
-                                {option.icon}
-                                {option.label}
-                            </button>
-                        ))}
-                    </div>
-                    {showingOrphans ? null : mode === "assign" ? (
-                        <Select
-                            options={filterOptions}
-                            value={filter}
-                            onChange={value => setFilter(value as RowFilter)}
-                            size="sm"
-                            portalMenu
-                            className="w-32"
-                        />
-                    ) : (
-                        <Select
-                            options={auditionFilterOptions}
-                            value={auditionFilter}
-                            onChange={value => setAuditionFilter(value as AuditionFilter)}
-                            size="sm"
-                            portalMenu
-                            className="w-32"
-                        />
-                    )}
-                    <div className={cn("flex items-center rounded-md bg-surface-sunken p-0.5", showingOrphans && "hidden")}>
-                        {modeOptions.map(option => (
-                            <button
-                                key={option.key}
-                                type="button"
-                                aria-pressed={mode === option.key}
-                                onClick={() => setMode(option.key)}
-                                className={`flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
-                                    mode === option.key ? "bg-surface-raised text-fg shadow-sm" : "text-fg-muted hover:text-fg"
-                                }`}
-                            >
-                                {option.icon}
-                                {option.label}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            </div>
+                </TableEditorToolbarControls>
+            </TableEditorToolbar>
             <div className="relative flex min-h-0 flex-1 flex-col">
             {find.open ? (
                 <TableFindOverlay find={find} placeholder={t("workspace.voice.table.findPlaceholder")} />

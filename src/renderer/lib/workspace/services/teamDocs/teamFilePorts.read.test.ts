@@ -3,7 +3,7 @@ import { FsRejectErrorCode } from "@shared/types/os";
 import { BaseFileSystemService } from "../core/FileSystem";
 import type { WorkspaceContext } from "../services";
 import { collectTransfer } from "@/lib/team/teamTransfer";
-import { createTeamFilePorts, teamScratchPath } from "./teamFilePorts";
+import { createTeamFilePorts, teamKeptPath, teamScratchPath } from "./teamFilePorts";
 import { changesSince } from "./teamFileSync";
 
 vi.mock("@/lib/team/teamTransfer", () => ({
@@ -88,6 +88,43 @@ describe("Team file transfers", () => {
         }
         expect(createDir).not.toHaveBeenCalled();
         expect(collectTransfer).not.toHaveBeenCalled();
+    });
+});
+
+describe("bytes put aside for the author", () => {
+    const NAME = "0123456789abcdef".repeat(4);
+
+    it("are kept under the digest they were put aside by, read back, and cleared when nothing describes them", async () => {
+        const createDir = vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        const writeRaw = vi.spyOn(BaseFileSystemService, "writeRaw").mockResolvedValue({ ok: true, data: undefined } as never);
+        const bytes = new Uint8Array([1, 2, 3]);
+        await ports().keepAside!(NAME, bytes);
+        expect(createDir).toHaveBeenCalledWith("/project/.nlstudio/team/kept");
+        expect(writeRaw).toHaveBeenCalledWith(`/project/.nlstudio/team/kept/${NAME}`, bytes);
+
+        vi.spyOn(BaseFileSystemService, "readRaw").mockResolvedValue({ ok: true, data: bytes } as never);
+        expect(await ports().readAside!(NAME)).toEqual(bytes);
+
+        const other = "f".repeat(64);
+        vi.spyOn(BaseFileSystemService, "list").mockResolvedValue({ ok: true, data: [{ fileName: NAME, type: "file" }, { fileName: other, type: "file" }] } as never);
+        const deleteFile = vi.spyOn(BaseFileSystemService, "deleteFile").mockResolvedValue({ ok: true, data: undefined } as never);
+        await ports().sweepAside!(new Set([NAME]));
+        expect(deleteFile.mock.calls.map(([path]) => path)).toEqual([`/project/.nlstudio/team/kept/${other}`]);
+    });
+
+    it("keeps and reads nothing under a name that is not a digest", async () => {
+        // The name comes out of asset records, which another machine can have written.
+        const createDir = vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        const writeRaw = vi.spyOn(BaseFileSystemService, "writeRaw").mockResolvedValue({ ok: true, data: undefined } as never);
+        const readRaw = vi.spyOn(BaseFileSystemService, "readRaw").mockResolvedValue({ ok: true, data: new Uint8Array([1]) } as never);
+        for (const name of ["../../../.git/config", "..", "a/b", "", "NUL", NAME.toUpperCase(), `${NAME}.`, `${NAME}/x`, NAME.slice(1)]) {
+            expect(teamKeptPath(name), name).toBeNull();
+            await ports().keepAside!(name, new Uint8Array([1]));
+            expect(await ports().readAside!(name), name).toBeNull();
+        }
+        expect(createDir).not.toHaveBeenCalled();
+        expect(writeRaw).not.toHaveBeenCalled();
+        expect(readRaw).not.toHaveBeenCalled();
     });
 });
 

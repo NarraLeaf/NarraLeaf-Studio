@@ -94,6 +94,7 @@ export function BlueprintCanvasToolbar({
 
     return (
         <TooltipGroup
+            data-blueprint-canvas-toolbar=""
             // Below, not above: the toolbar sits against the top of the canvas, and a tip opening
             // upwards from here would be drawn over the editor's own header.
             side="bottom"
@@ -143,6 +144,7 @@ export function BlueprintCanvasToolbar({
             {onAddNode ? (
                 <SurfaceEditorToolbarButton
                     aria-label={t("blueprint.tool.addNode")}
+                    data-tour="blueprint-add-node"
                     {...freeze.writes(false, t("blueprint.tool.addNode"))}
                     onClick={onAddNode}
                 >

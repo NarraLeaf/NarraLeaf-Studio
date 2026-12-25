@@ -34,6 +34,15 @@ export function teamScratchPath(box: "inbox" | "outbox", transferId: string): st
 }
 
 /**
+ * Where bytes put aside under `name` are kept, or null for a name that is not one: a SHA-256 in
+ * lowercase hex, which is what an asset's record states for its content. The name comes out of a
+ * document another machine can have written, and becomes a file name here.
+ */
+export function teamKeptPath(name: string): string | null {
+    return /^[0-9a-f]{64}$/.test(name) ? `${SCRATCH}/kept/${name}` : null;
+}
+
+/**
  * The disk of one workspace, as {@link TeamFilePorts}: the project folder, the editors' savers and
  * re-reading, and the server's blob store for files too large to travel inline.
  *
@@ -165,6 +174,27 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             const measured = await BaseFileSystemService.directorySize(absolute("assets"));
             if (!measured.ok) return [];
             return missingAssetPaths(assets, Object.keys(measured.data.bytesByRelativePath));
+        },
+        keepAside: async (name, bytes) => {
+            const kept = teamKeptPath(name);
+            if (kept === null) return;
+            await ensureParent(kept);
+            const written = await BaseFileSystemService.writeRaw(absolute(kept), bytes);
+            if (!written.ok) throw new Error(written.error.message);
+        },
+        readAside: async name => {
+            const kept = teamKeptPath(name);
+            if (kept === null) return null;
+            const read = await BaseFileSystemService.readRaw(absolute(kept));
+            return read.ok ? read.data : null;
+        },
+        sweepAside: async keep => {
+            const folder = absolute(`${SCRATCH}/kept`);
+            const listed = await BaseFileSystemService.list(folder);
+            if (!listed.ok) return;
+            for (const entry of listed.data) {
+                if (entry.type !== "directory" && !keep.has(entry.fileName)) await BaseFileSystemService.deleteFile(`${folder}/${entry.fileName}`);
+            }
         },
         observe: listener => BaseFileSystemService.observeWrites(outcome => {
             if (!outcome.ok) return;

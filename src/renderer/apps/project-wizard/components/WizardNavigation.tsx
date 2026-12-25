@@ -67,6 +67,7 @@ export function WizardNavigation({
                 disabled={currentStepIndex <= 0 || isBusy}
                 className={currentStepIndex <= 0 ? "invisible" : undefined}
                 aria-hidden={currentStepIndex <= 0 ? true : undefined}
+                data-tour="wizard-back"
             >
                 <ChevronLeft className="w-4 h-4 mr-2" />
                 {t("common.back")}
@@ -76,13 +77,14 @@ export function WizardNavigation({
                 {!canProceed && !isBusy && blockedHint ? (
                     <span className="truncate text-xs text-fg-subtle" data-wizard-blocked-hint>{blockedHint}</span>
                 ) : null}
-                <Button variant="ghost" onClick={onCancel} disabled={isBusy}>
+                <Button variant="ghost" onClick={onCancel} disabled={isBusy} data-tour="wizard-cancel">
                     {t("common.cancel")}
                 </Button>
                 {isLastStep ? (
                     <Button
                         onClick={onFinish}
                         disabled={!canProceed || isBusy}
+                        data-tour="wizard-create"
                     >
                         {finishLabel}
                     </Button>
@@ -90,6 +92,7 @@ export function WizardNavigation({
                     <Button
                         onClick={onNextStep}
                         disabled={!canProceed}
+                        data-tour="wizard-next"
                     >
                         {t("common.next")}
                         <ChevronRight className="w-4 h-4 ml-2" />

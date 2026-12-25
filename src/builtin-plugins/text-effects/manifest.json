@@ -2,20 +2,20 @@
   "manifestVersion": 2,
   "id": "narraleaf.text-effects",
   "name": "Text Effects",
-  "version": "1.0.0",
-  "description": "Inline effects for dialogue text, set from the text toolbar the way bold is. Includes shaking text.",
+  "version": "1.1.0",
+  "description": "Inline effects for dialogue text, set from the text toolbar the way bold is. Includes shake, wave, pulse, dynamic size and clickable tooltips.",
   "localized": {
     "zh": {
       "name": "文本效果",
-      "description": "对白文本的行内效果，像粗体一样在文本工具栏中设置，包括文字抖动"
+      "description": "对白文本的行内效果，像粗体一样在文本工具栏中设置，包括抖动、波浪、脉动、动态字号和可点击的词条提示"
     },
     "ja": {
       "name": "テキストエフェクト",
-      "description": "台詞のテキストに付ける行内エフェクト。太字と同じくテキストツールバーで設定する。文字の揺れを含む"
+      "description": "台詞のテキストに付ける行内エフェクト。太字と同じくテキストツールバーで設定し、揺れ、波、脈動、サイズ変化、クリックできる用語ヒントを含む"
     },
     "zh-Hant": {
       "name": "文本效果",
-      "description": "對白文本的行內效果，像粗體一樣在文本工具列中設定，包括文字抖動"
+      "description": "對白文本的行內效果，像粗體一樣在文本工具列中設定，包括抖動、波浪、脈動、動態字號和可點擊的詞條提示"
     }
   },
   "publisher": "NarraLeaf Studio",
@@ -26,7 +26,11 @@
   },
   "contributes": {
     "inlineTextEffects": [
-      "narraleaf.text-effects.shake"
+      "narraleaf.text-effects.shake",
+      "narraleaf.text-effects.wave",
+      "narraleaf.text-effects.pulse",
+      "narraleaf.text-effects.size",
+      "narraleaf.text-effects.tip"
     ]
   },
   "permissions": []

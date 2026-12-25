@@ -776,7 +776,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
     const locales = config?.voicedLocales ?? [];
 
     return (
-        <div className="flex h-full min-h-0 flex-col" data-panel-id={panelId}>
+        <div className="flex h-full min-h-0 flex-col" data-panel-id={panelId} data-tour="workspace-voice-panel">
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <div className="flex flex-col gap-2">
                     <div className="truncate text-xs font-medium text-fg">
@@ -866,6 +866,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
                             type="button"
                             className={`mt-1 ${GHOST_ROW_CLASS}`}
                             onClick={() => setAddingLocale(true)}
+                            data-tour="voice-add-language"
                             {...freeze.writes()}
                         >
                             <Plus className="h-3 w-3" /> {t("workspace.voice.panel.addLanguage")}

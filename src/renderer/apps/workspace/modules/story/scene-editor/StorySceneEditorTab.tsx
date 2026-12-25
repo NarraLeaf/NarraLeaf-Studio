@@ -2572,6 +2572,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             // F1 anywhere in the scene editor, including with the caret in a row.
             data-help-topic="storyScene"
             data-story-density={editor.density}
+            data-tour="workspace-scene-editor"
             style={storyEditorRootStyle(editor.density, editor.visibleRows.length)}
             className="relative flex h-full min-h-0 flex-col bg-surface text-fg outline-none"
             onFocus={editor.focusWorkspace}
@@ -2702,6 +2703,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                         onClick={openCommandManual}
                         data-tip={t("story.commandManual.open")}
                         aria-label={t("story.commandManual.open")}
+                        data-tour="workspace-command-manual-button"
                         className="rounded-md p-1.5 text-fg-muted transition-colors hover:bg-fill hover:text-fg"
                     >
                         <BookOpen className="h-4 w-4" />
@@ -2768,6 +2770,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             <div
                 ref={editor.scrollContainerRef}
                 className="nl-editor-surface min-h-0 flex-1 overflow-auto py-2"
+                data-tour="workspace-command-rows"
                 onMouseDown={editor.focusRoot}
                 onScroll={handleScroll}
             >
@@ -2960,6 +2963,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     <button
                         ref={addRowButtonRef}
                         type="button"
+                        data-tour="story-add-row"
                         // Down off the last row lands the keyboard cursor here; the ring is how the
                         // author sees that Enter will open a new row (see moveActiveRowSelection).
                         className={[
@@ -3080,6 +3084,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             {scriptOpen ? (
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={scriptColumnStyle}>
                     <NarralangScriptView
+                        active={active}
                         flushRef={flushScript}
                         base={script.base}
                         text={script.text}

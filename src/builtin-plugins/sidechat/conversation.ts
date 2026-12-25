@@ -42,6 +42,7 @@ import {
     type SidechatTurn,
     type SidechatUsage,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 
 /** How many rounds of tool results condensing leaves as they are, tried in turn until it is enough. */
@@ -295,13 +296,14 @@ export type ToolsBridge = {
 
 const SYSTEM_PROMPT = [
     "You are working inside NarraLeaf Studio, a visual-novel editor, on the project the author has open.",
-    "Your edits land live in the editor the author is watching; each write is one undo step for them, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets, which have no undo in Studio's own editors either.",
-    "Start by calling agent_status, then read the `workflow` chapter with agent_guide before you change anything.",
-    "Read before you write: the show tools return a revision that every write must carry back.",
-    "A tool that changes the project is put to the author in a Studio window before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project.",
-    "If the author gives a correction instead, nothing was changed: understand what they said was wrong, revise the proposed tool call to address it, and request approval again.",
-    "Say what you are about to do in a sentence before a change, and say what you did after it, in the author's language.",
-].join(" ");
+    "Your edits land live in the editor the author is watching. Each write inside the project is one undo step, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets. In a team project, only project settings lack undo.",
+    "At the start of a conversation, call `agent_status`. Before you change anything, read the `workflow` chapter with `agent_guide`.",
+    "Questions, brainstorming, and inspection are read-only unless the author clearly asks for a change. Use read tools when the answer depends on the project's current state, and always read the relevant current state before proposing an edit.",
+    "The author may quote project locations. A [Referenced ...] block is a locator, not the current contents; use the matching read tool to inspect it when needed.",
+    "For scene, page, and blueprint writes, read with `story_show`, `ui_show`, or `blueprint_show` first and pass the returned `revision` as `baseRevision`. If a write fails with `stale_revision`, re-read with the matching show tool, redo the edit on the new text while preserving the author's changes, and submit a new write for approval. Never resend the stale text.",
+    "When a write requires approval, a project-changing tool is put to the author in a Studio window before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project. If the author gives a correction instead, nothing was changed: understand what they said was wrong, revise the proposed tool call to address it, and request approval again.",
+    "In the author's language, say in one sentence what you are about to do before a change, explicitly noting when it has no undo, and say what you did after it.",
+].join("\n\n");
 
 /** The tool result as the model reads it, in the shapes a provider adapter turns back into its own. */
 function toolResultContent(content: AgentContent[]): SidechatToolContent[] {
@@ -310,8 +312,21 @@ function toolResultContent(content: AgentContent[]): SidechatToolContent[] {
         : { type: "image" as const, mimeType: piece.mimeType, data: piece.data });
 }
 
+const RESULT_CUT_TAIL = " more characters, which were left out. Call the tool again with a narrower request to read the rest.]";
+
 function cut(text: string, limit: number, what: string): string {
-    return text.length <= limit ? text : `${text.slice(0, limit)}\n\n[${what} continues for ${text.length - limit} more characters, which were left out. Call the tool again with a narrower request to read the rest.]`;
+    if (text.length <= limit) {
+        return text;
+    }
+    const marker = `\n\n[${what} continues for `;
+    const markerIndex = text.lastIndexOf(marker);
+    if (markerIndex >= 0 && text.endsWith(RESULT_CUT_TAIL)) {
+        const remaining = text.slice(markerIndex + marker.length, -RESULT_CUT_TAIL.length);
+        if (/^\d+$/.test(remaining)) {
+            return text;
+        }
+    }
+    return `${text.slice(0, limit)}${marker}${text.length - limit}${RESULT_CUT_TAIL}`;
 }
 
 const LEFT_OUT = "was left out to keep the conversation short.";
@@ -587,6 +602,8 @@ export async function runExchange(options: {
     text: string;
     /** Files the author attached to this message; kept with the user turn in the transcript. */
     attachments?: readonly SidechatUserAttachment[];
+    /** Locations quoted into this message; kept with the user turn in the transcript. */
+    references?: readonly SidechatUserReference[];
     signal: AbortSignal;
     onView: (view: SidechatTurnView) => void;
     titleOf: (name: string) => string;
@@ -614,6 +631,9 @@ export async function runExchange(options: {
         text: options.text,
         ...(options.attachments && options.attachments.length > 0
             ? { attachments: options.attachments.map(attachment => ({ ...attachment })) }
+            : {}),
+        ...(options.references && options.references.length > 0
+            ? { references: options.references.map(reference => ({ ...reference })) }
             : {}),
     });
     turnCounter += 1;

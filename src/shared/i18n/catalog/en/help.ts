@@ -1049,6 +1049,8 @@ export const help = {
                 + "notification names the line.\n"
                 + "- Copy as Text, on a node's right-click menu, puts the selected nodes on the clipboard in the same "
                 + "format, ready to paste into another graph or an AI tool.\n"
+                + "- Copy as Image, on the same menu, puts the selected nodes and the wires between them on the "
+                + "clipboard as a PNG picture.\n"
                 + "- The node reference on the website lists every node and its pins. Open the full page, below, "
                 + "goes there.",
         },

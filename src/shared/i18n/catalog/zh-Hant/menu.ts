@@ -75,6 +75,7 @@ export const menu = {
     help: {
         title: "幫助",
         welcome: "開啟歡迎頁",
+        tutorial: "新手引導",
         docs: "說明",
         feedback: "問題回饋",
         exportLogs: "匯出記錄…",

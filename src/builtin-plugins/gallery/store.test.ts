@@ -78,6 +78,28 @@ describe("importing tracks", () => {
     });
 });
 
+describe("track lyrics and annotations", () => {
+    it("patches and clears a track's lyrics and annotation, persisting the normalized shape", async () => {
+        const { app, written } = fakeApp();
+        const store = createGalleryStore(app, async () => 40);
+        await store.load();
+        const albumId = await store.importTracks([audio("asset-op", "opening.ogg")]);
+        const variantId = store.getItems()[0]!.variants[0]!.id;
+
+        await store.patchVariant(albumId, variantId, { lyrics: "Line one\nLine two", annotation: "Opening theme" });
+        expect(store.getItems()[0]!.variants[0]).toMatchObject({
+            lyrics: "Line one\nLine two",
+            annotation: "Opening theme",
+        });
+        expect((written.at(-1) as { items: { variants: Record<string, unknown>[] }[] }).items[0]!.variants[0])
+            .toMatchObject({ lyrics: "Line one\nLine two", annotation: "Opening theme" });
+
+        await store.patchVariant(albumId, variantId, { lyrics: "   " });
+        expect("lyrics" in store.getItems()[0]!.variants[0]!).toBe(false);
+        expect(store.getItems()[0]!.variants[0]!.annotation).toBe("Opening theme");
+    });
+});
+
 describe("readMediaDuration", () => {
     function element(behaviour: (el: MediaMetadataElement & { duration: number }) => void) {
         const el = {

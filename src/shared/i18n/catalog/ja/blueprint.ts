@@ -103,6 +103,14 @@ export const blueprint = {
         },
         failed: "ブループリントテキストをクリップボードに書き込めなかった",
     },
+    imageCopy: {
+        menu: "画像としてコピー",
+        copied: {
+            one: "{count} 個のノードを画像としてコピーした",
+            other: "{count} 個のノードを画像としてコピーした",
+        },
+        failed: "ブループリントの画像をコピーできなかった",
+    },
     addNode: {
         close: "ノード追加のメニューを閉じる",
         searchPlaceholder: "ノードを検索",

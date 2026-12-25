@@ -82,6 +82,14 @@ export const properties = {
         animation: "Animation",
         uiElement: "UI Element",
         linkedComponent: "Linked Component",
+        fixed: "Fixed",
+        hug: "Hug",
+        fill: "Fill",
+        sizingMode: "Sizing mode",
+        positioning: "Positioning",
+        positioningTip: "Auto layout keeps this layer in the parent's flow. Absolute position removes it from the flow and uses X and Y instead.",
+        positioningAuto: "Auto layout",
+        positioningAbsolute: "Absolute",
     },
     // How the player reaches an element with a keyboard or a gamepad.
     navigation: {

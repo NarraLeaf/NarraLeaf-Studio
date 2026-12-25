@@ -37,6 +37,12 @@ import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
 import { TableFindOverlay } from "@/apps/workspace/components/ui/TableFindOverlay";
 import { useTableFind } from "@/apps/workspace/components/ui/useTableFind";
 import { useTableRowReveal } from "@/apps/workspace/components/ui/useTableRowReveal";
+import {
+    TableEditorToolbar,
+    TableEditorToolbarControls,
+    TableEditorToolbarGroup,
+    TableEditorToolbarIdentity,
+} from "@/apps/workspace/components/ui/TableEditorToolbar";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -1112,72 +1118,82 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
     // review filters fall back to the generic empty-filter message.
     const reviewQueueEmpty = mode === "review" && reviewFilter === "unreviewed" && rows.length > 0 && visibleRows.length === 0;
 
+    const scopeControl = (
+        <div className="flex items-center gap-2">
+            <span className="shrink-0 text-2xs text-fg-subtle">{t("workspace.localization.table.storyLabel")}</span>
+            <Select
+                fullWidth
+                options={sourceOptions}
+                value={sourceValue ?? undefined}
+                onChange={value => setSourceValue(String(value))}
+                size="sm"
+                portalMenu
+                className="w-44 shrink-0"
+                ariaLabel={t("workspace.localization.table.storyLabel")}
+            />
+        </div>
+    );
+
+    const statusFilterControl = mode === "translate" ? (
+        <Select
+            fullWidth
+            options={filterOptions}
+            value={filter}
+            onChange={value => setFilter(value as RowFilter)}
+            size="sm"
+            portalMenu
+            className="w-32 shrink-0"
+        />
+    ) : (
+        <Select
+            fullWidth
+            options={reviewFilterOptions}
+            value={reviewFilter}
+            onChange={value => setReviewFilter(value as ReviewFilter)}
+            size="sm"
+            portalMenu
+            className="w-32 shrink-0"
+        />
+    );
+
     return (
         <div className="flex h-full min-h-0 flex-col bg-surface">
-            {/* Wraps rather than squeezes: in a narrow editor the controls move to a second line
-                instead of breaking their own labels one character per line. */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-edge px-4 py-2">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Languages className="h-4 w-4 shrink-0 text-fg-muted" />
-                    <span className="truncate text-sm font-medium text-fg">{localeDisplayName}</span>
-                    <span className="rounded-md border border-edge px-1.5 py-0.5 text-2xs text-fg-subtle">{locale}</span>
-                </div>
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                        <span className="text-2xs text-fg-subtle">{t("workspace.localization.table.storyLabel")}</span>
-                        <Select
-                            options={sourceOptions}
-                            value={sourceValue ?? undefined}
-                            onChange={value => setSourceValue(String(value))}
-                            size="sm"
-                            portalMenu
-                            className="w-44"
-                        />
-                    </div>
-                    {showingOrphans ? null : mode === "translate" ? (
-                        <Select
-                            options={filterOptions}
-                            value={filter}
-                            onChange={value => setFilter(value as RowFilter)}
-                            size="sm"
-                            portalMenu
-                            className="w-32"
-                        />
-                    ) : (
-                        <Select
-                            options={reviewFilterOptions}
-                            value={reviewFilter}
-                            onChange={value => setReviewFilter(value as ReviewFilter)}
-                            size="sm"
-                            portalMenu
-                            className="w-32"
-                        />
+            <TableEditorToolbar table="localization">
+                <TableEditorToolbarIdentity icon={<Languages className="h-4 w-4" />} name={localeDisplayName} code={locale} />
+                <TableEditorToolbarControls>
+                    {showingOrphans ? null : (
+                        <TableEditorToolbarGroup>
+                            <div className="flex shrink-0 items-center rounded-md bg-surface-sunken p-0.5">
+                                {modeOptions.map(option => (
+                                    <button
+                                        key={option.key}
+                                        type="button"
+                                        aria-pressed={mode === option.key}
+                                        onClick={() => setMode(option.key)}
+                                        data-tip={option.key === "review" && counts.pending > 0
+                                            ? t("workspace.localization.table.reviewPendingCount", { count: counts.pending })
+                                            : undefined}
+                                        className={`flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+                                            mode === option.key
+                                                ? "bg-surface-raised text-fg shadow-sm"
+                                                : "text-fg-muted hover:text-fg"
+                                        }`}
+                                    >
+                                        {option.icon}
+                                        {option.label}
+                                        {option.key === "review" && counts.pending > 0 ? (
+                                            <span className="text-2xs text-fg-subtle">{counts.pending}</span>
+                                        ) : null}
+                                    </button>
+                                ))}
+                            </div>
+                        </TableEditorToolbarGroup>
                     )}
-                    <div className={cn("flex items-center rounded-md bg-surface-sunken p-0.5", showingOrphans && "hidden")}>
-                        {modeOptions.map(option => (
-                            <button
-                                key={option.key}
-                                type="button"
-                                aria-pressed={mode === option.key}
-                                onClick={() => setMode(option.key)}
-                                data-tip={option.key === "review" && counts.pending > 0
-                                    ? t("workspace.localization.table.reviewPendingCount", { count: counts.pending })
-                                    : undefined}
-                                className={`flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
-                                    mode === option.key
-                                        ? "bg-surface-raised text-fg shadow-sm"
-                                        : "text-fg-muted hover:text-fg"
-                                }`}
-                            >
-                                {option.icon}
-                                {option.label}
-                                {option.key === "review" && counts.pending > 0 ? (
-                                    <span className="text-2xs text-fg-subtle">{counts.pending}</span>
-                                ) : null}
-                            </button>
-                        ))}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5 border-l border-edge pl-2">
+                    <TableEditorToolbarGroup>
+                        {scopeControl}
+                        {showingOrphans ? null : statusFilterControl}
+                    </TableEditorToolbarGroup>
+                    <div className="flex shrink-0 items-center gap-0.5">
                         <ToolbarButton
                             size="sm"
                             className="text-fg-muted hover:bg-fill hover:text-fg"
@@ -1197,8 +1213,8 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                             <Upload className="h-4 w-4" />
                         </ToolbarButton>
                     </div>
-                </div>
-            </div>
+                </TableEditorToolbarControls>
+            </TableEditorToolbar>
             <div className="relative flex min-h-0 flex-1 flex-col">
             {find.open ? (
                 <TableFindOverlay find={find} placeholder={t("workspace.localization.table.findPlaceholder")} />

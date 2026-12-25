@@ -57,7 +57,7 @@ Module._load = function(request, parent, isMain) {
         let stdout: string;
         let exitCode = 0;
         try {
-            ({ stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-restart-test"], { timeout: 7000 }));
+            ({ stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-restart-test", "--show-windows"], { timeout: 7000 }));
         } catch (error) {
             const failure = error as Error & { code: number; stdout: string };
             exitCode = failure.code;
@@ -124,7 +124,7 @@ Module._load = function(request, parent, isMain) {
         let stdout: string;
         let exitCode = 0;
         try {
-            ({ stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-spawn-test"], { timeout: 4000 }));
+            ({ stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-spawn-test", "--show-windows"], { timeout: 4000 }));
         } catch (error) {
             const failure = error as Error & { code: number; stdout: string };
             exitCode = failure.code;

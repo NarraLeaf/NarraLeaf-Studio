@@ -12343,7 +12343,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Esc 键绑定在「关闭」输入意图上（「输入意图」面板），本页面响应该意图。「查看器」中打开着图片时，隐藏「查看器」，页面保留。没有打开图片时，由「关闭全部页面」和「返回上一页」离开本页面，与左侧的「返回」按钮相同。",
+                      "text": "Esc 键绑定在「关闭」输入意图上（「输入意图」面板），本页面响应该意图。「查看器」中打开着图片时，隐藏「查看器」，页面保留。否则，在曲目详情打开时，返回音乐列表。两者都没有打开时，由「关闭全部页面」和「返回上一页」离开本页面，与左侧的「返回」按钮相同。",
                       "width": 1100,
                       "height": 110
                     },
@@ -12490,6 +12490,103 @@
                         "y": -2226
                       }
                     }
+                  },
+                  "detailShowingEl": {
+                    "id": "detailShowingEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4960,
+                        "y": 960
+                      }
+                    }
+                  },
+                  "detailShowing": {
+                    "id": "detailShowing",
+                    "type": "blueprint.element.displayable.getProperty",
+                    "params": {
+                      "property": "visible"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": 960
+                      }
+                    }
+                  },
+                  "detailBranch": {
+                    "id": "detailBranch",
+                    "type": "if",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4400,
+                        "y": 860
+                      }
+                    }
+                  },
+                  "rowsEl": {
+                    "id": "rowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4120,
+                        "y": 1070
+                      }
+                    }
+                  },
+                  "showRows": {
+                    "id": "showRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3860,
+                        "y": 900
+                      }
+                    }
+                  },
+                  "detailCloseEl": {
+                    "id": "detailCloseEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3600,
+                        "y": 1080
+                      }
+                    }
+                  },
+                  "detailClose": {
+                    "id": "detailClose",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3340,
+                        "y": 960
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -12549,7 +12646,7 @@
                       "port": "false"
                     },
                     "to": {
-                      "nodeId": "clear",
+                      "nodeId": "detailBranch",
                       "port": "in"
                     }
                   },
@@ -12560,6 +12657,76 @@
                     },
                     "to": {
                       "nodeId": "back",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailShowingEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "detailShowing",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailShowing",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "detailBranch",
+                      "port": "condition"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailBranch",
+                      "port": "true"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "rowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showRows",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "detailClose",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailCloseEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "detailClose",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailBranch",
+                      "port": "false"
+                    },
+                    "to": {
+                      "nodeId": "clear",
                       "port": "in"
                     }
                   }
@@ -12578,7 +12745,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "每次打开页面时运行：显示「CG 网格」，隐藏另外三个列表，并把「CG」按钮设为「选中」变体（另外三个设为「默认」），因此页面总是先显示 CG 图片。按下四个按钮时以同样的方式切换列表。若要改为先显示别的列表，在这里显示那个列表并点亮它的按钮，同时隐藏「CG 网格」、熄灭「CG」按钮即可。",
+                      "text": "每次打开页面时运行。显示 CG 网格，隐藏其他三个列表和曲目详情，并点亮 CG 按钮（本按钮为「已选中」变体，其他三个为「默认」），因此页面总是以 CG 图片打开。按下四个按钮时也会用同样方式切换列表。若要改为打开其他列表，请在这里显示该列表并点亮其按钮，同时隐藏 CG 网格并调暗 CG 按钮。",
                       "width": 1100,
                       "height": 130
                     },
@@ -12861,6 +13028,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -13022,6 +13218,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -17916,7 +18132,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "显示本按钮对应的列表，隐藏另外三个列表，并把高亮移到本按钮（本按钮设为「选中」变体，另外三个设为「默认」）。列表显示时会重新绘制，由列表自己的蓝图在出现时填充内容。四个按钮运行同样的图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示各自的标签，而组件的每个实例都显示组件定义中的标签。",
+                      "text": "显示本按钮对应的列表，隐藏其他三个列表和曲目详情，并把高亮移到这里（本按钮为「已选中」变体，其他三个为「默认」）。显示出来的列表会重新绘制，并由它自己的蓝图在出现时填充内容。四个按钮运行同一个蓝图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示自己的标签，而组件的每个实例都会绘制定义中的标签。",
                       "width": 1100,
                       "height": 130
                     },
@@ -18199,6 +18415,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -18360,6 +18605,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -18401,7 +18666,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "显示本按钮对应的列表，隐藏另外三个列表，并把高亮移到本按钮（本按钮设为「选中」变体，另外三个设为「默认」）。列表显示时会重新绘制，由列表自己的蓝图在出现时填充内容。四个按钮运行同样的图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示各自的标签，而组件的每个实例都显示组件定义中的标签。",
+                      "text": "显示本按钮对应的列表，隐藏其他三个列表和曲目详情，并把高亮移到这里（本按钮为「已选中」变体，其他三个为「默认」）。显示出来的列表会重新绘制，并由它自己的蓝图在出现时填充内容。四个按钮运行同一个蓝图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示自己的标签，而组件的每个实例都会绘制定义中的标签。",
                       "width": 1100,
                       "height": 130
                     },
@@ -18684,6 +18949,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -18845,6 +19139,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -18886,7 +19200,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "显示本按钮对应的列表，隐藏另外三个列表，并把高亮移到本按钮（本按钮设为「选中」变体，另外三个设为「默认」）。列表显示时会重新绘制，由列表自己的蓝图在出现时填充内容。四个按钮运行同样的图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示各自的标签，而组件的每个实例都显示组件定义中的标签。",
+                      "text": "显示本按钮对应的列表，隐藏其他三个列表和曲目详情，并把高亮移到这里（本按钮为「已选中」变体，其他三个为「默认」）。显示出来的列表会重新绘制，并由它自己的蓝图在出现时填充内容。四个按钮运行同一个蓝图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示自己的标签，而组件的每个实例都会绘制定义中的标签。",
                       "width": 1100,
                       "height": 130
                     },
@@ -19169,6 +19483,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -19330,6 +19673,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -19371,7 +19734,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "显示本按钮对应的列表，隐藏另外三个列表，并把高亮移到本按钮（本按钮设为「选中」变体，另外三个设为「默认」）。列表显示时会重新绘制，由列表自己的蓝图在出现时填充内容。四个按钮运行同样的图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示各自的标签，而组件的每个实例都显示组件定义中的标签。",
+                      "text": "显示本按钮对应的列表，隐藏其他三个列表和曲目详情，并把高亮移到这里（本按钮为「已选中」变体，其他三个为「默认」）。显示出来的列表会重新绘制，并由它自己的蓝图在出现时填充内容。四个按钮运行同一个蓝图，只是各自的列表和按钮不同。它们没有做成一个组件：每个按钮显示自己的标签，而组件的每个实例都会绘制定义中的标签。",
                       "width": 1100,
                       "height": 130
                     },
@@ -19654,6 +20017,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -19815,6 +20207,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -22074,7 +22486,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "按下某行时运行。锁定的行不做任何事；已解锁的行用「播放页面音乐」把该行的曲目设为本页的音乐，因此它接替之前按下的曲目，而不是叠着播放；离开本页时换回下面页面的音乐。曲目在音乐音轨上播放，音量由「设置」页面的「音乐」滑块控制。「语音列表」则用「播放声音」播放该行：语音是一段声音，不是页面的音乐。",
+                      "text": "按下某行时运行。锁定的行不做任何事；已解锁的行把该行的名称、歌词和曲目注解填入曲目详情并显示在音乐列表之上，然后用「播放页面音乐」把该行的曲目设为本页的音乐，因此它接替之前按下的曲目，而不是叠着播放；离开本页时换回下面页面的音乐。曲目在音乐音轨上播放，音量由「设置」页面的「音乐」滑块控制。「语音列表」则用「播放声音」播放该行：语音是一段声音，不是页面的音乐。",
                       "width": 1100,
                       "height": 160
                     },
@@ -22143,6 +22555,181 @@
                         "y": -2830
                       }
                     }
+                  },
+                  "trackName": {
+                    "id": "trackName",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "name"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2480
+                      }
+                    }
+                  },
+                  "lyrics": {
+                    "id": "lyrics",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "lyrics"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2420
+                      }
+                    }
+                  },
+                  "annotation": {
+                    "id": "annotation",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "annotation"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2360
+                      }
+                    }
+                  },
+                  "titleEl": {
+                    "id": "titleEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000423",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "lyricsEl": {
+                    "id": "lyricsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000427",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2400
+                      }
+                    }
+                  },
+                  "annotationEl": {
+                    "id": "annotationEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000430",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2340
+                      }
+                    }
+                  },
+                  "titleSet": {
+                    "id": "titleSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4940,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "lyricsSet": {
+                    "id": "lyricsSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "annotationSet": {
+                    "id": "annotationSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4420,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "showDetailEl": {
+                    "id": "showDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4160,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "showDetail": {
+                    "id": "showDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3900,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "hideRowsEl": {
+                    "id": "hideRowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3200,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "hideRows": {
+                    "id": "hideRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -2940,
+                        "y": -2715
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -22172,7 +22759,7 @@
                       "port": "true"
                     },
                     "to": {
-                      "nodeId": "play",
+                      "nodeId": "titleSet",
                       "port": "in"
                     }
                   },
@@ -22184,6 +22771,136 @@
                     "to": {
                       "nodeId": "play",
                       "port": "assetId"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "titleSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyricsSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotationSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "showDetail",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showDetail",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "play",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "play",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "trackName",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "titleSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "titleEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "titleSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyrics",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyricsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotation",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotationEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideRowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideRows",
+                      "port": "element"
                     }
                   }
                 ],
@@ -26501,6 +27218,362 @@
           "functions": {}
         },
         "bindings": {}
+      },
+      "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c": {
+        "id": "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c",
+        "name": "返回曲目列表",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000421"
+        },
+        "graphs": {
+          "eventIds": [
+            "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41"
+          ],
+          "events": {
+            "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41": {
+              "id": "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41",
+              "name": "显示音乐列表",
+              "graph": {
+                "nodes": {
+                  "pressed": {
+                    "id": "pressed",
+                    "type": "blueprint.event.head.mouseClick",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -6000,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "rowsEl": {
+                    "id": "rowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2560
+                      }
+                    }
+                  },
+                  "showRows": {
+                    "id": "showRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "detailEl": {
+                    "id": "detailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5220,
+                        "y": -2560
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4960,
+                        "y": -2715
+                      }
+                    }
+                  }
+                },
+                "edges": [
+                  {
+                    "from": {
+                      "nodeId": "pressed",
+                      "port": "then"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "rowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showRows",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  }
+                ],
+                "meta": {
+                  "graphKind": "event"
+                }
+              }
+            }
+          },
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f328-8c67-8653-9f08-e6b226ddb03d": {
+        "id": "6eb9f328-8c67-8653-9f08-e6b226ddb03d",
+        "name": "音乐详情",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000420"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f528-8c67-89b9-9f08-e4b226ddacd7": {
+        "id": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7",
+        "name": "正在播放",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000422"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f428-8c67-8806-9f08-e3b226ddab24": {
+        "id": "6eb9f428-8c67-8806-9f08-e3b226ddab24",
+        "name": "曲目标题",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000423"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f728-8c67-8d1f-9f08-e2b226dda971": {
+        "id": "6eb9f728-8c67-8d1f-9f08-e2b226dda971",
+        "name": "音乐分隔线",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000424"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f628-8c67-8b6c-9f08-e1b226dda7be": {
+        "id": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be",
+        "name": "歌词卡片",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000425"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f928-8c67-8085-9f08-e0b226dda60b": {
+        "id": "6eb9f928-8c67-8085-9f08-e0b226dda60b",
+        "name": "歌词标签",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000426"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f828-8c67-8ed2-9f08-dfb226dda458": {
+        "id": "6eb9f828-8c67-8ed2-9f08-dfb226dda458",
+        "name": "歌词",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000427"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fb28-8c67-83eb-9f08-deb226dda2a5": {
+        "id": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5",
+        "name": "注解卡片",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000428"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fa28-8c67-8238-9f08-ddb226dda0f2": {
+        "id": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2",
+        "name": "曲目注解标签",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000429"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb68d28-8c64-832a-9f05-e0b226db7034": {
+        "id": "6eb68d28-8c64-832a-9f05-e0b226db7034",
+        "name": "曲目注解",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000430"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
       }
     },
     "ownerRecords": {
@@ -27286,6 +28359,39 @@
       },
       "componentWidgetMain:d8d996da-27fd-49ce-a66d-a0b0dc2abea4:5107c0a1-0000-4000-8000-000000000001": {
         "blueprintId": "afaf781f-09e1-83a6-b267-7102cb6a37c4"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000421": {
+        "blueprintId": "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000420": {
+        "blueprintId": "6eb9f328-8c67-8653-9f08-e6b226ddb03d"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000422": {
+        "blueprintId": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000423": {
+        "blueprintId": "6eb9f428-8c67-8806-9f08-e3b226ddab24"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000424": {
+        "blueprintId": "6eb9f728-8c67-8d1f-9f08-e2b226dda971"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000425": {
+        "blueprintId": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000426": {
+        "blueprintId": "6eb9f928-8c67-8085-9f08-e0b226dda60b"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000427": {
+        "blueprintId": "6eb9f828-8c67-8ed2-9f08-dfb226dda458"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000428": {
+        "blueprintId": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000429": {
+        "blueprintId": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000430": {
+        "blueprintId": "6eb68d28-8c64-832a-9f05-e0b226db7034"
       }
     },
     "meta": {}

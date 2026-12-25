@@ -942,6 +942,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         // read as different topics even though the editor is one component.
         <div
             className="flex h-full flex-col overflow-hidden border border-edge"
+            data-tour="workspace-ui-editor"
             data-help-topic={isComponentEdit ? "uiComponents" : "uiSurfaces"}
         >
             {/* Only in a detached window; the tab strip is this editor's title when docked. */}
@@ -1105,6 +1106,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                     {/* Viewport / Canvas */}
                     <div
                         ref={viewportRef}
+                        data-tour="workspace-ui-canvas"
                         className={`absolute inset-0 overflow-hidden ${surfaceImageDropOverlayClass}`}
                         {...surfaceImageDropTargetProps}
                     >

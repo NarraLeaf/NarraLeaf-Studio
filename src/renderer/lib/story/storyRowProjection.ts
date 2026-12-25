@@ -42,7 +42,8 @@ import { storyLayerLabel } from "./storyLayerLabel";
 // and the rich-run model (the one description of what an inline chip reads as). Both are data /
 // pure functions — nothing in this module renders, mounts or touches a workspace service.
 import { getCommandGroup, type StoryCommandGroupId } from "@/apps/workspace/modules/story/scene-editor/storyCommandCategories";
-import { isEventRun, isInterpolationRun, isTextRun, segmentToRuns } from "@/apps/workspace/modules/story/scene-editor/richText";
+import { isEventRun, isImageRun, isInterpolationRun, isTextRun, segmentToRuns } from "@/apps/workspace/modules/story/scene-editor/richText";
+import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { storyAppearanceLabel } from "@/apps/workspace/modules/story/scene-editor/storyAppearanceLabel";
 
 /**
@@ -237,6 +238,11 @@ export function storyTextSegmentPlain(segment: StoryTextSegment, lookups: StoryR
         } else if (isEventRun(run)) {
             const expression = run.event.expression;
             out += (expression ? storyAppearanceLabel(expression, lookups.appearanceName) : null) ?? "";
+        } else if (isImageRun(run)) {
+            const image = cleanStoryInlineImage(run.image);
+            out += image?.alt
+                || (image?.assetId ? lookups.assetName?.(image.assetId) : null)
+                || translate("story.richText.imageFallback");
         } else {
             out += run.pause === true ? "" : formatStorySecondsLabel(run.pause);
         }

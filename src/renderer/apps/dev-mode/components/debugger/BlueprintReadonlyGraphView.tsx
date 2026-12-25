@@ -226,6 +226,8 @@ function BlueprintReadonlyGraphViewInner(props: BlueprintReadonlyGraphViewProps)
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            // Skip off-screen nodes and edges so a large graph keeps its DOM bounded.
+            onlyRenderVisibleElements
             nodesDraggable={false}
             nodesConnectable={false}
             elementsSelectable={false}

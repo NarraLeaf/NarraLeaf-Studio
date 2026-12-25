@@ -76,7 +76,8 @@ export function measureTextWidth(text: string, mode: LintTextCountMode): number 
  * Interpolations are deliberately dropped rather than measured: `{playerName}` renders whatever the
  * save file holds, so its width is unknowable at lint time. Counting the placeholder text would
  * measure the *source*, which is a number about the script rather than about the screen, and would
- * fire on lines that are fine at runtime. Pauses and inline events project to no glyphs at all.
+ * fire on lines that are fine at runtime. Pauses, inline events and inline images project to no
+ * measurable glyphs at all.
  *
  * This is why the width count is NOT `serializeSegmentSourceText()` - that one inserts `{n}` for
  * translators, which is exactly the fictional width this must not charge for.

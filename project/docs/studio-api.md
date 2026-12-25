@@ -256,9 +256,9 @@ app.services.ui.editors.open(tab, groupId);
 app.services.ui.editors.close(tabId, groupId);
 ```
 
-A plugin that runs in its own frame closes only the tabs it opened: `close` with the id of any
-other tab is refused. Its own tab is closed wherever the author has moved it to, so `groupId` is
-not needed to find it.
+在独立帧里运行的插件只关得掉画着它自己内容的页签，`close` 别的页签的 id 会被拒。认的是页签里画的东西，不是 id：作者关掉插件的页签之后，同一个 id 下再出现的别的页签不算它的。自己的页签不管被作者挪到哪个分栏都关得掉，所以找它不需要 `groupId`。
+
+`open` 用的 id 下已经开着别的页签时被拒，不会把那个页签换掉；开着的是本插件自己的页签时照常替换。
 
 ```ts
 type EditorTabDefinition<TPayload = unknown> = {
@@ -353,6 +353,8 @@ app.services.ui.notifications.success(message);
 app.services.ui.notifications.warning(message);
 app.services.ui.notifications.error(message);
 ```
+
+在独立帧里运行的插件连续最多弹出 5 条通知，之后每 5 秒 1 条。发得更快的只留最后一条，等有位置时显示，并在 workspace 控制台提示一次。一条最长 2000 个字符，超出的部分截掉。
 
 ## app.services.widgets
 

@@ -257,7 +257,7 @@ export function StoryActionCreatorPanel({ payload }: PanelComponentProps<StoryAc
     const listCovered = Boolean(openCommandId && (openCommand || openPlugin));
 
     return (
-        <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-surface">
+        <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-surface" data-tour="workspace-command-manual">
             <div className="border-b border-edge bg-surface px-3 py-3" inert={listCovered}>
                 <SearchBox
                     value={query}

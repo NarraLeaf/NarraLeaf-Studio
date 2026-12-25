@@ -44,7 +44,18 @@ export interface SelectProps {
     variant?: "default" | "ghost" | "error" | "success";
     fullWidth?: boolean;
     className?: string;
+    /** Multiple mode: option clicks toggle membership and keep the menu open. */
     multiple?: boolean;
+    /** Controlled selected values for a multiple select. Prefer this over `value` when `multiple` is set. */
+    values?: ReadonlyArray<string | number>;
+    /** Reports the next selected set for a multiple select. */
+    onValuesChange?: (values: Array<string | number>) => void;
+    /** Trigger text for a multiple select with no explicit or complete selection. */
+    allLabel?: string;
+    /** Optional bulk action at the top of a multiple menu. */
+    selectAllLabel?: string;
+    /** Shown in place of {@link selectAllLabel} once at least one value is selected. */
+    deselectAllLabel?: string;
     /** Render the menu in a document.body portal (avoids overflow clipping from ancestors). */
     portalMenu?: boolean;
     /** Where to open the menu; "auto" picks based on viewport space when not portaled, or when portaled. */
@@ -127,8 +138,8 @@ function useOpenChange(open: boolean, onOpenChange: ((open: boolean) => void) | 
 }
 
 const SELECT_MENU_GAP_PX = 4;
-/** The rows of an open menu, for the keyboard walk `useFloatingLayer` gives it. */
-const SELECT_OPTION_SELECTOR = "[data-select-option]";
+/** The rows of an open menu, including a multiple select's bulk action, for `useFloatingLayer`'s keyboard walk. */
+const SELECT_OPTION_SELECTOR = "[data-select-option], [data-select-bulk]";
 /** Tailwind max-h-60 */
 const SELECT_MENU_MAX_HEIGHT_PX = 240;
 
@@ -311,6 +322,11 @@ export function Select({
     fullWidth = false,
     className = "",
     multiple = false,
+    values,
+    onValuesChange,
+    allLabel,
+    selectAllLabel,
+    deselectAllLabel,
     portalMenu = false,
     menuPlacement = "auto",
     menuClassName = "",
@@ -330,12 +346,19 @@ export function Select({
     // drawn in, which is a detached editor's when the control sits inside one.
     const hostWindow = useHostWindow();
     const portalTarget = useFloatingPortalTarget();
-    const { t } = useTranslation();
+    const { t, formatList } = useTranslation();
     const mixed = useMixedValue(ownMixed);
     const value = mixed ? undefined : ownValue;
     const placeholder = mixed ? t("properties.layout.mixed") : ownPlaceholder;
     const resolvedPlaceholder = placeholder ?? t("dialogs.select.placeholder");
     const optionLabel = (o: SelectOption) => (o.labelKey ? t(o.labelKey) : o.label ?? "");
+    const selectedValues = multiple
+        ? values ?? (value === undefined ? [] : [value])
+        : value === undefined
+          ? []
+          : [value];
+    const selectedValueSet = new Set(selectedValues);
+    const selectionKey = selectedValues.join("\u0000");
     const [isOpen, setIsOpen] = useState(defaultOpen);
     useOpenChange(isOpen, onOpenChange);
     const selectRef = useRef<HTMLDivElement>(null);
@@ -437,7 +460,7 @@ export function Select({
             hostWindow.removeEventListener("resize", updatePlacement);
             hostWindow.removeEventListener("scroll", updatePlacement, true);
         };
-    }, [isOpen, portalMenu, menuPlacement, options.length, value]);
+    }, [isOpen, portalMenu, menuPlacement, options.length, selectionKey]);
 
     const portalMenuStyle = usePortalMenuStyle({
         open: isOpen && portalMenu,
@@ -446,10 +469,32 @@ export function Select({
         placement: menuPlacement,
         zIndex: menuZIndex,
         maxWidth: portalMenuMaxWidth,
-        contents: `${options.length} ${value ?? ""}`,
+        contents: `${options.length} ${multiple ? selectionKey : value ?? ""}`,
     });
 
     const selectedOption = options.find(option => option.value === value);
+    const selectableOptions = options.filter(option => !option.disabled);
+    const selectedOptions = options.filter(option => selectedValueSet.has(option.value));
+    const hasExplicitSelection = selectedValues.length > 0;
+    const allSelected =
+        multiple &&
+        selectableOptions.length > 0 &&
+        selectableOptions.every(option => selectedValueSet.has(option.value));
+    const selectedSummary = multiple
+        ? selectedOptions.length === 0
+            ? allLabel ?? resolvedPlaceholder
+            : allSelected && allLabel
+              ? allLabel
+              : formatList(selectedOptions.map(optionLabel), { style: "narrow" })
+        : selectedOption
+          ? optionLabel(selectedOption)
+          : resolvedPlaceholder;
+    const triggerIconOption = multiple
+        ? selectedOptions.length === 1 && (!allSelected || !allLabel)
+            ? selectedOptions[0]
+            : undefined
+        : selectedOption;
+    const triggerHasValue = multiple ? !!allLabel || selectedOptions.length > 0 : !!selectedOption;
 
     const handleOptionClick = (option: SelectOption) => {
         if (option.disabled) return;
@@ -461,14 +506,35 @@ export function Select({
         }
 
         if (multiple) {
-            // Multiple selection logic would go here
-            // For now, treating as single select
+            const nextValues = selectedValueSet.has(option.value)
+                ? selectedValues.filter(entry => entry !== option.value)
+                : [...selectedValues, option.value];
+            onValuesChange?.(nextValues);
+            return;
         }
 
         mixed?.touch();
         onChange?.(option.value);
         setIsOpen(false);
     };
+
+    const bulkActionLabel = multiple
+        ? hasExplicitSelection
+            ? deselectAllLabel
+            : selectAllLabel
+        : undefined;
+    const handleBulkActionClick = () => {
+        if (readOnly) {
+            setIsOpen(false);
+            return;
+        }
+        onValuesChange?.(hasExplicitSelection ? [] : selectableOptions.map(option => option.value));
+    };
+    const bulkActionClass = cn(
+        "sticky top-0 z-10 flex w-full items-center px-3 py-2 text-left text-xs font-medium",
+        "border-b border-edge bg-surface-raised transition-colors duration-150",
+        readOnly ? "text-fg-muted cursor-default" : "text-primary hover:bg-fill",
+    );
 
     const openMenuDown =
         menuPlacement === "below"
@@ -497,96 +563,128 @@ export function Select({
                 menuClassName,
             )}
             style={dropdownPanelStyle}
-            role="listbox"
             {...menuDataAttributes}
         >
-            {options.map((option) => {
-                const optionClass = cn(
-                    "w-full flex items-center gap-2 px-3 py-2 text-left text-sm",
-                    "transition-colors duration-150",
-                    option.disabled
-                        ? "text-fg-subtle cursor-not-allowed"
-                        : readOnly
-                            // Readable, and visibly not pickable: no hover response, and the muted
-                            // tone the rest of Studio uses for text that is there to be read.
-                            ? "text-fg-muted cursor-default"
-                            : "text-fg hover:bg-fill cursor-default",
-                    option.value === value && "bg-fill text-fg",
-                );
-                const optionBody = (
-                    <>
-                        {multiple && (
-                            <div className="w-4 h-4 border border-edge-strong rounded-md flex items-center justify-center">
-                                {option.value === value && <Check className="w-3 h-3 text-primary" />}
-                            </div>
-                        )}
-                        {option.icon && (
-                            <div className="flex-shrink-0 text-fg-muted">{option.icon}</div>
-                        )}
-                        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                            <span className="truncate">{optionLabel(option)}</span>
-                            {option.secondaryLabel ? (
-                                <span className="shrink-0 text-xs text-fg-subtle">{option.secondaryLabel}</span>
-                            ) : null}
-                        </span>
-                    </>
-                );
-                return spanTrigger ? (
+            {multiple && bulkActionLabel && selectableOptions.length > 0 ? (
+                spanTrigger ? (
                     <InspectOnlyButton
-                        key={option.value}
-                        className={optionClass}
-                        onClick={() => handleOptionClick(option)}
-                        disabled={option.disabled}
-                        aria-current={option.value === value ? "true" : undefined}
-                        role="option"
-                        aria-selected={option.value === value}
-                        data-select-option=""
+                        className={bulkActionClass}
+                        onClick={handleBulkActionClick}
+                        role="button"
+                        data-select-bulk=""
                     >
-                        {optionBody}
+                        {bulkActionLabel}
                     </InspectOnlyButton>
                 ) : (
                     <button
-                        key={option.value}
-                        className={optionClass}
-                        // `preventDefault` is load-bearing, and not about this button.
-                        //
-                        // A `Select` nested inside a `<label>` re-opened the instant you picked
-                        // something. The label's activation behavior forwards a click to its labeled
-                        // control - which is this select's own trigger, the first labelable
-                        // descendant - and the guard that should stop it (HTML: do nothing for
-                        // clicks on interactive content inside the label) walks up from the click
-                        // target looking for the label. By the time that walk runs, the row just
-                        // picked has closed the menu and React has unmounted it, so the walk starts
-                        // on a detached node, never reaches the label, and the forward happens
-                        // anyway - toggling a menu the trigger believes is closed back open.
-                        //
-                        // Cancelling the event skips activation behavior outright, so no ancestor
-                        // can turn a pick into a re-open. A `<button>` outside a form has no other
-                        // default action to lose. The `InspectOnlyButton` arm above needs none of
-                        // this: it renders a `<span>`, and a select whose rows are spans has a span
-                        // trigger too, so there is no labelable control to forward to.
+                        type="button"
+                        className={bulkActionClass}
                         onClick={event => {
                             event.preventDefault();
-                            handleOptionClick(option);
+                            handleBulkActionClick();
                         }}
-                        disabled={option.disabled}
-                        role="option"
-                        aria-selected={option.value === value}
-                        data-select-option=""
+                        data-select-bulk=""
                     >
-                        {optionBody}
+                        {bulkActionLabel}
                     </button>
-                );
-            })}
+                )
+            ) : null}
+            <div role="listbox" aria-multiselectable={multiple || undefined}>
+                {options.map((option) => {
+                    const isSelected = selectedValueSet.has(option.value);
+                    const optionClass = cn(
+                        "w-full flex items-center gap-2 px-3 py-2 text-left text-sm",
+                        "transition-colors duration-150",
+                        option.disabled
+                            ? "text-fg-subtle cursor-not-allowed"
+                            : readOnly
+                                // Readable, and visibly not pickable: no hover response, and the muted
+                                // tone the rest of Studio uses for text that is there to be read.
+                                ? "text-fg-muted cursor-default"
+                                : "text-fg hover:bg-fill cursor-default",
+                        isSelected && "bg-fill text-fg",
+                    );
+                    const optionBody = (
+                        <>
+                            {multiple && (
+                                <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                        "flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border",
+                                        isSelected ? "border-primary bg-primary/10" : "border-edge-strong",
+                                    )}
+                                >
+                                    {isSelected && <Check className="h-3 w-3 text-primary" />}
+                                </span>
+                            )}
+                            {option.icon && (
+                                <div className="flex-shrink-0 text-fg-muted">{option.icon}</div>
+                            )}
+                            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                                <span className="truncate">{optionLabel(option)}</span>
+                                {option.secondaryLabel ? (
+                                    <span className="shrink-0 text-xs text-fg-subtle">{option.secondaryLabel}</span>
+                                ) : null}
+                            </span>
+                        </>
+                    );
+                    return spanTrigger ? (
+                        <InspectOnlyButton
+                            key={option.value}
+                            className={optionClass}
+                            onClick={() => handleOptionClick(option)}
+                            disabled={option.disabled}
+                            aria-current={isSelected ? "true" : undefined}
+                            role="option"
+                            aria-selected={isSelected}
+                            data-select-option=""
+                        >
+                            {optionBody}
+                        </InspectOnlyButton>
+                    ) : (
+                        <button
+                            key={option.value}
+                            className={optionClass}
+                            // `preventDefault` is load-bearing, and not about this button.
+                            //
+                            // A `Select` nested inside a `<label>` re-opened the instant you picked
+                            // something. The label's activation behavior forwards a click to its labeled
+                            // control - which is this select's own trigger, the first labelable
+                            // descendant - and the guard that should stop it (HTML: do nothing for
+                            // clicks on interactive content inside the label) walks up from the click
+                            // target looking for the label. By the time that walk runs, the row just
+                            // picked has closed the menu and React has unmounted it, so the walk starts
+                            // on a detached node, never reaches the label, and the forward happens
+                            // anyway - toggling a menu the trigger believes is closed back open.
+                            //
+                            // Cancelling the event skips activation behavior outright, so no ancestor
+                            // can turn a pick into a re-open. A `<button>` outside a form has no other
+                            // default action to lose. The `InspectOnlyButton` arm above needs none of
+                            // this: it renders a `<span>`, and a select whose rows are spans has a span
+                            // trigger too, so there is no labelable control to forward to.
+                            onClick={event => {
+                                event.preventDefault();
+                                handleOptionClick(option);
+                            }}
+                            disabled={option.disabled}
+                            role="option"
+                            aria-selected={isSelected}
+                            data-select-option=""
+                        >
+                            {optionBody}
+                        </button>
+                    );
+                })}
+            </div>
         </div>
     ) : null;
 
     const triggerClass = selectTriggerClass({ variant, size, open: isOpen });
     const triggerBody = (
         <SelectTriggerBody
-            label={selectedOption ? optionLabel(selectedOption) : undefined}
-            secondaryLabel={selectedOption?.secondaryLabel}
-            icon={selectedOption?.icon}
+            label={triggerHasValue ? selectedSummary : undefined}
+            secondaryLabel={!multiple ? selectedOption?.secondaryLabel : undefined}
+            icon={triggerIconOption?.icon}
             placeholder={resolvedPlaceholder}
             open={isOpen}
         />

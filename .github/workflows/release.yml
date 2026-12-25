@@ -3,18 +3,20 @@ name: Release
 # Cuts a downloadable, versioned GitHub Release from a version tag, in two runs with a signature
 # made between them.
 #
-#   1. Push a tag like v0.1.1. This builds the desktop installers — Windows x64 and macOS Apple
-#      Silicon — and attaches them to a *draft* Release named for the tag. Nobody outside the
-#      repository can see a draft, and no installed Studio is offered it.
-#   2. On the machine that holds the update key, sign the draft's two feeds and attach the
+#   1. Push a tag like v0.1.1. This builds the desktop installers — Windows x64, Linux x64 and
+#      macOS Apple Silicon — and attaches them to a *draft* Release named for the tag. Nobody
+#      outside the repository can see a draft, and no installed Studio is offered it.
+#   2. On the machine that holds the update key, sign the draft's feeds and attach the
 #      signatures (the `gh` commands answer for a draft to anyone who can push):
 #        gh release download vX.Y.Z -p "latest*.yml" -D <dir>
-#        node scripts/sign-update-manifest.mjs sign --tag vX.Y.Z --key <private key> <dir>/latest.yml <dir>/latest-mac.yml
-#        gh release upload vX.Y.Z <dir>/latest.yml.sig <dir>/latest-mac.yml.sig
+#        node scripts/sign-update-manifest.mjs sign --tag vX.Y.Z --key <private key> <dir>/latest.yml \
+#          <dir>/latest-linux.yml <dir>/latest-mac.yml
+#        gh release upload vX.Y.Z <dir>/latest.yml.sig <dir>/latest-linux.yml.sig \
+#          <dir>/latest-mac.yml.sig
 #   3. Run this workflow again from the tag, asking it to publish:
 #        gh workflow run release.yml --ref vX.Y.Z -f publish=true
-#      The `publish` job checks that both feeds are the ones this tag's build produced and that
-#      both signatures are the ones an installed Studio will accept, and only then takes the release
+#      The `publish` job checks that every feed is the one this tag's build produced and that
+#      every signature is the one an installed Studio will accept, and only then takes the release
 #      out of draft; the copy to GitCode and the plugin types package follow it.
 #
 # RELEASING.md has the same steps for whoever cuts a release, with what to check afterwards and
@@ -24,7 +26,7 @@ name: Release
 # (2.0.0-Beta) is marked as a pre-release.
 #
 # This release is also what installed copies of Studio update from: alongside the installers it
-# carries `latest.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
+# carries `latest*.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
 # Two consequences for whoever cuts a release: the tag must match `version` in package.json
 # exactly, and step 3 must not be forgotten — an installed Studio cannot see a draft, and says
 # nothing about one.
@@ -88,8 +90,8 @@ on:
         default: false
 
 # The draft and publish jobs create and edit the Release; the token needs write.
-# `packages: read` is for the install step instead: the @narraleaf scope comes
-# from GitHub Packages, which asks for a credential on every package it holds.
+# `packages: read` is for `yarn install:private`, which fetches the private
+# @narraleaf/bindings package from GitHub Packages.
 permissions:
   contents: write
   packages: read
@@ -111,6 +113,10 @@ jobs:
           - name: windows-x64
             os: windows-latest
             args: --win --x64
+            electron_arch: x64
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux --x64
             electron_arch: x64
           - name: macos-arm64
             os: macos-latest
@@ -176,6 +182,9 @@ jobs:
         run: yarn install --no-immutable
         env:
           npm_config_arch: ${{ matrix.electron_arch }}
+
+      - name: Install private bindings
+        run: yarn install:private
 
       # The certificate goes into a keychain of its own that exists for this job
       # only, unlocked and usable by codesign without a prompt. electron-builder is
@@ -258,6 +267,7 @@ jobs:
           yarn pack-electron ${{ matrix.args }} --publish never "${sign[@]}"
         env:
           NLS_REQUIRE_FFMPEG: "1"
+          NLS_REQUIRE_PRIVATE_BINDINGS: "1"
 
       # What makes the next update installable: Squirrel.Mac compares the new
       # bundle against this designated requirement, so it has to name the
@@ -298,12 +308,12 @@ jobs:
       # hundreds of megabytes of intermediate output. if-no-files-found: error because a
       # packaging step that silently produces nothing must not read as a pass.
       #
-      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`
-      # (`latest-mac.yml` on macOS) is the feed an installed Studio polls, and the blockmap is what
-      # turns a 270 MB update into a delta. Dropping them does not fail anything here or look wrong
-      # on the release page — it just means every installed copy checks for updates against a 404,
-      # forever, and says so only in its log. This is the one step in the chain with no visible
-      # failure.
+      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`,
+      # `latest-linux.yml` and `latest-mac.yml` are the feeds installed copies poll, and the
+      # blockmap is what turns a 270 MB update into a delta. Dropping them does not fail anything
+      # here or look wrong on the release page — it just means every installed copy checks for
+      # updates against a 404, forever, and says so only in its log. This is the one step in the
+      # chain with no visible failure.
       #
       # `latest*.yml` and not `*.yml`: build/ also holds electron-builder's own `builder-debug.yml`,
       # which is a debug dump rather than update metadata, and every platform writes one under that
@@ -317,6 +327,7 @@ jobs:
           path: |
             build/*.exe
             build/*.dmg
+            build/*.AppImage
             build/*.zip
             build/latest*.yml
             build/*.blockmap
@@ -349,7 +360,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms contributing the same
@@ -378,6 +389,9 @@ jobs:
                 gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
               fi
             done <<< "$stale"
+            if [[ "$TAG" == *-* ]]; then
+              gh release edit "$TAG" --repo "$REPO" --prerelease
+            fi
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
@@ -387,7 +401,7 @@ jobs:
               "${prerelease[@]}" \
               --verify-tag
           fi
-          echo "::notice::$TAG is a draft. Sign latest.yml and latest-mac.yml, attach the two .sig files, then: gh workflow run release.yml --ref $TAG -f publish=true"
+          echo "::notice::$TAG is a draft. Sign latest*.yml, attach their .sig files, then: gh workflow run release.yml --ref $TAG -f publish=true"
 
   # Step 3: take the signed draft public. Dispatched from the tag, so the checkout below is the
   # released commit and the keys the signatures are checked against are the ones compiled into the
@@ -475,11 +489,13 @@ jobs:
           fi
           gh release edit "$TAG" --repo "$REPO" --draft=false "${latest[@]}"
 
-  # Copy the release to GitCode. After `publish` so the copy is of what GitHub actually serves, and
-  # beside `plugin-types` rather than before it: GitCode being slow or down must not hold anything
-  # else back. See mirror-gitcode.yml.
+  # Copy stable releases to GitCode. Pre-release tags stay on GitHub so GitCode's latest-release API
+  # cannot offer a beta to installed stable builds. After `publish` so the copy is of what GitHub
+  # actually serves, and beside `plugin-types` rather than before it: GitCode being slow or down
+  # must not hold anything else back. See mirror-gitcode.yml.
   gitcode:
     needs: publish
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     uses: ./.github/workflows/mirror-gitcode.yml
     with:
       tag: ${{ github.ref_name }}
@@ -505,7 +521,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -519,12 +534,7 @@ jobs:
         run: corepack enable
 
       # The declarations are generated from Studio's source by the package's prepack script, which
-      # needs the repository's own dependencies - the same install the builds above do.
-      - name: Authenticate to GitHub Packages
-        run: node .github/scripts/write-packages-credential.mjs
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+      # needs only the public root dependencies and the workspace shim.
       - name: Install dependencies
         run: yarn install --no-immutable
 

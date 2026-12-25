@@ -190,6 +190,7 @@ import {
     ClipboardReadEditorSelectionHandler,
     ClipboardReadPlainTextHandler,
     ClipboardWriteEditorSelectionHandler,
+    ClipboardWriteImageHandler,
     ClipboardWritePlainTextHandler,
 } from "./handlers/clipboardAction";
 import { PuppetRuntimeInstallSdkHandler } from "./handlers/puppetRuntimeAction";
@@ -512,6 +513,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new ClipboardReadEditorSelectionHandler(),
         new ClipboardReadPlainTextHandler(),
         new ClipboardWritePlainTextHandler(),
+        new ClipboardWriteImageHandler(),
         new PuppetRuntimeInstallSdkHandler(),
 
         // Actor-aware privileged facade handlers

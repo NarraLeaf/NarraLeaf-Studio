@@ -78,6 +78,23 @@ describe("resolveLaunchOpenRequest", () => {
             projectPath: "/games/demo",
         });
     });
+
+    it.skipIf(process.platform === "win32")("decodes a file URL from a Linux file manager", () => {
+        // Desktop entries use %U, so xdg-open hands over a URL rather than a path. Spaces and
+        // non-ASCII characters arrive percent-encoded and must reach the disk lookup decoded.
+        const lookup = lookupFor({ files: ["/games/夜之 project/Demo.nlproj"] });
+
+        expect(resolveLaunchOpenRequest(
+            "file:///games/%E5%A4%9C%E4%B9%8B%20project/Demo.nlproj",
+            lookup,
+        )).toEqual({ kind: "project", projectPath: "/games/夜之 project" });
+    });
+
+    it.skipIf(process.platform === "win32")("does not treat a remote file URL as a local path", () => {
+        const lookup = lookupFor({ files: ["/share/Demo.nlproj"] });
+
+        expect(resolveLaunchOpenRequest("file://remote-host/share/Demo.nlproj", lookup)).toBeNull();
+    });
 });
 
 describe("resolveFirstLaunchOpenRequest", () => {

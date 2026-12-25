@@ -11,10 +11,11 @@
  * this puts there.
  *
  * Only the release's files go to GitCode - the installers, their blockmaps, the `latest*.yml`
- * feeds and the feeds' signatures, exactly what the GitHub release already publishes. The GitCode
- * repository holds a README and nothing else; this never pushes code to it. The release is created
- * against that README's branch, so the source archives GitCode attaches to every release contain
- * the README too.
+ * feeds and the feeds' signatures, exactly what the GitHub release already publishes. Only stable
+ * `vX.Y.Z` releases are mirrored: the mirror does not mark prereleases, so a beta here would look
+ * latest to stable builds. The GitCode repository holds a README and nothing else; this never
+ * pushes code to it. The release is created against that README's branch, so the source archives
+ * GitCode attaches to every release contain the README too.
  *
  * The URL layout is GitHub's (`/<owner>/<repo>/releases/download/<tag>/<file>`), which is what lets
  * the download page switch hosts by origin alone and lets the updater's blockmap lookup work
@@ -23,7 +24,7 @@
  * for its first byte and reading the total from Content-Range.
  *
  * The feeds are uploaded last. GitCode lists a release as soon as it is created, so between that
- * and the last file the newest release is a partial one; an updater that finds no `latest.yml`
+ * and the last file the newest release is a partial one; an updater that finds no `latest*.yml`
  * there treats GitCode as not having the version yet, which is true.
  *
  * A feed goes up only with its signature (`latest.yml.sig`, made offline with
@@ -68,7 +69,7 @@ const STALL_WINDOW_MS = 5 * 60_000;
 const PROGRESS_EVERY_MS = 60_000;
 
 /** The set release.yml attaches to the GitHub release, and the feed signatures attached after it. */
-const RELEASE_FILE = /\.(exe|dmg|zip|blockmap)$|^latest.*\.yml(\.sig)?$/;
+const RELEASE_FILE = /\.(exe|dmg|zip|AppImage|blockmap)$|^latest.*\.yml(\.sig)?$/;
 /** What a feed's signature is called beside it. */
 const SIGNATURE_SUFFIX = ".sig";
 /** Files this small are compared byte for byte; an installer is left to its size. */
@@ -282,7 +283,10 @@ async function main() {
     const args = parseArgs(process.argv.slice(2));
     const tag = args.tag;
     const from = args.from;
-    if (!tag || !/^v\d+\.\d+\.\d+/.test(tag) || !from) {
+    if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) {
+        throw new Error(`Only stable vX.Y.Z releases are mirrored to GitCode; refusing tag ${tag || "(missing)"}.`);
+    }
+    if (!from) {
         throw new Error("Usage: --tag vX.Y.Z --from <directory holding the release's files> [--token-file <file>]");
     }
     const token = readToken(args);

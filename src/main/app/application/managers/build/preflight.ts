@@ -23,6 +23,7 @@ import type {
     PluginSidecarContribution,
     PluginSidecarTargetContribution,
 } from "@shared/types/plugins";
+import { sidecarTargetForPlatform } from "@shared/types/plugins";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import type { DownloadRewriteRule } from "@shared/types/downloadSource";
 import type { MobileShellOrientation } from "@/buildWorker/mobile/mobileShellManifest";
@@ -315,7 +316,7 @@ export function collectSidecarRequirements(
     for (const manifest of manifests) {
         for (const sidecar of manifest.contributes.sidecars) {
             for (const platformKey of platformKeys) {
-                const target = sidecar.targets[platformKey];
+                const target = sidecarTargetForPlatform(sidecar.targets, platformKey);
                 requirements.push({
                     pluginId: manifest.id,
                     sidecarId: sidecar.id,

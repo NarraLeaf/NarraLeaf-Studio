@@ -120,7 +120,13 @@ const DELETE_DETAIL = {
 } as const;
 
 
-function Section(props: { title: string; onAdd: () => void; actions?: React.ReactNode; children: React.ReactNode }) {
+function Section(props: {
+    title: string;
+    onAdd: () => void;
+    addDataTour?: string;
+    actions?: React.ReactNode;
+    children: React.ReactNode;
+}) {
     // The one "+" every appearance section shares - poses, axes, layers, snapshots - so guarding it here
     // covers all four creation flows at once. Its `onAdd` always writes the appearance.
     const freeze = useFreezeGuard();
@@ -130,7 +136,13 @@ function Section(props: { title: string; onAdd: () => void; actions?: React.Reac
                 <span className="text-xs font-semibold text-fg">{props.title}</span>
                 <div className="flex items-center gap-0.5">
                     {props.actions}
-                    <button className={ICON_BTN} onClick={props.onAdd} aria-label={props.title} {...freeze.writes()}>
+                    <button
+                        className={ICON_BTN}
+                        data-tour={props.addDataTour}
+                        onClick={props.onAdd}
+                        aria-label={props.title}
+                        {...freeze.writes()}
+                    >
                         <Plus className="w-4 h-4" />
                     </button>
                 </div>
@@ -439,7 +451,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                 earlier => JSON.stringify(captureDefaultLook(earlier)) !== look,
             );
         }
-        // The dialog avatars the new pictures changed, framed on the head the detector finds - the
+        // The dialog avatars the new pictures changed, framed on the head the model finds - the
         // Auto-frame button's run, limited to those differentials. A framing the author placed stays.
         if (before) {
             await autoFrameAfterArtChange(context, character, before.avatars, loadHeadDetector).catch(() => null);
@@ -725,7 +737,12 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     return (
         // The editor is mostly about how this character is drawn, which is the question the panel
         // beside it does not answer. The character topic is a `See also` away.
-        <div className="h-full bg-surface text-fg flex flex-col" data-help-topic="appearances">
+        <div
+            className="h-full bg-surface text-fg flex flex-col"
+            data-help-topic="appearances"
+            data-tour="character-editor"
+            data-character-editor-id={characterId ?? undefined}
+        >
             <div className="px-4 py-2 border-b border-edge flex items-center gap-2">
                 <span
                     className="text-sm font-semibold truncate"
@@ -918,6 +935,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                         <>
                         <Section
                             title={t("characters.editor.poses")}
+                            addDataTour="character-poses-add"
                             actions={(
                                 <button
                                     ref={poseBatchButtonRef}
@@ -944,6 +962,8 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                             {poses.map(pose => (
                                 <div
                                     key={pose.id}
+                                    data-character-pose-id={pose.id}
+                                    data-pose-asset-id={pose.assetId ?? ""}
                                     className={cn(
                                         ROW,
                                         "group cursor-pointer",
@@ -970,6 +990,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                                     />
                                     <button
                                         className={ICON_BTN}
+                                        data-tour="character-pose-change-image"
                                         onClick={event => { event.stopPropagation(); openSlot({ kind: "pose", poseId: pose.id }, event.currentTarget); }}
                                         aria-label={t("characters.editor.changeImage")}
                                         {...freeze.writes(false, t("characters.editor.changeImage"))}

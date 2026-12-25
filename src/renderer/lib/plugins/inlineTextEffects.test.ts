@@ -33,7 +33,11 @@ describe("normalizeInlineTextEffectDef", () => {
         language = "zh";
         expect([entry.label, entry.params[0].label]).toEqual(["抖动", "强度"]);
         // No step given: a hundredth of the range.
-        expect(entry.params[0].step).toBeCloseTo(0.09);
+        const first = entry.params[0];
+        expect(first.kind).toBe("number");
+        if (first.kind === "number") {
+            expect(first.step).toBeCloseTo(0.09);
+        }
     });
 
     it("refuses a parameter the slider could not show faithfully", () => {

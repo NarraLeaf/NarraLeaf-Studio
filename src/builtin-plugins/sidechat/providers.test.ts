@@ -18,6 +18,7 @@ import {
     type SidechatEvent,
     type SidechatMessage,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 
 /**
@@ -921,6 +922,51 @@ describe("user attachments sent to providers", () => {
                     source: { type: "base64", media_type: "image/png", data: "AAAA" },
                 },
             ],
+        });
+    });
+
+    it("sends a quoted location as a locator block, not as copied project content", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://references.example/v1", "m", relay, {
+            reasoningLevels: [],
+            supportsImage: false,
+            maxOutputTokens: 2048,
+        });
+        const reference: SidechatUserReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            path: "story:story-1/scene:corridor/line:12",
+            storyId: "story-1",
+            storyName: "Starfall",
+            sceneId: "corridor",
+            sceneName: "Corridor",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang twenty minutes ago.",
+        };
+        const messages: SidechatMessage[] = [{
+            role: "user",
+            text: "Look at this line.",
+            attachments: [notes],
+            references: [reference],
+        }];
+        await provider.stream({ system: "s", messages, tools: [] }, () => undefined, new AbortController().signal);
+        expect((bodies[0].messages as unknown[])[1]).toEqual({
+            role: "user",
+            content: "Look at this line.\n\n[Attached file: notes.txt]\nline one\n[/Attached file]\n\n"
+                + "[Referenced line: 12 Corridor:67]\n"
+                + "path: story:story-1/scene:corridor/line:12\n"
+                + "story: Starfall (story-1)\n"
+                + "scene: Corridor (corridor)\n"
+                + "line: 12\n"
+                + "block: block-12\n"
+                + "text: The last bell rang twenty minutes ago.\n"
+                + "[/Referenced line]",
         });
     });
 

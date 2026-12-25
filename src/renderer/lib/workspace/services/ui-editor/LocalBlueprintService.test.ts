@@ -122,7 +122,7 @@ type MockRegistryEntry = {
 };
 
 function createHarness(options: { filesOnDisk?: string[] } = {}) {
-    const graphDocument = { blueprintDocument: blueprintDocument() };
+    let graphDocument = { blueprintDocument: blueprintDocument() };
     const graphMutations = { count: 0 };
     let nextId = 0;
     // In-memory stand-in for VariableRegistryService: persistent-variable CRUD now lives there, and
@@ -131,22 +131,32 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
     // Same idea for SaveSchemaService: the save-field popover lives on a blueprint node card, so its
     // document is captured into blueprint history and restored with the same undo.
     const saveSchema: { schemaVersion: number; fields: Record<string, unknown> } = { schemaVersion: 1, fields: {} };
+    let saveSchemaRevision = 0;
     const saveSchemaService = {
         getSchema() {
             return saveSchema;
         },
+        getRevision() {
+            return saveSchemaRevision;
+        },
         replaceSchema(next: { schemaVersion: number; fields: Record<string, unknown> }) {
             saveSchema.schemaVersion = next.schemaVersion;
             saveSchema.fields = next.fields;
+            saveSchemaRevision += 1;
         },
     };
+    let registryRevision = 0;
     const registryService = {
         getRegistry() {
             return registry;
         },
+        getRevision() {
+            return registryRevision;
+        },
         replaceRegistry(next: { schemaVersion: number; entries: Record<string, MockRegistryEntry> }) {
             registry.schemaVersion = next.schemaVersion;
             registry.entries = next.entries;
+            registryRevision += 1;
         },
         listEntries() {
             return Object.values(registry.entries).sort((a, b) => a.name.localeCompare(b.name));
@@ -165,21 +175,25 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
                 defaultValue: input?.defaultValue,
             };
             registry.entries[id] = entry;
+            registryRevision += 1;
             return entry;
         },
         renameEntry(id: string, name: string) {
             if (registry.entries[id]) {
                 registry.entries[id].name = name;
+                registryRevision += 1;
             }
         },
         setEntryValueType(id: string, valueType: string) {
             if (registry.entries[id]) {
                 registry.entries[id].valueType = valueType;
+                registryRevision += 1;
             }
         },
         setEntryDefault(id: string, defaultValue: unknown) {
             if (registry.entries[id]) {
                 registry.entries[id].defaultValue = defaultValue;
+                registryRevision += 1;
             }
         },
         // True outside a live session, which is what this harness stands for. The real service
@@ -194,6 +208,7 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
         },
         deleteEntry(id: string) {
             delete registry.entries[id];
+            registryRevision += 1;
             return true;
         },
     };
@@ -222,6 +237,11 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
             return { ok: true, data: undefined };
         },
     };
+    let graphRevision = 0;
+    const reloadGraph = (document: BlueprintDocument) => {
+        graphDocument = { blueprintDocument: document };
+        graphRevision = 0;
+    };
     const context = {
         project: { resolve: (segments: string[]) => ["/project", ...segments].join("/") } as any,
         services: {
@@ -237,9 +257,13 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
                         getDocument() {
                             return graphDocument;
                         },
+                        getRevision() {
+                            return graphRevision;
+                        },
                         applyGraphMutation(mutator: (document: typeof graphDocument) => void) {
                             graphMutations.count += 1;
                             mutator(graphDocument);
+                            graphRevision += 1;
                         },
                     };
                 }
@@ -262,7 +286,7 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
     };
     historyService.setContext(context);
     service.setContext(context);
-    return { service, historyService, graphDocument, uidoc, registryService, graphMutations, written };
+    return { service, historyService, get graphDocument() { return graphDocument; }, uidoc, registryService, saveSchemaService, graphMutations, reloadGraph, written };
 }
 
 describe("LocalBlueprintService persistent variables (M-VAR registry)", () => {
@@ -1017,5 +1041,45 @@ describe("a new script's file", () => {
         }).createStarterScriptFile.bind(service);
         await create({ kind: "componentWidgetMain", componentId: "component-a", elementId: "component-button" }, "Card");
         expect(written.get("/project/scripts/card.ts")).toContain('ComponentWidgetCtx<"nl.button">');
+    });
+});
+
+describe("LocalBlueprintService snapshot memory sharing", () => {
+    it("reuses unchanged registry and save-schema snapshots until their revisions move", () => {
+        const { service, registryService, saveSchemaService, reloadGraph } = createHarness();
+
+        const first = service.captureBlueprintHistorySnapshot("bp-main");
+        const second = service.captureBlueprintHistorySnapshot("bp-main");
+        // Nothing moved between captures, so all four documents share their previous immutable copy.
+        expect(second.blueprint).toBe(first.blueprint);
+        expect(second.ownerRecord).toBe(first.ownerRecord);
+        expect(second.registry).toBe(first.registry);
+        expect(second.saveSchema).toBe(first.saveSchema);
+
+        const created = service.createPersistentVariable("bp-main", { name: "shared", valueType: "number" });
+        expect(registryService.getRevision()).toBeGreaterThan(0);
+        saveSchemaService.replaceSchema({ schemaVersion: 1, fields: { hp: { id: "hp" } } });
+
+        const third = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(third.blueprint).toBe(second.blueprint);
+        expect(third.registry).not.toBe(second.registry);
+        expect(third.registry.entries[created.id]?.name).toBe("shared");
+        expect(second.registry.entries[created.id]).toBeUndefined();
+        expect(third.saveSchema).not.toBe(second.saveSchema);
+        expect(third.saveSchema.fields.hp).toBeDefined();
+        expect(second.saveSchema.fields.hp).toBeUndefined();
+
+        service.ensureSurfaceMain("surface-a", "Renamed");
+        const fourth = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(fourth.blueprint).not.toBe(third.blueprint);
+        expect(fourth.blueprint?.name).toBe("Renamed");
+        expect(third.blueprint?.name).toBe("Main");
+
+        const reloaded = blueprintDocument();
+        reloaded.blueprints["bp-main"].name = "Reloaded";
+        reloadGraph(reloaded);
+        const fifth = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(fifth.blueprint).not.toBe(fourth.blueprint);
+        expect(fifth.blueprint?.name).toBe("Reloaded");
     });
 });

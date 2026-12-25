@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { createPortal } from "react-dom";
+import { Input, TextArea } from "@/lib/components/elements/Input";
 import { Slider, useSliderDraft } from "@/lib/components/elements/Slider";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
 import { useFloatingLayer, useHostDocument } from "@/lib/components/layout";
-import type { InlineTextEffectEntry, PluginInlineTextEffectParamDef } from "@/lib/plugins/inlineTextEffectRegistry";
+import type { InlineTextEffectEntry, PluginInlineTextEffectNumberParamDef, PluginInlineTextEffectParamDef, PluginInlineTextEffectTextParamDef } from "@/lib/plugins/inlineTextEffectRegistry";
 import type { StoryTextEffect } from "@shared/types/story";
 import type { TypeTarget } from "./RichTextInput";
 import { keepStoryKeysInPopover } from "./PausePopover";
@@ -62,7 +63,7 @@ export function EffectPopover(props: {
         return () => doc.removeEventListener("mousedown", onDown, true);
     }, [doc, props]);
 
-    const setParam = (param: PluginInlineTextEffectParamDef, value: number) => {
+    const setParam = (param: PluginInlineTextEffectParamDef, value: number | string) => {
         if (!effect) {
             return;
         }
@@ -76,7 +77,7 @@ export function EffectPopover(props: {
     };
 
     const view = doc.defaultView ?? window;
-    const top = popoverTopFor(props.anchor, 240, view.innerHeight);
+    const top = popoverTopFor(props.anchor, 320, view.innerHeight);
     const left = Math.min(props.anchor.left, view.innerWidth - 236);
 
     return createPortal(
@@ -123,14 +124,25 @@ export function EffectPopover(props: {
                 ) : null}
             </div>
             {selected && selected.params.length > 0 ? (
-                <div className="mt-2 flex flex-col gap-2 border-t border-edge pt-2">
+                <div className="mt-2 flex max-h-72 flex-col gap-2 overflow-y-auto border-t border-edge pt-2">
                     {selected.params.map(param => (
-                        <EffectParamSlider
-                            key={`${selected.id}:${param.key}`}
-                            param={param}
-                            value={numericParam(effect?.params?.[param.key], param.default)}
-                            onCommit={value => setParam(param, value)}
-                        />
+                        param.kind === "text"
+                            ? (
+                                <EffectParamText
+                                    key={`${selected.id}:${param.key}`}
+                                    param={param}
+                                    value={stringParam(effect?.params?.[param.key], param.default)}
+                                    onChange={value => setParam(param, value)}
+                                />
+                            )
+                            : (
+                                <EffectParamSlider
+                                    key={`${selected.id}:${param.key}`}
+                                    param={param}
+                                    value={numericParam(effect?.params?.[param.key], param.default)}
+                                    onCommit={value => setParam(param, value)}
+                                />
+                            )
                     ))}
                 </div>
             ) : null}
@@ -143,13 +155,17 @@ function numericParam(value: unknown, fallback: number): number {
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function stringParam(value: unknown, fallback: string): string {
+    return typeof value === "string" ? value : fallback;
+}
+
 /**
  * One parameter. The run is written when the drag settles rather than on every step of it: each
  * write is an undo step and a re-render of the row, and the effect cannot be seen moving in the
  * editor anyway.
  */
 function EffectParamSlider(props: {
-    param: PluginInlineTextEffectParamDef;
+    param: PluginInlineTextEffectNumberParamDef;
     value: number;
     onCommit: (value: number) => void;
 }) {
@@ -169,6 +185,34 @@ function EffectParamSlider(props: {
                 onValueChange={draft.onValueChange}
                 onValueCommit={draft.onValueCommit}
             />
+        </label>
+    );
+}
+
+/**
+ * A free-form text parameter. Its value is committed on every edit so closing the panel, choosing
+ * another effect, or clicking back into the line can never leave half a title behind.
+ */
+function EffectParamText(props: {
+    param: PluginInlineTextEffectTextParamDef;
+    value: string;
+    onChange: (value: string) => void;
+}) {
+    const shared = {
+        size: "sm" as const,
+        fullWidth: true,
+        maxLength: props.param.maxLength,
+        value: props.value,
+        placeholder: props.param.placeholder ?? props.param.label,
+        "aria-label": props.param.label,
+        onChange: (event: { target: { value: string } }) => props.onChange(event.target.value),
+    };
+    return (
+        <label className="flex flex-col gap-1">
+            <span className="text-2xs text-fg-muted">{props.param.label}</span>
+            {props.param.multiline
+                ? <TextArea {...shared} rows={3} />
+                : <Input {...shared} />}
         </label>
     );
 }

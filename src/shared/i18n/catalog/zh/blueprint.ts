@@ -102,6 +102,14 @@ export const blueprint = {
         },
         failed: "无法将蓝图文本写入剪贴板",
     },
+    imageCopy: {
+        menu: "复制为图片",
+        copied: {
+            one: "已将 {count} 个节点复制为图片",
+            other: "已将 {count} 个节点复制为图片",
+        },
+        failed: "无法复制蓝图图片",
+    },
     addNode: {
         close: "关闭添加节点菜单",
         searchPlaceholder: "搜索节点",

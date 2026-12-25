@@ -91,6 +91,7 @@ function PropertyEditorInner<TData>({
                             <button
                                 key={tab.id}
                                 type="button"
+                                data-property-tab={tab.id}
                                 className={`px-2 py-1 transition focus-visible:outline-none ${
                                     activeTabId === tab.id
                                         ? "text-fg"

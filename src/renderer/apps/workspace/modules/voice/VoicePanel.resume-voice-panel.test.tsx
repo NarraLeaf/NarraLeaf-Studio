@@ -87,6 +87,28 @@ async function createHarness() {
         "clip-a": { id: "clip-a", name: "A.wav", hash: "a", extras: {} },
         "clip-b": { id: "clip-b", name: "B.wav", hash: "b", extras: {} },
     };
+    const cast = new Map<string, { id: string; name: string }>();
+    const characterService = {
+        listCharacter: () => [...cast.values()].map(character => ({
+            profile: {
+                getId: () => character.id,
+                getName: () => character.name,
+                getGroupId: () => undefined,
+            },
+        })),
+        listGroups: () => [],
+        getCharacter: (id: string) => {
+            const character = cast.get(id);
+            return character ? {
+                profile: {
+                    getId: () => character.id,
+                    getName: () => character.name,
+                    getGroupId: () => undefined,
+                },
+            } : undefined;
+        },
+        subscribe: () => () => {},
+    };
     const assetService = {
         getAssets: () => ({ [AssetType.Audio]: assets }),
         getEvents: () => ({ on: () => () => {} }),
@@ -105,7 +127,7 @@ async function createHarness() {
         [Services.Uuid]: { generate: () => `00000000-0000-4000-8000-${(++id).toString(16).padStart(12, "0")}` },
         [Services.History]: history, [Services.Story]: story, [Services.Localization]: localization,
         [Services.Voice]: voice, [Services.UI]: ui, [Services.Assets]: assetService,
-        [Services.Character]: { listCharacter: () => [], listGroups: () => [], getCharacter: () => undefined, subscribe: () => () => {} },
+        [Services.Character]: characterService,
         [Services.SaveStatus]: { register: () => {}, reportUnreadableDocument: vi.fn() },
     };
     const context = {
@@ -130,8 +152,18 @@ async function createHarness() {
         };
         story.insertBlock(entry.id, scene, block, { parentId: null });
     };
+    const addDialogue = (unitId: string, characterId: string, text: string) => {
+        const block: StoryNodeActionBlock = {
+            id: `block-${unitId}`, parentId: null, childrenIds: [], kind: "nodeAction",
+            payload: { action: "dialogue", characterId, text: { textId: unitId, role: "dialogue", value: text } },
+        };
+        story.insertBlock(entry.id, scene, block, { parentId: null });
+    };
+    const addCharacter = (id: string, name: string) => {
+        cast.set(id, { id, name });
+    };
     const setVoiceConfig = (next: typeof voiceConfig) => { voiceConfig = next; projectListeners.forEach(listener => listener()); };
-    return { context, story, localization, voice, ui, assets, assetService, setVoiceConfig, storyId: entry.id, sceneId: scene, addLine };
+    return { context, story, localization, voice, ui, assets, assetService, setVoiceConfig, storyId: entry.id, sceneId: scene, addLine, addDialogue, addCharacter };
 }
 
 afterEach(async () => {
@@ -421,5 +453,72 @@ describe("voice editor and panel", () => {
         await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
         await act(async () => { earlierPlay.reject(new Error("play cancelled")); await earlierPlay.promise.catch(() => {}); });
         expect(within(second).getByRole("button", { name: translate("workspace.voice.table.stop") })).toBeTruthy();
+    });
+
+    it("orders the table toolbar for search, view, mode, speaker, story and status", async () => {
+        harness = await createHarness();
+        const h = harness;
+        h.addLine("one", "Hello");
+        render(<VoiceEditorTab payload={{ locale: "ja" }} active tabId="voice" />);
+        await waitFor(() => expect(window.document.querySelector('[data-table-toolbar="voice"]')).not.toBeNull());
+
+        const toolbar = window.document.querySelector<HTMLElement>('[data-table-toolbar="voice"]')!;
+        const groups = [...toolbar.querySelectorAll<HTMLElement>("[data-table-toolbar-group]")];
+        expect(groups).toHaveLength(2);
+        const [primaryGroup, filterGroup] = groups;
+
+        const search = primaryGroup.querySelector<HTMLInputElement>("input[placeholder]")!;
+        expect(search.className).toContain("w-36");
+        const sceneButton = within(primaryGroup).getByRole("button", { name: translate("workspace.voice.table.groupByScene") });
+        const assignButton = within(primaryGroup).getByRole("button", { name: translate("workspace.voice.table.modeAssign") });
+        expect(search.compareDocumentPosition(sceneButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(sceneButton.compareDocumentPosition(assignButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        const selects = [...filterGroup.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+        expect(selects).toHaveLength(3);
+        expect(selects[0].getAttribute("aria-label")).toBe(translate("workspace.voice.table.speakerFilterLabel"));
+        expect(selects[1].getAttribute("aria-label")).toBe(translate("workspace.voice.table.storyLabel"));
+        expect(selects[2].textContent).toContain(`${translate("workspace.voice.table.filterAll")} (`);
+        // Each trigger fills its own slot, so adjacent filters are separated by the bar's 8px gap
+        // instead of trailing invisible slot width.
+        expect(selects.every(select => select.className.includes("w-full"))).toBe(true);
+
+        expect(primaryGroup.compareDocumentPosition(filterGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("filters the voice table by a multi-selected set of speakers and toggles select all", async () => {
+        harness = await createHarness();
+        const h = harness;
+        h.addCharacter("char-miki", "Miki");
+        h.addCharacter("char-rin", "Rin");
+        h.addLine("narration", "Room was dark");
+        h.addDialogue("miki", "char-miki", "Miki line");
+        h.addDialogue("rin", "char-rin", "Rin line");
+        render(<VoiceEditorTab payload={{ locale: "ja" }} active tabId="voice" />);
+        await waitFor(() => expect(window.document.querySelector('[data-table-toolbar="voice"]')).not.toBeNull());
+
+        const trigger = screen.getByRole("button", { name: translate("workspace.voice.table.speakerFilterLabel") });
+        fireEvent.click(trigger);
+        expect(screen.getByRole("listbox").getAttribute("aria-multiselectable")).toBe("true");
+        expect(screen.getByRole("button", { name: translate("workspace.voice.table.selectAllSpeakers") })).toBeTruthy();
+
+        fireEvent.click(screen.getByRole("option", { name: "Miki" }));
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(screen.getByRole("button", { name: translate("workspace.voice.table.deselectAllSpeakers") })).toBeTruthy();
+        fireEvent.click(screen.getByRole("option", { name: "Rin" }));
+
+        expect(screen.getByRole("option", { name: "Miki" }).getAttribute("aria-selected")).toBe("true");
+        expect(screen.getByRole("option", { name: "Rin" }).getAttribute("aria-selected")).toBe("true");
+        expect(trigger.textContent).toContain("Miki");
+        expect(trigger.textContent).toContain("Rin");
+        expect(screen.getByText("Miki line")).toBeTruthy();
+        expect(screen.getByText("Rin line")).toBeTruthy();
+        expect(screen.queryByText("Room was dark")).toBeNull();
+
+        fireEvent.click(screen.getByRole("button", { name: translate("workspace.voice.table.deselectAllSpeakers") }));
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(screen.getByText("Room was dark")).toBeTruthy();
+        expect(trigger.textContent).toContain(translate("workspace.voice.table.filterSpeakerAll"));
+        expect(screen.getByRole("button", { name: translate("workspace.voice.table.selectAllSpeakers") })).toBeTruthy();
     });
 });

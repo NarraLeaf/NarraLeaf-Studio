@@ -3,6 +3,7 @@ import type { StoryDocument, StoryInterpolationRef, StorySceneId, StoryTextSegme
 import { useTranslation } from "@/lib/i18n";
 import { renderRunsToElement, segmentToRuns } from "./richText";
 import { storyAppearanceLabel, type StoryAppearanceSelection } from "./storyAppearanceLabel";
+import { useStoryInlineImageLabel } from "./useStoryInlineImageLabel";
 import { useStoryCommandLineContext } from "./StoryCommandLineView";
 import { textEffectTitle } from "./textEffectTitle";
 import { resolveInterpolationName, type PersistentVariableOption, type SavedVariableOption } from "./storyInterpolation";
@@ -30,6 +31,7 @@ export function RichTextView(props: {
     // Off the row context rather than a prop: the appearance table is per-tab, and a scene is hundreds
     // of rows. Outside the provider it is simply absent, and an expression chip stays icon-only.
     const { appearanceName, commandContext } = useStoryCommandLineContext();
+    const resolveImageLabel = useStoryInlineImageLabel();
 
     /**
      * The two PROJECT scopes' variables, taken off the per-tab command context rather than read from
@@ -75,6 +77,7 @@ export function RichTextView(props: {
         renderRunsToElement(root, segmentToRuns(segment), {
             resolveLabel,
             resolveAppearance,
+            resolveImageLabel,
             titles: {
                 pauseClick: t("story.richText.pauseClick"),
                 pauseSeconds: seconds => t("story.richText.pauseSeconds", { seconds }),
@@ -83,9 +86,10 @@ export function RichTextView(props: {
                 expressionEvent: t("story.richText.expressionEvent"),
                 textEffect: id => textEffectTitle(id, t),
                 soundEvent: t("story.richText.soundEvent"),
+                inlineImage: label => `${t("story.richText.inlineImage")}: ${label}`,
             },
         });
-    }, [segment, resolveLabel, resolveAppearance, t]);
+    }, [segment, resolveLabel, resolveAppearance, resolveImageLabel, t]);
 
     return <span ref={rootRef} className={props.className} />;
 }

@@ -1484,6 +1484,7 @@ function InspectorParamOnCard({
     return (
         <div
             key={spec.key}
+            data-blueprint-param={spec.key}
             className="mt-1.5 border-t border-edge-subtle pt-1.5"
             onMouseDownCapture={stopFlowNodePointerBubble}
             onPointerDownCapture={stopFlowNodePointerBubble}
@@ -2337,6 +2338,7 @@ function BlueprintCommentNodeCard({
 
     return (
         <div
+            data-blueprint-comment-color={colorKey}
             // A note frosts what it covers; a frame does not. A frame is stretched over a whole
             // region of the graph, and the canvas scales that blur with the zoom - at close range a
             // frame drawn over another one put it visibly out of focus.
@@ -2521,6 +2523,8 @@ function BlueprintElementLiteralNodeCard({
                       ? "border-yellow-300/90 ring-1 ring-yellow-500/45 shadow-[0_0_20px_rgba(234,179,8,0.18)]"
                       : "border-edge"
             }`}
+            data-blueprint-node-type={catalog.type}
+            data-blueprint-node-id={nodeId}
             data-tip={nodeIssue?.message}
             aria-invalid={nodeIssue?.severity === "error"}
         >
@@ -2590,6 +2594,8 @@ function BlueprintImageAssetLiteralNodeCard({
                       ? "border-primary/80 ring-1 ring-primary/40"
                       : "border-edge"
             }`}
+            data-blueprint-node-type={catalog.type}
+            data-blueprint-node-id={nodeId}
             data-tip={nodeIssue?.message}
             aria-invalid={nodeIssue?.severity === "error"}
         >
@@ -2966,6 +2972,8 @@ function BlueprintFlowNodeCard({ data, selected }: NodeProps) {
             } ${!nodeIssue && isMemo ? "border-l-2 border-l-binding/70" : ""} ${
                 !nodeIssue && isTerminalNode ? "border-r-primary/70" : ""
             }`}
+            data-blueprint-node-type={catalog.type}
+            data-blueprint-node-id={nodeId}
             data-tip={nodeIssue?.message}
             aria-invalid={nodeIssue?.severity === "error"}
         >

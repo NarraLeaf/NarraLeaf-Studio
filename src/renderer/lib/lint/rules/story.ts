@@ -688,7 +688,7 @@ export const STORY_LINT_RULES: readonly LintRule[] = [
                         // empty `value` - the plain projection drops interpolation runs - and is not empty.
                         const hasText =
                             text.value.trim().length > 0
-                            || (text.rich ?? []).some(run => "interpolation" in run);
+                            || (text.rich ?? []).some(run => "interpolation" in run || "image" in run);
                         if (hasText) {
                             continue;
                         }

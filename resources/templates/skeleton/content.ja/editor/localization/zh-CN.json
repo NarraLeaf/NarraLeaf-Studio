@@ -541,6 +541,26 @@
       "sourceHash": "fnv1a:fe252532",
       "status": "translated",
       "target": "你的游戏"
+    },
+    "key:extra.musicAnnotation": {
+      "sourceHash": "fnv1a:df9fbead",
+      "status": "translated",
+      "target": "曲目注解"
+    },
+    "key:extra.musicBack": {
+      "sourceHash": "fnv1a:7475dc5b",
+      "status": "translated",
+      "target": "返回曲目列表"
+    },
+    "key:extra.musicLyrics": {
+      "sourceHash": "fnv1a:5030eaaf",
+      "status": "translated",
+      "target": "歌词"
+    },
+    "key:extra.musicNowPlaying": {
+      "sourceHash": "fnv1a:45f7c038",
+      "status": "translated",
+      "target": "正在播放"
     }
   }
 }

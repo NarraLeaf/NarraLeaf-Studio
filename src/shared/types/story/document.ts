@@ -298,7 +298,11 @@ export const STORY_LIBRARY_INDEX_SCHEMA_VERSION = 2 as const;
 // v32 adds the `customCommand` action payload: a row that plays one of the project's own commands
 // (`editor/story/commands.json`). No migration, for the reason v31 gave: a v31 Studio would compile
 // the row to nothing and the story would run past it, so refusing the document is the point.
-export const STORY_DOCUMENT_SCHEMA_VERSION = 32 as const;
+// v33 lets a line's rich text carry an inline image: the `{ image }` run. No migration, since a v32
+// document cannot contain one. The bump is not optional: a v32 Studio reads a run it does not know as
+// a pause with no length, so the picture would become a wait for a click the first time the line was
+// edited, and a line that is only a picture would not play at all. Refusing the document is the point.
+export const STORY_DOCUMENT_SCHEMA_VERSION = 33 as const;
 /** Story animation index/asset schema version (independent of the story document version). */
 export const STORY_ANIMATION_SCHEMA_VERSION = 1 as const;
 
@@ -1652,13 +1656,29 @@ export type StoryInlineEvent = {
     sound?: { assetId: string };
 };
 
+/**
+ * An inline image or small icon token. The engine draws it as a custom word: the underlying word is
+ * one object-replacement character, so the typewriter reveals it atomically, while `alt` names it
+ * for assistive technology and for editor surfaces that have no picture to show.
+ */
+export type StoryInlineImage = {
+    /** Project asset id of the image. */
+    assetId: string;
+    /** Alternative text. Not part of the line's plain-text projection. */
+    alt?: string;
+    /** Height relative to the surrounding font size, clamped by the editor and compiler. */
+    heightEm?: number;
+};
+
 export type StoryRichRun =
     | { text: string; marks?: StoryTextMarks }
     | { pause: number | true }
     /** An inline value (variable/blueprint), stylable like a word: bold/italic/color apply to its text. */
     | { interpolation: StoryInterpolationRef; marks?: StoryTextMarks }
     /** A zero-width reveal-time event (expression switch and/or SE). Projects to no plain text. */
-    | { event: StoryInlineEvent };
+    | { event: StoryInlineEvent }
+    /** An inline image or icon token. Counts as one unit in the editor's unit model. */
+    | { image: StoryInlineImage };
 
 export type StoryVariableRef =
     | { scope: "scene"; variableId: string }

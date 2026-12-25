@@ -1,3 +1,8 @@
+/** Whether a version has a pre-release suffix such as `2.0.0-Beta` or `2.0.0-rc.1`. */
+export function isPrereleaseVersion(version: string): boolean {
+    return version.replace(/^v/i, "").includes("-");
+}
+
 /**
  * Compare two `X.Y.Z` versions, ignoring any pre-release suffix beyond ordering it below the
  * release it belongs to. Returns >0 when `a` is newer.

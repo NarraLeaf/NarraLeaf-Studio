@@ -11,7 +11,7 @@ import {
     type HeadFrameDetector,
 } from "@/lib/workspace/services/character/avatarAutoFrame";
 
-/** Loaded on the first press: the detector is not part of opening the Characters panel. */
+/** Loaded on the first press: onnxruntime-web is not part of opening the Characters panel. */
 const detectHeadFrame: HeadFrameDetector = async layers =>
     (await import("@/lib/workspace/services/character/headDetector")).detectHeadFrame(layers);
 
@@ -22,7 +22,7 @@ const detectHeadFrame: HeadFrameDetector = async layers =>
  *
  * Adding or replacing a picture in the character editor runs the same model on the differentials it
  * changed (`autoFrameAfterArtChange`); these buttons are for the rest. Opening a project never loads
- * the detector: the bake that runs on its own keeps the silhouette heuristic.
+ * the model: the bake that runs on its own keeps the silhouette heuristic.
  */
 export function useAvatarAutoFrame(): {
     running: boolean;

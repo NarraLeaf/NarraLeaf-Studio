@@ -896,7 +896,15 @@ describe("applyUiPatch", () => {
         const before = snapshot();
         const outcome = applyUiPatch(uidoc, { kind: "surface", surfaceId: "page" }, readUiPatchOps([
             { op: "set", element: "title", props: { text: "Welcome", "imageFill.assetId": "b" } },
-            { op: "layout", element: "box", x: 40, width: 500 },
+            {
+                op: "layout",
+                element: "box",
+                x: 40,
+                width: 500,
+                widthSizing: "fill",
+                heightSizing: "hug",
+                positioning: "absolute",
+            },
             { op: "rename", element: "box", name: "Panel" },
             { op: "add", parent: "Panel", type: "nl.text", id: "caption", name: "Caption", props: { text: "New" }, x: 5, y: 6 },
             { op: "move", element: "title", parent: "Panel", index: 0 },
@@ -904,7 +912,13 @@ describe("applyUiPatch", () => {
 
         const doc = uidoc.getDocument();
         expect(doc.elements.title.props).toMatchObject({ text: "Welcome", imageFill: { fit: "cover", assetId: "b" } });
-        expect(doc.elements.box.layout).toMatchObject({ x: 40, width: 500 });
+        expect(doc.elements.box.layout).toMatchObject({
+            x: 40,
+            width: 500,
+            widthSizing: "fill",
+            heightSizing: "hug",
+            positioning: "absolute",
+        });
         expect(doc.elements.box.name).toBe("Panel");
         expect(doc.elements.caption).toMatchObject({ type: "nl.text", name: "Caption", parentId: "box" });
         expect(doc.elements.caption.props).toMatchObject({ text: "New" });

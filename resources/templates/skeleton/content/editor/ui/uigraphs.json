@@ -12343,7 +12343,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Escape is bound to the Dismiss action (Input actions panel), and this page answers it. With a picture open in Viewer, it hides Viewer and the page stays. With none open, Clear Page and Go back leave the page, as the Back button on the left does.",
+                      "text": "Escape is bound to the Dismiss action (Input actions panel), and this page answers it. With a picture open in Viewer, it hides Viewer and the page stays. Otherwise, with the track detail open, it returns to the Music rows. With neither open, Clear Page and Go back leave the page, as the Back button on the left does.",
                       "width": 1100,
                       "height": 110
                     },
@@ -12490,6 +12490,103 @@
                         "y": -2226
                       }
                     }
+                  },
+                  "detailShowingEl": {
+                    "id": "detailShowingEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4960,
+                        "y": 960
+                      }
+                    }
+                  },
+                  "detailShowing": {
+                    "id": "detailShowing",
+                    "type": "blueprint.element.displayable.getProperty",
+                    "params": {
+                      "property": "visible"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": 960
+                      }
+                    }
+                  },
+                  "detailBranch": {
+                    "id": "detailBranch",
+                    "type": "if",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4400,
+                        "y": 860
+                      }
+                    }
+                  },
+                  "rowsEl": {
+                    "id": "rowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4120,
+                        "y": 1070
+                      }
+                    }
+                  },
+                  "showRows": {
+                    "id": "showRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3860,
+                        "y": 900
+                      }
+                    }
+                  },
+                  "detailCloseEl": {
+                    "id": "detailCloseEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3600,
+                        "y": 1080
+                      }
+                    }
+                  },
+                  "detailClose": {
+                    "id": "detailClose",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3340,
+                        "y": 960
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -12549,7 +12646,7 @@
                       "port": "false"
                     },
                     "to": {
-                      "nodeId": "clear",
+                      "nodeId": "detailBranch",
                       "port": "in"
                     }
                   },
@@ -12560,6 +12657,76 @@
                     },
                     "to": {
                       "nodeId": "back",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailShowingEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "detailShowing",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailShowing",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "detailBranch",
+                      "port": "condition"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailBranch",
+                      "port": "true"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "rowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showRows",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "detailClose",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailCloseEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "detailClose",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailBranch",
+                      "port": "false"
+                    },
+                    "to": {
+                      "nodeId": "clear",
                       "port": "in"
                     }
                   }
@@ -12578,7 +12745,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Runs each time the page opens. Shows CG grid, hides the other three lists and lights the CG button (Selected variant, Default on the other three), so the page always opens on the CG pictures. The four buttons switch lists the same way when pressed. To open on another list instead, show that list and light its button here, and hide CG grid and dim CG.",
+                      "text": "Runs each time the page opens. Shows CG grid, hides the other three lists and the track detail, and lights the CG button (Selected variant, Default on the other three), so the page always opens on the CG pictures. The four buttons switch lists the same way when pressed. To open on another list instead, show that list and light its button here, and hide CG grid and dim CG.",
                       "width": 1100,
                       "height": 130
                     },
@@ -12861,6 +13028,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -13022,6 +13218,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -17916,7 +18132,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Shows this button's list, hides the other three and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
+                      "text": "Shows this button's list, hides the other three and the track detail, and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
                       "width": 1100,
                       "height": 130
                     },
@@ -18199,6 +18415,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -18360,6 +18605,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -18401,7 +18666,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Shows this button's list, hides the other three and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
+                      "text": "Shows this button's list, hides the other three and the track detail, and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
                       "width": 1100,
                       "height": 130
                     },
@@ -18684,6 +18949,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -18845,6 +19139,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -18886,7 +19200,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Shows this button's list, hides the other three and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
+                      "text": "Shows this button's list, hides the other three and the track detail, and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
                       "width": 1100,
                       "height": 130
                     },
@@ -19169,6 +19483,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -19330,6 +19673,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -19371,7 +19734,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Shows this button's list, hides the other three and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
+                      "text": "Shows this button's list, hides the other three and the track detail, and moves the highlight here (Selected variant on this button, Default on the other three). A list that is shown is drawn again, and its own blueprint fills it as it appears. The four buttons run this same graph with their own list and button. They are not one component: each shows its own label, and every instance of a component draws its definition's label.",
                       "width": 1100,
                       "height": 130
                     },
@@ -19654,6 +20017,35 @@
                         "y": -2782
                       }
                     }
+                  },
+                  "hideDetailEl": {
+                    "id": "hideDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2561
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2651
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -19815,6 +20207,26 @@
                     "to": {
                       "nodeId": "dim3",
                       "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "dim3",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
                     }
                   }
                 ],
@@ -22074,7 +22486,7 @@
                     "id": "note",
                     "type": "blueprint.flow.comment",
                     "params": {
-                      "text": "Runs when a row is pressed. A locked row does nothing; an unlocked one makes the row's track this page's music with Play Page Music, so it takes over from the track pressed before instead of playing over it, and leaving the page brings back the music of the page underneath. It plays on the Music track, so the Music slider on the Config page sets its volume. Voice rows plays its row with Play Sound instead: a voice is a sound, not the page's music.",
+                      "text": "Runs when a row is pressed. A locked row does nothing; an unlocked one fills the track detail with the row's name, lyrics and annotation and shows it over Music rows, then makes the row's track this page's music with Play Page Music, so it takes over from the track pressed before instead of playing over it, and leaving the page brings back the music of the page underneath. It plays on the Music track, so the Music slider on the Config page sets its volume. Voice rows plays its row with Play Sound instead: a voice is a sound, not the page's music.",
                       "width": 1100,
                       "height": 160
                     },
@@ -22143,6 +22555,181 @@
                         "y": -2830
                       }
                     }
+                  },
+                  "trackName": {
+                    "id": "trackName",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "name"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2480
+                      }
+                    }
+                  },
+                  "lyrics": {
+                    "id": "lyrics",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "lyrics"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2420
+                      }
+                    }
+                  },
+                  "annotation": {
+                    "id": "annotation",
+                    "type": "blueprint.list.getItemField",
+                    "params": {
+                      "field": "annotation"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5400,
+                        "y": -2360
+                      }
+                    }
+                  },
+                  "titleEl": {
+                    "id": "titleEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000423",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "lyricsEl": {
+                    "id": "lyricsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000427",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2400
+                      }
+                    }
+                  },
+                  "annotationEl": {
+                    "id": "annotationEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000430",
+                      "elementType": "nl.text"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2340
+                      }
+                    }
+                  },
+                  "titleSet": {
+                    "id": "titleSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4940,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "lyricsSet": {
+                    "id": "lyricsSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4680,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "annotationSet": {
+                    "id": "annotationSet",
+                    "type": "blueprint.element.text.setText",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4420,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "showDetailEl": {
+                    "id": "showDetailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4160,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "showDetail": {
+                    "id": "showDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3900,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "hideRowsEl": {
+                    "id": "hideRowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -3200,
+                        "y": -2460
+                      }
+                    }
+                  },
+                  "hideRows": {
+                    "id": "hideRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -2940,
+                        "y": -2715
+                      }
+                    }
                   }
                 },
                 "edges": [
@@ -22172,7 +22759,7 @@
                       "port": "true"
                     },
                     "to": {
-                      "nodeId": "play",
+                      "nodeId": "titleSet",
                       "port": "in"
                     }
                   },
@@ -22184,6 +22771,136 @@
                     "to": {
                       "nodeId": "play",
                       "port": "assetId"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "titleSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyricsSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotationSet",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "showDetail",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showDetail",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "play",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "play",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "trackName",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "titleSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "titleEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "titleSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyrics",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "lyricsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "lyricsSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotation",
+                      "port": "value"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "text"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "annotationEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "annotationSet",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showDetailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showDetail",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "hideRowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideRows",
+                      "port": "element"
                     }
                   }
                 ],
@@ -26501,6 +27218,362 @@
           "functions": {}
         },
         "bindings": {}
+      },
+      "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c": {
+        "id": "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c",
+        "name": "Back to tracks",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000421"
+        },
+        "graphs": {
+          "eventIds": [
+            "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41"
+          ],
+          "events": {
+            "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41": {
+              "id": "7c5c5c2b-7a76-4d54-81b8-6e2c8a567b41",
+              "name": "Show the Music rows",
+              "graph": {
+                "nodes": {
+                  "pressed": {
+                    "id": "pressed",
+                    "type": "blueprint.event.head.mouseClick",
+                    "params": {},
+                    "meta": {
+                      "editorLayout": {
+                        "x": -6000,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "rowsEl": {
+                    "id": "rowsEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000330",
+                      "elementType": "nl.list"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5740,
+                        "y": -2560
+                      }
+                    }
+                  },
+                  "showRows": {
+                    "id": "showRows",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": true
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5480,
+                        "y": -2715
+                      }
+                    }
+                  },
+                  "detailEl": {
+                    "id": "detailEl",
+                    "type": "blueprint.element.ref",
+                    "params": {
+                      "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+                      "elementId": "5107c0a1-0000-4000-8000-000000000420",
+                      "elementType": "nl.container"
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -5220,
+                        "y": -2560
+                      }
+                    }
+                  },
+                  "hideDetail": {
+                    "id": "hideDetail",
+                    "type": "blueprint.element.displayable.setProperty",
+                    "params": {
+                      "property": "visible",
+                      "value": false
+                    },
+                    "meta": {
+                      "editorLayout": {
+                        "x": -4960,
+                        "y": -2715
+                      }
+                    }
+                  }
+                },
+                "edges": [
+                  {
+                    "from": {
+                      "nodeId": "pressed",
+                      "port": "then"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "rowsEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "showRows",
+                      "port": "element"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "showRows",
+                      "port": "next"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "in"
+                    }
+                  },
+                  {
+                    "from": {
+                      "nodeId": "detailEl",
+                      "port": "element"
+                    },
+                    "to": {
+                      "nodeId": "hideDetail",
+                      "port": "element"
+                    }
+                  }
+                ],
+                "meta": {
+                  "graphKind": "event"
+                }
+              }
+            }
+          },
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f328-8c67-8653-9f08-e6b226ddb03d": {
+        "id": "6eb9f328-8c67-8653-9f08-e6b226ddb03d",
+        "name": "Music detail",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000420"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f528-8c67-89b9-9f08-e4b226ddacd7": {
+        "id": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7",
+        "name": "Now playing",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000422"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f428-8c67-8806-9f08-e3b226ddab24": {
+        "id": "6eb9f428-8c67-8806-9f08-e3b226ddab24",
+        "name": "Music title",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000423"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f728-8c67-8d1f-9f08-e2b226dda971": {
+        "id": "6eb9f728-8c67-8d1f-9f08-e2b226dda971",
+        "name": "Music rule",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000424"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f628-8c67-8b6c-9f08-e1b226dda7be": {
+        "id": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be",
+        "name": "Lyrics card",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000425"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f928-8c67-8085-9f08-e0b226dda60b": {
+        "id": "6eb9f928-8c67-8085-9f08-e0b226dda60b",
+        "name": "Lyrics label",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000426"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f828-8c67-8ed2-9f08-dfb226dda458": {
+        "id": "6eb9f828-8c67-8ed2-9f08-dfb226dda458",
+        "name": "Lyrics",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000427"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fb28-8c67-83eb-9f08-deb226dda2a5": {
+        "id": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5",
+        "name": "Notes card",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000428"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fa28-8c67-8238-9f08-ddb226dda0f2": {
+        "id": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2",
+        "name": "Track notes label",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000429"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb68d28-8c64-832a-9f05-e0b226db7034": {
+        "id": "6eb68d28-8c64-832a-9f05-e0b226db7034",
+        "name": "Track notes",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000430"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
       }
     },
     "ownerRecords": {
@@ -27286,6 +28359,39 @@
       },
       "componentWidgetMain:d8d996da-27fd-49ce-a66d-a0b0dc2abea4:5107c0a1-0000-4000-8000-000000000001": {
         "blueprintId": "afaf781f-09e1-83a6-b267-7102cb6a37c4"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000421": {
+        "blueprintId": "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000420": {
+        "blueprintId": "6eb9f328-8c67-8653-9f08-e6b226ddb03d"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000422": {
+        "blueprintId": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000423": {
+        "blueprintId": "6eb9f428-8c67-8806-9f08-e3b226ddab24"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000424": {
+        "blueprintId": "6eb9f728-8c67-8d1f-9f08-e2b226dda971"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000425": {
+        "blueprintId": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000426": {
+        "blueprintId": "6eb9f928-8c67-8085-9f08-e0b226dda60b"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000427": {
+        "blueprintId": "6eb9f828-8c67-8ed2-9f08-dfb226dda458"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000428": {
+        "blueprintId": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000429": {
+        "blueprintId": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000430": {
+        "blueprintId": "6eb68d28-8c64-832a-9f05-e0b226db7034"
       }
     },
     "meta": {}

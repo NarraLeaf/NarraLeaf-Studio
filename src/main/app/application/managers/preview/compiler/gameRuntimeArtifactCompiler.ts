@@ -39,7 +39,7 @@ import {
 import { withoutLibraryTables } from "@shared/build/imageResizeEligibility";
 import type { DevModeBundle } from "@shared/types/devMode";
 import { resolveLaunchEntrySurface } from "@shared/types/ui-editor/entrySurface";
-import type { NormalizedPluginManifestV2 } from "@shared/types/plugins";
+import { sidecarTargetForPlatform, type NormalizedPluginManifestV2 } from "@shared/types/plugins";
 import { readProjectIconSet, resolveIconFile, resolveIconSource } from "@shared/types/projectIcons";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import {
@@ -51,6 +51,7 @@ import {
     prepareArchiveReader,
     createAssetArchive,
     projectStamp,
+    requirePrivateBindings,
     ASSET_ARCHIVE_FILENAME,
     ARCHIVE_READER_FILENAME,
     type AssetArchiveWriter,
@@ -110,15 +111,15 @@ import { WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME, writeWebShellFiles } fr
 const ASSET_TYPES = ["image", "audio", "video", "json", "blueprint", "font", "model", "other"] as const;
 /** Asset types whose payload is a directory tree rather than one file. */
 const BUNDLE_ASSET_TYPES: ReadonlySet<string> = new Set(["model"]);
-// "bindings.js" and "vendor.js" are opaque support modules of @narraleaf/bindings
-// that the packaged main.js requires (via computed requires the bundler cannot
-// inline) from its own directory at startup; they are produced by the runtime
-// build (build-runtime.js) and must ship next to main.js in every pack, so they
-// are validated and copied like any other required runtime file. The requires
-// run unconditionally at load, so a pack missing either crashes on launch
-// regardless of whether asset protection is enabled. Keep this list in sync with
+// The desktop runtime itself. The optional private support modules sit beside
+// them when the runtime was built with @narraleaf/bindings: "bindings.js" loads
+// the codec addon and "vendor.js" is its key-gating module, both reached through
+// computed requires that esbuild cannot inline. A community runtime bundles the
+// open shim instead and omits them, which is valid for loose builds; protected
+// and patchable builds require them. Keep this list in sync with
 // RUNTIME_SUPPORT_SIDECARS in project/build/build-runtime.js.
-const REQUIRED_RUNTIME_FILES = ["main.js", "bindings.js", "vendor.js", "preload.js", "renderer.js", "renderer.css", "index.html"] as const;
+const DESKTOP_REQUIRED_RUNTIME_FILES = ["main.js", "preload.js", "renderer.js", "renderer.css", "index.html"] as const;
+const RUNTIME_SUPPORT_FILES = ["bindings.js", "vendor.js"] as const;
 // The web shell replaces the Electron trio with the browser bridge bundle; the
 // renderer pair is shared verbatim. Its index.html is generated per pack (see
 // webShell.ts), not copied from the runtime dist.
@@ -129,12 +130,22 @@ const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js"] as 
  */
 export const PLAYER_RUNTIME_FILE = "player.js";
 
+function runtimeRequiredFiles(shell: "electron" | "web", includeRuntimeSupport: boolean): readonly string[] {
+    if (shell === "web") {
+        return WEB_REQUIRED_RUNTIME_FILES;
+    }
+    return includeRuntimeSupport
+        ? [...DESKTOP_REQUIRED_RUNTIME_FILES, ...RUNTIME_SUPPORT_FILES]
+        : DESKTOP_REQUIRED_RUNTIME_FILES;
+}
+
 /**
  * The runtime files a pack for this shell carries, whether loose or sealed into the store. The
  * game's third-party notice is assembled from exactly these (see managers/build/thirdPartyNotices).
  */
 export function shippedRuntimeFiles(shell: "electron" | "web"): readonly string[] {
-    return shell === "web" ? [...WEB_REQUIRED_RUNTIME_FILES, PLAYER_RUNTIME_FILE] : REQUIRED_RUNTIME_FILES;
+    const required = runtimeRequiredFiles(shell, true);
+    return shell === "web" ? [...required, PLAYER_RUNTIME_FILE] : required;
 }
 const OPTIONAL_RUNTIME_FILES = ["main.js.map", "preload.js.map", "renderer.js.map", "renderer.css.map"] as const;
 // Build marker written by project/build/build-runtime.js. It attests that the
@@ -571,6 +582,11 @@ export async function compileGameRuntimeArtifact(
     if (shell === "web" && input.protectAssets) {
         throw new Error("Web artifact compile does not support asset protection");
     }
+    if (input.protectAssets) {
+        requirePrivateBindings("Asset protection");
+    } else if (input.distribution && shell !== "web") {
+        requirePrivateBindings("Patchable distribution builds");
+    }
     // The first thing done with the output root is to delete `<root>/app` recursively. A relative
     // root resolves against whatever working directory the host process happens to have - in
     // development that is the Studio checkout itself - so a caller that handed over an unresolved
@@ -585,7 +601,12 @@ export async function compileGameRuntimeArtifact(
     const userDataDir = mode === "preview" ? path.join(outputRoot, "userData") : null;
     const assetsDir = path.join(appDir, "assets");
 
-    const engineVersion = await assertRuntimeDistReady(input.runtimeDistDir, shell);
+    const needsRuntimeSupport = shell !== "web" && (input.protectAssets === true || Boolean(input.distribution));
+    const { engineVersion, hasRuntimeSupport } = await assertRuntimeDistReady(
+        input.runtimeDistDir,
+        shell,
+        needsRuntimeSupport,
+    );
     await fs.rm(appDir, { recursive: true, force: true });
     if (!input.protectAssets) {
         // Loose items live under assets/; the sealed store needs no such dir.
@@ -635,7 +656,18 @@ export async function compileGameRuntimeArtifact(
     const servedRunningKeys = nativePayloadKeys.flatMap(runningPlatformKeysFor);
     const bytecodeMain = reseedGuard
         && servedRunningKeys.length > 0 && servedRunningKeys.every(key => key === hostRunningKey);
-    await copyRuntimeFiles(input.runtimeDistDir, appDir, mode, shell, nativePayloadKeys, payloadDirFor, sealsShell, bytecodeMain, reseedGuard);
+    await copyRuntimeFiles(
+        input.runtimeDistDir,
+        appDir,
+        mode,
+        shell,
+        nativePayloadKeys,
+        payloadDirFor,
+        hasRuntimeSupport,
+        sealsShell,
+        bytecodeMain,
+        reseedGuard,
+    );
     // The support binary ships for protection, and also for a build that carries a
     // distribution key without it: a patch is read through that binary, so making
     // it conditional on protection alone would silently make patches a privilege
@@ -1193,19 +1225,22 @@ function buildAppManifest(
 }
 
 /**
- * Refuse a runtime build that cannot be trusted, and hand back the engine version it recorded.
+ * Refuse a runtime build that cannot be trusted, and report the engine version it recorded and
+ * whether it carries the optional private runtime support modules.
  *
- * The two belong together because they come off the same marker: the check is already reading the
- * manifest to establish that this dist was produced in production mode, and the engine version is
- * the other thing only that file knows. Absent for a dist built before the field existed, which
- * every reader of the pack has to treat as "this build does not state its engine".
+ * These come from the same marker: the check is already reading the manifest to establish that
+ * this dist was produced in production mode, and the engine version is the other thing only that
+ * file knows. Absent for a dist built before the field existed, which every reader of the pack has
+ * to treat as "this build does not state its engine".
  */
 async function assertRuntimeDistReady(
     runtimeDistDir: string,
     shell: "electron" | "web",
-): Promise<string | undefined> {
+    requireRuntimeSupport: boolean,
+): Promise<{ engineVersion?: string; hasRuntimeSupport: boolean }> {
     const missing: string[] = [];
-    for (const fileName of shippedRuntimeFiles(shell)) {
+    const requiredFiles = shell === "web" ? shippedRuntimeFiles("web") : DESKTOP_REQUIRED_RUNTIME_FILES;
+    for (const fileName of requiredFiles) {
         try {
             await studioArchiveFs.access(path.join(runtimeDistDir, fileName));
         } catch {
@@ -1243,11 +1278,36 @@ async function assertRuntimeDistReady(
             `Run "yarn build:runtime" to rebuild it.`,
         );
     }
+    let hasRuntimeSupport = false;
+    if (shell === "electron") {
+        const missingSupport: string[] = [];
+        for (const fileName of RUNTIME_SUPPORT_FILES) {
+            try {
+                await studioArchiveFs.access(path.join(runtimeDistDir, fileName));
+            } catch {
+                missingSupport.push(fileName);
+            }
+        }
+        if (missingSupport.length > 0 && missingSupport.length < RUNTIME_SUPPORT_FILES.length) {
+            throw new Error(
+                `Runtime build output is missing ${missingSupport.join(", ")}. Run "yarn build:runtime" to rebuild it.`,
+            );
+        }
+        hasRuntimeSupport = missingSupport.length === 0;
+        if (!hasRuntimeSupport && requireRuntimeSupport) {
+            throw new Error(
+                `Runtime build output has no ${RUNTIME_SUPPORT_FILES.join(", ")}; asset protection and `
+                + `patchable distribution builds require the private @narraleaf/bindings package. `
+                + `Run "yarn install:private" and rebuild with "yarn build:runtime".`,
+            );
+        }
+    }
     // An empty string is as absent as a missing key: both mean the marker names no engine, and a
     // pack that carried "" would state that its engine is nothing rather than that it is unknown.
-    return typeof manifest.engineVersion === "string" && manifest.engineVersion.trim()
+    const engineVersion = typeof manifest.engineVersion === "string" && manifest.engineVersion.trim()
         ? manifest.engineVersion.trim()
         : undefined;
+    return { engineVersion, hasRuntimeSupport };
 }
 
 /**
@@ -1332,6 +1392,8 @@ async function copyRuntimeFiles(
     platformKeys: readonly string[],
     /** Where one target's machine code goes. See perTargetPayload.ts. */
     payloadDirFor: (platformKey: string) => string,
+    /** Copy the optional private runtime support modules beside main.js. */
+    includeRuntimeSupport: boolean,
     /** Leave the interface code out; the caller puts it in the store instead. */
     sealsShell: boolean,
     /** Ship main.js as V8 bytecode behind a small loader rather than as readable source. */
@@ -1340,7 +1402,7 @@ async function copyRuntimeFiles(
     reseedGuard: boolean,
 ): Promise<void> {
     await fs.mkdir(appDir, { recursive: true });
-    for (const fileName of shell === "web" ? WEB_REQUIRED_RUNTIME_FILES : REQUIRED_RUNTIME_FILES) {
+    for (const fileName of runtimeRequiredFiles(shell, includeRuntimeSupport)) {
         if (sealsShell && isSealedShellFile(fileName)) {
             continue;
         }
@@ -2484,7 +2546,7 @@ async function copyPluginSidecars(input: {
     const { plugin, platformKey } = input;
     const entries: GameRuntimePackSidecarEntry[] = [];
     for (const sidecar of plugin.manifest.contributes.sidecars) {
-        const target = sidecar.targets[platformKey];
+        const target = sidecarTargetForPlatform(sidecar.targets, platformKey);
         if (!target) {
             console.info(
                 "[gameRuntimeArtifactCompiler]",

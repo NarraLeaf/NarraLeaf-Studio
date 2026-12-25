@@ -611,6 +611,8 @@ export type RuntimePluginSidecarHandle = {
  */
 export type RuntimePluginSidecars = {
     available(sidecarId: string): boolean;
+    /** Explain why a declared sidecar cannot run in this shell or build. */
+    status(sidecarId: string): { available: boolean; reason?: string };
     /** Idempotent: repeated calls return the same running handle. */
     start(sidecarId: string): Promise<RuntimePluginSidecarHandle>;
 };

@@ -6,12 +6,12 @@ import { describeElementSubject } from "./elementSubject";
 import { useSubjectScroll } from "./useSubjectScroll";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
-    ArrowLeftRight,
-    ArrowUpDown,
     Droplets,
+    LayoutTemplate,
     Monitor,
     MonitorOff,
     Link,
+    Move,
     RotateCw,
 } from "lucide-react";
 import { PanelComponentProps } from "../types";
@@ -33,6 +33,7 @@ import { characterDocumentFreezeScope } from "../characters/characterFreezeScope
 import { assetLibraryFreezeScope } from "../assets/assetFreezeScopes";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
+import { Button } from "@/lib/components/elements";
 import { controlButtonClass } from "@/lib/ui-editor/widget-modules/shared/chrome/constants";
 import {
     getAssetPropertySchema,
@@ -49,6 +50,7 @@ import {
     isUIElementFlowLayoutChild,
     type UIDocument,
     type UIElement,
+    type UILayoutSizing,
 } from "@shared/types/ui-editor/document";
 import { assertSelectionHandled } from "@/lib/workspace/services/ui/UIStore";
 import type { SelectionState } from "@/lib/workspace/services/ui/UIStore";
@@ -65,6 +67,14 @@ import {
 } from "./framework/fields/comparisonFieldMarks";
 import { createPropertyEditorSchema, defineField } from "./framework";
 import { createListItemFieldBindingField } from "@/lib/ui-editor/widget-modules/shared/blueprint/BlueprintValueField";
+import { LayoutSizingControl } from "@/lib/ui-editor/layout/LayoutSizingControl";
+import { measureAutoLayoutChildBox, measureAutoLayoutElementSize } from "@/lib/ui-editor/layout/autoLayoutDom";
+import {
+    getAutoLayoutParentContext,
+    getAutoLayoutSizingSelection,
+    getEffectiveElementSizing,
+    normalizeUILayoutPositioning,
+} from "@/lib/ui-editor/layout/autoLayout";
 
 /**
  * Bind whether this element shows to a field of the row it is drawn in.
@@ -83,6 +93,7 @@ const LayoutVisibleListItemFieldBinding = createListItemFieldBindingField({
 import type {
     CustomFieldProps,
     FieldDefinition,
+    IconButtonSelection,
     InlineRowItemContext,
     InputGroupTrailingContext,
     PropertyEditorSchema,
@@ -92,7 +103,9 @@ import type { WorkspaceContext } from "@/lib/workspace/services/services";
 import { UIGraphService } from "@/lib/workspace/services/ui-editor/UIGraphService";
 import { getElementInspector } from "../ui-editor/inspector/registry";
 import { guardInspectorDataForPluginWidget } from "@/lib/plugins/pluginWidgetGuard";
+import { withLiveDocumentService } from "@/lib/plugins/pluginWidgetHostData";
 import type { UIInspectorData } from "../ui-editor/inspector/registry";
+import { canAutoLayoutSelection, uiEditorAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import { useUIDocumentRevision } from "@/lib/ui-editor/hooks/useUIDocumentRevision";
 import { collectSurfaceDiagnostics } from "@/lib/ui-editor/diagnostics/collectSurfaceDiagnostics";
 import { useAssetLibraryRevision } from "@/lib/workspace/hooks/useAssetLibraryRevision";
@@ -143,6 +156,65 @@ import { storyScenePropertySchema, type StorySceneEditorContext } from "./schema
 
 /** Translator function, threaded into module-scope schema builders (they run outside React). */
 type TranslateFn = Translator["t"];
+
+/**
+ * The multi-selection action in the properties panel. The schema only adds this field when more
+ * than one element is selected; the command itself decides whether that selection can be wrapped or
+ * converted and always runs through the same undo step as the context-menu action and Shift+A.
+ */
+function MultiSelectionAutoLayoutField({
+    data,
+    disabled = false,
+    readOnly = false,
+}: CustomFieldProps<UIInspectorData>) {
+    const { t } = useTranslation();
+    // A plugin widget's inspector data carries a narrowed document service for the plugin's own
+    // fields. This is a host action that groups elements, so it reads the live service behind it.
+    const liveData = withLiveDocumentService(data);
+    const document = liveData.documentService.getDocument();
+    const elements = data.elements
+        .map(element => document.elements[element.id])
+        .filter((element): element is UIElement => Boolean(element));
+    const surfaceId = data.surfaceId;
+    const primaryId = document.elements[data.element.id]?.id ?? elements[0]?.id;
+    const selection: UIElementSelection | null =
+        surfaceId && primaryId && elements.length > 1
+            ? {
+                  editor: "ui",
+                  surfaceId,
+                  elementIds: elements.map(element => element.id),
+                  primaryId,
+              }
+            : null;
+    const canApply =
+        surfaceId !== undefined &&
+        selection !== null &&
+        canAutoLayoutSelection(document, surfaceId, selection);
+    const locked = disabled || readOnly;
+
+    return (
+        <Button
+            type="button"
+            variant="secondary"
+            fullWidth
+            disabled={locked || !canApply}
+            onClick={() => {
+                if (!selection || !surfaceId || locked || !canApply) {
+                    return;
+                }
+                uiEditorAutoLayoutSelection(
+                    liveData.documentService,
+                    UIEditorStateService.getInstance(),
+                    surfaceId,
+                    selection,
+                );
+            }}
+        >
+            <LayoutTemplate className="h-4 w-4" aria-hidden />
+            {t("uiEditor.contextMenu.addAutoLayout")}
+        </Button>
+    );
+}
 
 export function createLayoutInspectorSchema(
     elements: UIElement[],
@@ -200,7 +272,70 @@ export function createLayoutInspectorSchema(
         }
         inOneStep(() => {
             elements.forEach(element => {
-                const patch = pairLayoutDimensionsForLock(element.layout, key, next);
+                const patch: Partial<UIElement["layout"]> = {
+                    ...pairLayoutDimensionsForLock(element.layout, key, next),
+                    // Typing a size is an explicit fixed-size edit. Without clearing Hug/Fill here
+                    // the number would land in the fallback field and the rendered box would not move.
+                    [key === "width" ? "widthSizing" : "heightSizing"]: "fixed",
+                };
+                if (patch.width !== undefined && patch.height !== undefined) {
+                    patch.widthSizing = "fixed";
+                    patch.heightSizing = "fixed";
+                }
+                documentService.updateElementLayout(element.id, patch);
+            });
+        });
+    };
+
+    const updateSizing = (axis: "width" | "height", sizing: UILayoutSizing) => {
+        inOneStep(() => {
+            const document = documentService.getDocument();
+            elements.forEach(element => {
+                const current = document.elements[element.id] ?? element;
+                const patch: Partial<UIElement["layout"]> = {
+                    [axis === "width" ? "widthSizing" : "heightSizing"]: sizing,
+                };
+                // Freezing a resolved Hug/Fill box keeps the size the author sees instead of
+                // snapping back to a stale fallback width from before the auto layout took over.
+                if (sizing === "fixed" && getEffectiveElementSizing(document, current, axis) !== "fixed") {
+                    const measured = measureAutoLayoutElementSize(current.id, surfaceId);
+                    if (!measured) {
+                        return;
+                    }
+                    patch[axis] = Math.round(measured[axis] * 100) / 100;
+                }
+                documentService.updateElementLayout(current.id, patch);
+            });
+        });
+    };
+
+    const updatePositioning = (positioning: "auto" | "absolute") => {
+        inOneStep(() => {
+            elements.forEach(element => {
+                const document = documentService.getDocument();
+                const current = document.elements[element.id] ?? element;
+                if (!getAutoLayoutParentContext(document, current)) {
+                    return;
+                }
+                const patch: Partial<UIElement["layout"]> = { positioning };
+                if (positioning === "absolute") {
+                    // The child stays inside this scroll frame, so its authored position is the
+                    // content-space offset; the viewport keeps applying scroll on top of it.
+                    const measured = current.parentId
+                        ? measureAutoLayoutChildBox(current.parentId, current.id, surfaceId)
+                        : null;
+                    if (!measured) {
+                        return;
+                    }
+                    patch.x = Math.round(measured.x * 100) / 100;
+                    patch.y = Math.round(measured.y * 100) / 100;
+                    for (const axis of ["width", "height"] as const) {
+                        if (getEffectiveElementSizing(document, current, axis) === "fill") {
+                            patch[axis === "width" ? "widthSizing" : "heightSizing"] = "fixed";
+                            patch[axis] = Math.max(1, Math.round(measured[axis]));
+                        }
+                    }
+                }
                 documentService.updateElementLayout(element.id, patch);
             });
         });
@@ -249,19 +384,55 @@ export function createLayoutInspectorSchema(
         );
     };
 
+    const sizingLabels: Record<UILayoutSizing, string> = {
+        fixed: t("properties.layout.fixed"),
+        hug: t("properties.layout.hug"),
+        fill: t("properties.layout.fill"),
+    };
+
+    /** Fixed axes show their authored size; Hug/Fill show the size the canvas actually resolved. */
+    const renderedSizeDisplay = (axis: "width" | "height"): string => {
+        const document = documentService.getDocument();
+        return sharedDisplay(element => {
+            const current = document.elements[element.id] ?? element;
+            if (getEffectiveElementSizing(document, current, axis) === "fixed") {
+                return current.layout[axis];
+            }
+            return measureAutoLayoutElementSize(current.id, surfaceId)?.[axis] ?? current.layout[axis];
+        }, 0);
+    };
+
     const createDefaultSizeField = (): FieldDefinition<UIInspectorData> => {
         const items = [
             {
                 id: "layout.width",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    void data;
+                    const currentElements = data.elements.length > 0 ? data.elements : elements;
+                    const sizing = getAutoLayoutSizingSelection(
+                        documentService.getDocument(),
+                        currentElements,
+                        "width",
+                    );
                     return (
-                        <NumericDraftEnhancedInput
-                            committedDisplay={sharedDisplay(element => element.layout.width, 0)}
+                        <LayoutSizingControl
+                            axisIcon={<span className="w-4 text-center text-2xs text-fg-muted">W</span>}
+                            committedDisplay={renderedSizeDisplay("width")}
                             placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-w`}
-                            onFiniteNumber={value => {
+                            ariaLabel={t("properties.layout.width")}
+                            sizing={sizing.value}
+                            sizingOptions={sizing.options}
+                            sizingLabels={sizingLabels}
+                            onSizingChange={mode => {
+                                onSaving(true);
+                                try {
+                                    updateSizing("width", mode);
+                                } finally {
+                                    onSaving(false);
+                                }
+                            }}
+                            onValueCommit={value => {
                                 onSaving(true);
                                 try {
                                     updateDimension("width", value);
@@ -269,14 +440,6 @@ export function createLayoutInspectorSchema(
                                     onSaving(false);
                                 }
                             }}
-                            inputMode="numeric"
-                            type="number"
-                            precision={2}
-                            unit="px"
-                            leftIcon={<ArrowLeftRight className="w-4 h-4 text-fg-muted" />}
-                            className="w-full min-w-0"
-                            selectAllOnFocus
-                            aria-label={t("properties.layout.width")}
                         />
                     );
                 },
@@ -285,13 +448,31 @@ export function createLayoutInspectorSchema(
                 id: "layout.height",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    void data;
+                    const currentElements = data.elements.length > 0 ? data.elements : elements;
+                    const sizing = getAutoLayoutSizingSelection(
+                        documentService.getDocument(),
+                        currentElements,
+                        "height",
+                    );
                     return (
-                        <NumericDraftEnhancedInput
-                            committedDisplay={sharedDisplay(element => element.layout.height, 0)}
+                        <LayoutSizingControl
+                            axisIcon={<span className="w-4 text-center text-2xs text-fg-muted">H</span>}
+                            committedDisplay={renderedSizeDisplay("height")}
                             placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-h`}
-                            onFiniteNumber={value => {
+                            ariaLabel={t("properties.layout.height")}
+                            sizing={sizing.value}
+                            sizingOptions={sizing.options}
+                            sizingLabels={sizingLabels}
+                            onSizingChange={mode => {
+                                onSaving(true);
+                                try {
+                                    updateSizing("height", mode);
+                                } finally {
+                                    onSaving(false);
+                                }
+                            }}
+                            onValueCommit={value => {
                                 onSaving(true);
                                 try {
                                     updateDimension("height", value);
@@ -299,14 +480,6 @@ export function createLayoutInspectorSchema(
                                     onSaving(false);
                                 }
                             }}
-                            inputMode="numeric"
-                            type="number"
-                            precision={2}
-                            unit="px"
-                            leftIcon={<ArrowUpDown className="w-4 h-4 text-fg-muted" />}
-                            className="w-full min-w-0"
-                            selectAllOnFocus
-                            aria-label={t("properties.layout.height")}
                         />
                     );
                 },
@@ -474,6 +647,51 @@ export function createLayoutInspectorSchema(
             order: 0,
         }),
         defineField<UIInspectorData, any>({
+            id: "layout.positioning",
+            type: "iconButtonGroup",
+            mode: "single",
+            label: t("properties.layout.positioning"),
+            tip: t("properties.layout.positioningTip"),
+            showLabels: true,
+            density: "compact",
+            hidden: (data: UIInspectorData) => {
+                const document = documentService.getDocument();
+                return !data.elements.some(element =>
+                    getAutoLayoutParentContext(document, document.elements[element.id] ?? element) != null,
+                );
+            },
+            options: [
+                {
+                    id: "auto",
+                    icon: <LayoutTemplate className="w-4 h-4" />,
+                    label: t("properties.layout.positioningAuto"),
+                },
+                {
+                    id: "absolute",
+                    icon: <Move className="w-4 h-4" />,
+                    label: t("properties.layout.positioningAbsolute"),
+                },
+            ],
+            getValue: (data: UIInspectorData) => {
+                const document = documentService.getDocument();
+                const modes = data.elements
+                    .map(element => document.elements[element.id] ?? element)
+                    .filter(element => getAutoLayoutParentContext(document, element) != null)
+                    .map(element => normalizeUILayoutPositioning(element.layout.positioning));
+                if (modes.length === 0) {
+                    return null;
+                }
+                return modes.every(mode => mode === modes[0]) ? modes[0] : null;
+            },
+            setValue: (_data: UIInspectorData, value: IconButtonSelection) => {
+                if (value !== "auto" && value !== "absolute") {
+                    return;
+                }
+                updatePositioning(value);
+            },
+            order: 0.5,
+        }),
+        defineField<UIInspectorData, any>({
             id: "layout.rotation",
             type: "inlineRow",
             label: t("properties.layout.rotation"),
@@ -636,6 +854,14 @@ export function createLayoutInspectorSchema(
     }
     if (sizeField) {
         fields.splice(1, 0, sizeField);
+    }
+    if (elements.length > 1) {
+        fields.unshift(defineField<UIInspectorData, any>({
+            id: "layout.addAutoLayout",
+            type: "custom",
+            component: MultiSelectionAutoLayoutField,
+            order: -0.5,
+        }));
     }
 
     return createPropertyEditorSchema<UIInspectorData>({

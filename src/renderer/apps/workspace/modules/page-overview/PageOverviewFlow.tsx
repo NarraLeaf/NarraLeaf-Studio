@@ -429,6 +429,8 @@ function PageOverviewFlowInner(props: PageOverviewFlowProps) {
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={NODE_TYPES}
+                // Skip off-screen nodes and edges so a large overview keeps its DOM bounded.
+                onlyRenderVisibleElements
                 onNodesChange={onNodesChange}
                 nodesConnectable={false}
                 nodesDraggable={tool === "select"}

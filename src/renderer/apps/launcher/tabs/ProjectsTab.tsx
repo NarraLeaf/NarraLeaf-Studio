@@ -11,9 +11,16 @@ import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProj
 import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
 import { useHomeDir } from "@/lib/app/hooks/useHomeDir";
 import { useMissingRecentProjects, useRecentProjectIcons, useRecentProjects, useRemoveRecentProject, useRevealRecentProject } from "@/lib/app/hooks/useRecentProjects";
-import { createProjectFromWizard, launchProject, openProjectFromFolder, relocateRecentProject } from "../projectActions";
+import {
+    createProjectFromWizard,
+    launchProject,
+    openProjectFromFolder,
+    relocateRecentProject,
+    type ProjectFolderTarget,
+    type ProjectFolderTeamGate,
+} from "../projectActions";
 import { nameMonogramColor, nameInitials } from "@/lib/components/monogram";
-import { useTeamProjects, type TeamProjectFacts } from "@/lib/app/teamProjects";
+import { useTeamProjects } from "@/lib/app/teamProjects";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement } from "@/lib/settings/teamProjectsPlacement";
 import { projectTitle } from "@/lib/team";
@@ -36,7 +43,16 @@ import {
     useServerProjectList,
 } from "./teamProjectShared";
 
-export function ProjectsTab({ incomingError = null }: { incomingError?: { message: string; at: number } | null } = {}) {
+export function ProjectsTab({
+    incomingError = null,
+    incomingTeamGate = null,
+    onTutorialAdd,
+}: {
+    incomingError?: { message: string; at: number } | null;
+    incomingTeamGate?: (ProjectFolderTeamGate & { at: number }) | null;
+    /** When the guided tour is active, the real add controls go straight into its wizard flow. */
+    onTutorialAdd?: () => void;
+} = {}) {
     const { t } = useTranslation();
     const [isOpening, setIsOpening] = useState(false);
     // The row being opened, so it alone shows that something is happening: the whole list used to
@@ -72,17 +88,24 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         useMemo(() => recentProjects.map(project => project.path).join("\n"), [recentProjects]),
     );
     // The team project whose "cannot open this" dialog is up: its server was signed out of.
-    const [teamGate, setTeamGate] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
+    const [teamGate, setTeamGate] = useState<ProjectFolderTeamGate | null>(null);
     // A team project waiting on "yes, make it personal", or on "yes, delete it".
-    const [detachTarget, setDetachTarget] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<RecentlyOpenedProject | null>(null);
+    const [detachTarget, setDetachTarget] = useState<ProjectFolderTeamGate | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<ProjectFolderTarget | null>(null);
     const [teamError, setTeamError] = useState<string | null>(null);
     const [teamBusy, setTeamBusy] = useState(false);
     // The team project whose server is being signed in to, which opens once that is done.
-    const [signingIn, setSigningIn] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
+    const [signingIn, setSigningIn] = useState<ProjectFolderTeamGate | null>(null);
     const signedInTo = useRef(false);
     // The project on this machine alone that is being put on the account's server.
     const [uploadTarget, setUploadTarget] = useState<RecentlyOpenedProject | null>(null);
+    // A gate raised from the macOS File menu, which lives above this tab: adopt it as the same
+    // gate a list row or the folder button would open.
+    useEffect(() => {
+        if (!incomingTeamGate) return;
+        setTeamError(null);
+        setTeamGate({ project: incomingTeamGate.project, team: incomingTeamGate.team });
+    }, [incomingTeamGate]);
 
     // The Team server the account menu shows, and - under `team.projectsPlacement = "projects"`,
     // the default - the projects on it that this disk has no copy of yet, listed after the ones
@@ -185,6 +208,10 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
      */
     const handleAddClick = (event: MouseEvent<HTMLElement>) => {
         if (isBusy) return;
+        if (onTutorialAdd) {
+            onTutorialAdd();
+            return;
+        }
         if (teamSession === null) {
             void handleAddProject();
             return;
@@ -196,7 +223,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     };
 
     /** Open a remembered project, with nothing left to ask about it. */
-    const openRecent = async (project: RecentlyOpenedProject) => {
+    const openRecent = async (project: ProjectFolderTarget) => {
         setIsOpening(true);
         setOpeningPath(project.path);
         setOperationError(null);
@@ -286,14 +313,14 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
      * workspace offers to reconnect later. Done here, with the project closed, because a project's
      * server settings do not change while it is open.
      */
-    const handleDetach = async (project: RecentlyOpenedProject) => {
+    const handleDetach = async (project: ProjectFolderTarget) => {
         setTeamBusy(true);
         setTeamError(null);
         try {
             const result = await getInterface().vcs.detachRecentProject(project.path).catch(() => null);
             if (!result?.success) {
                 setTeamError(t(result?.code === "recent-project-open"
-                    ? "launcher.projects.team.errorOpen"
+                    ? "launcher.projects.errorProjectOpen"
                     : "launcher.projects.team.errorDetach"));
                 return false;
             }
@@ -305,15 +332,15 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     };
 
     /** Move a project's folder to the trash and take it off the list. */
-    const handleDelete = async (project: RecentlyOpenedProject) => {
+    const handleDelete = async (project: ProjectFolderTarget) => {
         setTeamBusy(true);
         setTeamError(null);
         try {
             const result = await getInterface().app.trashRecentProject(project.path).catch(() => null);
             if (!result?.success) {
                 setTeamError(t(result?.code === "recent-project-open"
-                    ? "launcher.projects.team.errorOpen"
-                    : "launcher.projects.team.errorDelete"));
+                    ? "launcher.projects.errorProjectOpen"
+                    : "launcher.projects.errorRemoveProject"));
                 return false;
             }
             return true;
@@ -322,7 +349,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         }
     };
 
-    const trashName = t(isMacPlatform() ? "launcher.projects.team.trashMac" : "launcher.projects.team.trashOther");
+    const trashName = t(isMacPlatform() ? "launcher.projects.trashMac" : "launcher.projects.trashOther");
 
     const handleRevealProject = async (project: RecentlyOpenedProject) => {
         setOperationError(null);
@@ -380,13 +407,6 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                     setTeamError(null);
                     setDetachTarget({ project, team });
                 },
-            }, {
-                id: "delete",
-                label: t("launcher.projects.team.deleteConfirm.title"),
-                onClick: () => {
-                    setTeamError(null);
-                    setDeleteTarget(project);
-                },
             }] : []),
             { id: "sep", separator: true as const },
             {
@@ -394,6 +414,12 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 label: t("launcher.projects.removeFromRecent"),
                 onClick: () => setRemoveTarget(project),
             },
+            // A missing folder has nothing left to trash; the list-only item above is its way out.
+            ...(isMissing ? [] : [{
+                id: "remove-project",
+                label: t("launcher.projects.removeProject"),
+                onClick: () => setDeleteTarget(project),
+            }]),
         ];
     };
 
@@ -423,9 +449,16 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         setIsOpening(true);
         setOperationError(null);
         try {
-            const error = await openProjectFromFolder();
-            if (error !== null) {
-                setOperationError(error || t("launcher.projects.errorOpenFolder"));
+            const result = await openProjectFromFolder();
+            if (result.status === "team-gate") {
+                // Same gate as a recent row: a team project whose server this machine has
+                // signed out of offers converting or deleting, and never opens a workspace.
+                setTeamError(null);
+                setTeamGate({ project: result.project, team: result.team });
+                return;
+            }
+            if (result.status === "error") {
+                setOperationError(result.message || t("launcher.projects.errorOpenFolder"));
             }
         } catch (error) {
             console.error("Error opening folder:", error);
@@ -584,6 +617,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                     onClick={handleAddClick}
                     disabled={isBusy}
                     data-projects-action="add"
+                    data-tour="launcher-add-project"
                 >
                     <Plus className="h-3.5 w-3.5" />
                     {t("launcher.projects.addProject")}
@@ -842,17 +876,18 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 <ConfirmModal
                     isOpen
                     variant="danger"
+                    isLoading={teamBusy}
                     onClose={() => setDeleteTarget(null)}
                     onConfirm={() => {
                         const target = deleteTarget;
-                        setDeleteTarget(null);
                         void handleDelete(target).then(done => {
+                            setDeleteTarget(null);
                             if (done) setTeamGate(null);
                         });
                     }}
-                    title={t("launcher.projects.team.deleteConfirm.title")}
-                    message={t("launcher.projects.team.deleteConfirm.message", { name: deleteTarget.name, trash: trashName })}
-                    confirmText={t("launcher.projects.team.deleteConfirm.confirm")}
+                    title={t("launcher.projects.removeProjectConfirm.title")}
+                    message={t("launcher.projects.removeProjectConfirm.message", { name: deleteTarget.name, trash: trashName })}
+                    confirmText={t("launcher.projects.removeProjectConfirm.confirm")}
                 />
             )}
 
@@ -1066,6 +1101,7 @@ function WelcomePane({
                     label={t("launcher.projects.addProject")}
                     onClick={onAddProject}
                     disabled={isBusy}
+                    tourTarget="launcher-add-project"
                 />
                 <WelcomeAction
                     icon={<FolderOpen className="h-6 w-6" />}
@@ -1090,17 +1126,20 @@ function WelcomeAction({
     label,
     onClick,
     disabled,
+    tourTarget,
 }: {
     icon: ReactNode;
     label: string;
     onClick: (event: MouseEvent<HTMLElement>) => void;
     disabled: boolean;
+    tourTarget?: string;
 }) {
     return (
         <button
             type="button"
             onClick={onClick}
             disabled={disabled}
+            data-tour={tourTarget}
             className={cn(
                 "group flex w-24 flex-col items-center gap-2 cursor-default",
                 "text-fg-muted hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed",
@@ -1217,7 +1256,7 @@ function TeamProjectGateDialog({
     onDetach,
     onClose,
 }: {
-    project: RecentlyOpenedProject;
+    project: ProjectFolderTarget;
     server: string;
     error: string | null;
     busy: boolean;
@@ -1318,7 +1357,7 @@ function UploadProjectDialog({
         if (sent?.success && !sent.data.ok) setFailure(t(sent.data.problem.kind === "name-taken"
             ? "launcher.projects.team.upload.taken"
             : SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
-        else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.team.errorOpen" : "launcher.projects.team.upload.failed"));
+        else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.errorProjectOpen" : "launcher.projects.team.upload.failed"));
     };
 
     return (

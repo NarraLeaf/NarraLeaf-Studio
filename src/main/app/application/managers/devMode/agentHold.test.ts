@@ -3,7 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App } from "@/app/app";
-import { DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeEntry } from "@shared/types/devMode";
+import { DEV_MODE_AGENT_HIDDEN_IDLE_MS, DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeEntry } from "@shared/types/devMode";
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { DevModeManager } from "./DevModeManager";
 import type { DevModeBundleLoadContext, DevModeBundleSource } from "./pipeline/types";
@@ -295,6 +295,20 @@ describe("a Dev Mode session an agent opened", () => {
         expect(window.isClosed()).toBe(false);
 
         await vi.advanceTimersByTimeAsync(2000);
+        expect(window.isClosed()).toBe(true);
+        expect(devMode.getStatus(root)).toBe("idle");
+    });
+
+    it("stops a hidden agent session sooner once the author closes its window", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await devMode.launch(root, SURFACE_ENTRY, { agent: true });
+        const { window } = launched[0];
+
+        expect(window.requestClose()).toBe(true);
+        expect(window.hiddenByGuard).toBe(1);
+        await vi.advanceTimersByTimeAsync(DEV_MODE_AGENT_HIDDEN_IDLE_MS - 1000);
+        expect(window.isClosed()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1000);
         expect(window.isClosed()).toBe(true);
         expect(devMode.getStatus(root)).toBe("idle");
     });

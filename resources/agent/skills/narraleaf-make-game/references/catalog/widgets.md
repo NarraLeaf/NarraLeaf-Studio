@@ -14,14 +14,8 @@ Every widget the interface editor can insert: the tabs and fields of its propert
 
 ### 属性面板 · Properties：属性 · Properties
 
-- **子级布局 · Child layout**
-  - 模式 · Mode（选项 · options：自由（绝对定位子级） / 堆叠（弹性） / 滚动 · Free (absolute children) / Stack (flex) / Scroll）
-  - 滚动轴 · Scroll axis（选项 · options：垂直 / 水平 · Vertical / Horizontal）
-  - 方向 · Direction（选项 · options：垂直堆叠 / 水平堆叠 · Vertical stack / Horizontal stack）
-  - 换行 · Wrap
   - 对齐（交叉轴） · Align (cross axis)（选项 · options：起始 / 居中 / 末端 · Start / Center / End）
   - 对齐（主轴） · Justify (main axis)（选项 · options：起始 / 居中 / 末端 / 两端对齐 / 环绕对齐 · Start / Center / End / Space between / Space around）
-  - 溢出 · Overflow（选项 · options：隐藏 / 可见 · Hidden / Visible）
 - **外观 · Appearance**
 
 ### 属性面板 · Properties：交互 · Interaction

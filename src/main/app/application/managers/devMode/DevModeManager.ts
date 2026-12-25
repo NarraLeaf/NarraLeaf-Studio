@@ -10,7 +10,7 @@ import { IPCEventType } from "@shared/types/ipcEvents";
 import { BRAND_DOCUMENT_PATH } from "@shared/documents/specs";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "@shared/utils/fs";
 import { DevModeBundle, DevModeConsoleLogPayload, DevModeEntry, DevModeStatus } from "@shared/types/devMode";
-import { DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeAgentAction, type DevModeAgentResult } from "@shared/types/devMode";
+import { DEV_MODE_AGENT_HIDDEN_IDLE_MS, DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeAgentAction, type DevModeAgentResult } from "@shared/types/devMode";
 import { DevModeAgentError, driveDevModeWindow } from "./devModeAgentDrive";
 import type { RevisionId } from "@shared/types/vcs";
 import { WindowAppType } from "@shared/types/window";
@@ -654,20 +654,35 @@ export class DevModeManager {
         session.agentHold.idleTimer = this.armAgentIdleTimer(session);
     }
 
-    private armAgentIdleTimer(session: DevModeSession): ReturnType<typeof setTimeout> {
+    /** Re-arm a held session's idle stop after the author has dismissed its hidden window. */
+    private rearmAgentIdleTimer(session: DevModeSession, delayMs: number): void {
+        if (!session.agentHold) {
+            return;
+        }
+        clearTimeout(session.agentHold.idleTimer);
+        session.agentHold.idleTimer = this.armAgentIdleTimer(session, delayMs);
+    }
+
+    private armAgentIdleTimer(
+        session: DevModeSession,
+        delayMs: number = DEV_MODE_AGENT_IDLE_MS,
+    ): ReturnType<typeof setTimeout> {
         const timer = setTimeout(() => {
             if (!session.agentHold || this.sessions.get(this.projectKey(session.projectPath)) !== session) {
                 return;
             }
+            const span = delayMs >= 60_000
+                ? `${Math.round(delayMs / 60_000)} minutes`
+                : `${Math.round(delayMs / 1000)} seconds`;
             this.emitWorkspaceConsoleLog(session, {
                 level: "info",
                 source: "Dev Mode",
-                message: `closed: the agent that started it made no play-test call for ${Math.round(DEV_MODE_AGENT_IDLE_MS / 60_000)} minutes.`,
+                message: `closed: the agent that started it made no play-test call for ${span}.`,
             });
             void this.stop(session.projectPath).catch(error => {
                 this.app.logger.warn("[DevMode] stopping an idle agent session failed", error);
             });
-        }, DEV_MODE_AGENT_IDLE_MS);
+        }, delayMs);
         // A pending idle stop is no reason to keep a quitting app alive.
         timer.unref?.();
         return timer;
@@ -794,6 +809,11 @@ export class DevModeManager {
                 } else {
                     win.hide();
                 }
+                // The agent still holds the session, but the author has explicitly put its
+                // window away: let the renderer go after a short grace period instead of
+                // keeping a hidden game alive for the full five-minute idle window. A
+                // play-test call re-arms the normal timer through `touchAgentHold`.
+                this.rearmAgentIdleTimer(session, DEV_MODE_AGENT_HIDDEN_IDLE_MS);
                 return true;
             }
             if (closeRequestPending) {

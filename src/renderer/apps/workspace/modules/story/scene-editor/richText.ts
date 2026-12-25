@@ -1,5 +1,6 @@
-import type { StoryInlineEvent, StoryInterpolationRef, StoryRichRun, StoryTextMarks, StoryTextSegment } from "@shared/types/story";
+import type { StoryInlineEvent, StoryInlineImage, StoryInterpolationRef, StoryRichRun, StoryTextMarks, StoryTextSegment } from "@shared/types/story";
 import { formatStorySecondsLabel, storyMsToSeconds } from "@shared/utils/storyTime";
+import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { clampFontSizeStep, cleanStoryTextEffect, fontScaleForStep, isStoryTextEmphasis } from "@shared/utils/storyTextMarks";
 import type { StoryAppearanceSelection } from "./storyAppearanceLabel";
 
@@ -47,6 +48,11 @@ const EVENT_FACE_ICON_SVG = '<svg width="9" height="9" viewBox="0 0 24 24" fill=
 /** lucide "music" — the sound-only token. */
 const EVENT_SOUND_ICON_SVG = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>';
 
+/** Inline image / icon token chip. */
+const IMAGE_CHIP_CLASS = "story-rt-image mx-0.5 inline-flex select-none items-center rounded-md bg-primary/15 px-1 py-0.5 align-middle text-2xs font-medium text-primary";
+const IMAGE_CHIP_INTERACTIVE_CLASS = "cursor-pointer hover:bg-primary/25";
+const IMAGE_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></svg>';
+
 export type ResolveInterpolationLabel = (interp: StoryInterpolationRef) => string;
 
 /**
@@ -67,6 +73,8 @@ export type RichChipTitles = {
     expressionEvent: string;
     /** Title for a sound-only event chip. */
     soundEvent: string;
+    /** Title for an inline image chip; optional so older callers keep their existing copy. */
+    inlineImage?: (label: string) => string;
     /** Title for the characters an inline effect is set on, given the effect's id. */
     textEffect?: (effectId: string) => string;
 };
@@ -84,6 +92,7 @@ export type RichChipTitles = {
 export type RichRenderOptions = {
     resolveLabel?: ResolveInterpolationLabel;
     resolveAppearance?: ResolveAppearanceLabel;
+    resolveImageLabel?: (image: StoryInlineImage) => string;
     titles: RichChipTitles;
     interactive?: boolean;
 };
@@ -100,9 +109,16 @@ export function isEventRun(run: StoryRichRun): run is { event: StoryInlineEvent 
     return "event" in run;
 }
 
-/** True for any atomic inline chip (pause, interpolation or event) that counts as a single unit. */
+export function isImageRun(run: StoryRichRun): run is { image: StoryInlineImage } {
+    return "image" in run;
+}
+
+/** True for any atomic inline chip (pause, interpolation, event or image) that counts as one unit. */
 function isChipElement(el: HTMLElement): boolean {
-    return el.dataset.pause !== undefined || el.dataset.interp !== undefined || el.dataset.event !== undefined;
+    return el.dataset.pause !== undefined
+        || el.dataset.interp !== undefined
+        || el.dataset.event !== undefined
+        || el.dataset.image !== undefined;
 }
 
 function parseInterpolation(raw: string): StoryInterpolationRef | null {
@@ -132,6 +148,16 @@ function parseEvent(raw: string): StoryInlineEvent | null {
             event.sound = parsed.sound;
         }
         return event.expression || event.sound ? event : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Parse a chip's serialized image payload (`data-image`); keeps only a usable asset and size. */
+function parseImage(raw: string): StoryInlineImage | null {
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        return cleanStoryInlineImage(parsed) ?? null;
     } catch {
         return null;
     }
@@ -221,6 +247,11 @@ export function normalizeRuns(runs: StoryRichRun[]): StoryRichRun[] {
             out.push(marks ? { interpolation: run.interpolation, marks } : { interpolation: run.interpolation });
         } else if (isEventRun(run)) {
             out.push({ event: run.event });
+        } else if (isImageRun(run)) {
+            const image = cleanStoryInlineImage(run.image);
+            if (image) {
+                out.push({ image });
+            }
         } else {
             out.push({ pause: run.pause });
         }
@@ -384,6 +415,25 @@ function createInterpolationChip(interp: StoryInterpolationRef, label: string, m
     return span;
 }
 
+function createImageChip(image: StoryInlineImage, options: RichRenderOptions): HTMLSpanElement {
+    const span = globalThis.document.createElement("span");
+    span.dataset.image = JSON.stringify(image);
+    span.contentEditable = "false";
+    span.className = options.interactive ? `${IMAGE_CHIP_CLASS} ${IMAGE_CHIP_INTERACTIVE_CLASS}` : IMAGE_CHIP_CLASS;
+    if (options.interactive) {
+        span.setAttribute("role", "button");
+    }
+    const label = options.resolveImageLabel?.(image) ?? image.alt ?? image.assetId;
+    span.dataset.tip = options.titles.inlineImage?.(label) ?? label;
+    // IMAGE_ICON_SVG is a trusted static string; the label is set via textContent (no HTML injection).
+    span.innerHTML = IMAGE_ICON_SVG;
+    const labelSpan = globalThis.document.createElement("span");
+    labelSpan.className = "ml-0.5";
+    labelSpan.textContent = label;
+    span.appendChild(labelSpan);
+    return span;
+}
+
 function createEventChip(event: StoryInlineEvent, options: RichRenderOptions): HTMLSpanElement {
     const span = globalThis.document.createElement("span");
     span.dataset.event = JSON.stringify(event);
@@ -431,6 +481,8 @@ export function renderRunsToElement(root: HTMLElement, runs: StoryRichRun[], opt
             root.appendChild(createInterpolationChip(run.interpolation, options.resolveLabel?.(run.interpolation) ?? options.titles.valueFallback, run.marks, options));
         } else if (isEventRun(run)) {
             root.appendChild(createEventChip(run.event, options));
+        } else if (isImageRun(run)) {
+            root.appendChild(createImageChip(run.image, options));
         } else {
             root.appendChild(createPauseChip(run.pause, options));
         }
@@ -461,6 +513,13 @@ export function domToRuns(root: HTMLElement): StoryRichRun[] {
                 const event = parseEvent(el.dataset.event);
                 if (event) {
                     runs.push({ event });
+                }
+                return;
+            }
+            if (el.dataset.image !== undefined) {
+                const image = parseImage(el.dataset.image);
+                if (image) {
+                    runs.push({ image });
                 }
                 return;
             }
@@ -878,7 +937,7 @@ export function markSelectedChips(root: HTMLElement, range: { start: number; end
     if (!active && !root.querySelector("[data-selected]")) {
         return;
     }
-    root.querySelectorAll<HTMLElement>("[data-interp],[data-pause],[data-event]").forEach(chip => {
+    root.querySelectorAll<HTMLElement>("[data-interp],[data-pause],[data-event],[data-image]").forEach(chip => {
         const start = unitOffsetOfElement(root, chip);
         if (active && start >= (range as { start: number; end: number }).start && start + 1 <= (range as { start: number; end: number }).end) {
             chip.dataset.selected = "true";

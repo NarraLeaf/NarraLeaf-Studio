@@ -2,7 +2,8 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readLocalRepository, readRemoteOrigin, readRepositoryId } from "./localRepositories";
+import { encodeProjectConfig } from "@shared/utils/nlproj";
+import { readLocalRepository, readProjectFolder, readRemoteOrigin, readRepositoryId } from "./localRepositories";
 
 /**
  * Which repository a folder on this disk is a copy of, read without opening it.
@@ -106,6 +107,42 @@ describe("one project", () => {
             name: "Moonlit",
             repositoryId: "019fda5ba4fe799096aaab7585aa4722",
             remoteOrigin: "lore://team.example.lan:41337",
+        });
+    });
+});
+
+describe("a folder picked by hand", () => {
+    async function project(name: string): Promise<void> {
+        await fs.writeFile(
+            path.join(root, "Project.nlproj"),
+            encodeProjectConfig({ name, identifier: "", metadata: {} }),
+        );
+    }
+
+    it("is not a project until it holds a readable project config", async () => {
+        await repository({ id: ID, config: 'remote_url = "lore://team.example.lan:41337"\n' });
+
+        await expect(readProjectFolder(root)).resolves.toBeUndefined();
+    });
+
+    it("reads the project's name and its server without opening anything", async () => {
+        await project("Moonlit");
+        await repository({ id: ID, config: 'remote_url = "lore://team.example.lan:41337/moonlit"\n' });
+
+        await expect(readProjectFolder(root)).resolves.toEqual({
+            path: root,
+            name: "Moonlit",
+            repositoryId: "019fda5ba4fe799096aaab7585aa4722",
+            remoteOrigin: "lore://team.example.lan:41337",
+        });
+    });
+
+    it("falls back to the folder name when the project config names nothing", async () => {
+        await project("   ");
+
+        await expect(readProjectFolder(root)).resolves.toEqual({
+            path: root,
+            name: path.basename(root),
         });
     });
 });

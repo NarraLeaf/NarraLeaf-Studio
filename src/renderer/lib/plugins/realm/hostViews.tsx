@@ -81,6 +81,8 @@ export type PluginViewHost = {
      * again with other words, the view that is up is renamed where it stands.
      */
     component(ref: unknown, label: string, place: string): ViewComponent;
+    /** Whether a component is one {@link component} made: a view of this plugin's, and of no other's. */
+    draws(component: unknown): boolean;
     /** The icon a plugin sent, drawn in the colour of the text around it; nothing if it sent none. */
     icon(raw: unknown): React.ReactNode;
     /** What a panel shows on the rail when its plugin gave it no icon that could be drawn. */
@@ -340,6 +342,14 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         // find. Nothing a plugin draws in can be moved out today - only the blueprint and interface
         // editors are, and neither holds a plugin's view - so this says what happened, in the
         // place the view would have been, if that ever stops being true.
+        //
+        // It is also the only thing between a plugin and a window that was never made ready for
+        // one. The main process holds a workspace window's plugin frames to their own addresses,
+        // keeps them off the network and off WebRTC, tells the page what the author does inside
+        // them, and holds their scripts back from taking focus (`app.ts`, where the workspace
+        // window is launched). A detached window is given none of that (`appWindow.ts`,
+        // `did-create-window`). Whoever lets a view be drawn there gives that window every one
+        // of them first; `detachedWindowGates.test.ts` fails until they have.
         if (frame.ownerDocument !== document) {
             setFailure("A plugin's view cannot be drawn in a window of its own");
             return undefined;
@@ -691,6 +701,8 @@ export function createPluginViewHost(
         }
     };
     const wrappers = new Map<string, ViewWrapper>();
+    /** Every component made for a view of this plugin's; see `draws`. */
+    const made = new WeakSet<object>();
     let nextView = 1;
     let disposed = false;
     let observer: MutationObserver | null = null;
@@ -1131,8 +1143,10 @@ export function createPluginViewHost(
             };
             const wrapper: ViewWrapper = { View: FramedView, label, renamed };
             wrappers.set(key, wrapper);
+            made.add(FramedView);
             return FramedView;
         },
+        draws: component => typeof component === "function" && made.has(component),
         icon,
         fallbackIcon: () => <Puzzle className="w-4 h-4" />,
         authorActed: () => {
