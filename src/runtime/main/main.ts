@@ -70,7 +70,7 @@ import {
     PLUGIN_REACT_MODULE_SOURCES,
     PLUGIN_RUNTIME_API_MODULE_SOURCE,
 } from "@shared/utils/pluginRuntimeApiModule";
-import { resolveModelBundleKey, resolveRuntimeHostFile, resolveRuntimeStaticPath } from "./runtimeProtocol";
+import { assetHostHeaders, resolveModelBundleKey, resolveRuntimeHostFile, resolveRuntimeStaticPath } from "./runtimeProtocol";
 import { injectRuntimeCsp, installRuntimeNetworkPolicy } from "./networkPolicy";
 import { dispatchControlFrame, encodeTestEventFrame } from "./testControlProtocol";
 import {
@@ -1884,7 +1884,7 @@ async function serveAssetBytes(request: Request, pack: GameRuntimePackV1, assetI
 
 function assetHeaders(contentType: string): Record<string, string> {
     return {
-        "Content-Type": contentType,
+        ...assetHostHeaders(contentType),
         "Cache-Control": ASSET_CACHE_CONTROL,
         "Accept-Ranges": "bytes",
     };

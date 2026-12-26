@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
 import {
+    assetHostHeaders,
     resolveInsideRoot,
     resolveModelBundleKey,
     resolveRuntimeAssetPath,
@@ -236,5 +237,33 @@ describe("runtime host file allowlist", () => {
         // The two files the document loads are still the page's to fetch.
         expect(resolveRuntimeHostFile("/renderer.js")).toBe("renderer.js");
         expect(resolveRuntimeHostFile("/plugins/../renderer.css")).toBe("renderer.css");
+    });
+});
+
+describe("what the asset host says about an answer", () => {
+    it("tells the browser the stated type is the type", () => {
+        for (const type of ["image/png", "audio/ogg", "application/octet-stream", "text/javascript"]) {
+            expect(assetHostHeaders(type)["X-Content-Type-Options"], type).toBe("nosniff");
+        }
+    });
+
+    it("states the type it was given for everything the game draws, plays, sets text in or parses", () => {
+        for (const type of [
+            "image/png", "image/webp", "image/svg+xml", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm",
+            "font/woff2", "font/ttf", "application/json", "application/xml", "text/plain", "text/css",
+            "application/octet-stream",
+        ]) {
+            expect(assetHostHeaders(type)["Content-Type"], type).toBe(type);
+        }
+    });
+
+    it("answers a type that would run, or be laid out as a page, as plain bytes", () => {
+        for (const type of [
+            "text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript",
+            "text/javascript1.5", "text/jscript", "text/livescript", "Text/JavaScript; charset=utf-8",
+            "text/html", "text/html; charset=utf-8", "application/xhtml+xml",
+        ]) {
+            expect(assetHostHeaders(type)["Content-Type"], type).toBe("application/octet-stream");
+        }
     });
 });
