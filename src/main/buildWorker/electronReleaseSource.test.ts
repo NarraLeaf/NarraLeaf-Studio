@@ -131,14 +131,15 @@ describe("planElectronRelease", () => {
         expect(describeElectronReleaseSource(planned.source)).toBe("the ELECTRON_MIRROR environment variable");
     });
 
-    it("takes the environment's mirror ahead of the setting's, as @electron/get does", () => {
+    it("takes the setting's mirror ahead of the environment's", () => {
         const planned = plan({
             mirror: "https://mirror.example/electron/",
-            env: { ELECTRON_MIRROR: "https://env.example/electron/" },
+            env: { ELECTRON_MIRROR: "https://env.example/electron/", ELECTRON_CUSTOM_DIR: "{{ version }}" },
         });
 
-        expect(planned.url.startsWith("https://env.example/electron/")).toBe(true);
-        expect(planned.source).toEqual({ kind: "environment", variable: "ELECTRON_MIRROR" });
+        // The mirror is the setting's; the layout the environment describes still applies.
+        expect(planned.url).toBe(`https://mirror.example/electron/${VERSION}/electron-v${VERSION}-linux-x64.zip`);
+        expect(planned.source).toEqual({ kind: "setting" });
     });
 
     it("reads npm's spelling of the mirror ahead of the plain variable, as @electron/get does", () => {

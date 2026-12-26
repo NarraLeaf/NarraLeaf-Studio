@@ -44,7 +44,7 @@ export type FetchElectronReleaseInput = {
     version: string;
     platform: ElectronReleasePlatform;
     arch: ElectronReleaseArch;
-    /** `build.electronMirror` as the author set it; see `planElectronRelease` for what outranks it. */
+    /** `build.electronMirror` as the author set it; empty leaves it to the environment's mirror. */
     mirror?: string;
     log?: ReleaseLogger;
     /** The process environment; a parameter for the tests. */

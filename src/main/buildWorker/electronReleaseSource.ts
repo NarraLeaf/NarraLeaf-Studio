@@ -24,12 +24,12 @@ import electronPackageChecksums from "../../../node_modules/electron/checksums.j
  *
  * ## The address
  *
- * `<mirror><directory>/<file>`, the way `@electron/get` composes it and from the places it reads:
- * the mirror from the environment (`ELECTRON_MIRROR` and its npm spellings), else from the Studio
- * setting `build.electronMirror`, else the official releases; the directory and the file name from
- * the environment (`ELECTRON_CUSTOM_DIR`, `ELECTRON_CUSTOM_FILENAME`) where it gives them. It is
- * composed here and handed to the downloader whole, so the address a build log names is the one
- * that was asked.
+ * `<mirror><directory>/<file>`, the way `@electron/get` composes it. The mirror is the Studio
+ * setting `build.electronMirror`, else the environment's (`ELECTRON_MIRROR` and its npm spellings),
+ * else the official releases - the order the build tooling mirror follows too. The directory and
+ * the file name are the environment's (`ELECTRON_CUSTOM_DIR`, `ELECTRON_CUSTOM_FILENAME`) where it
+ * gives them. The address is composed here and handed to the downloader whole, so the one a build
+ * log names is the one that was asked.
  *
  * It has to be `https:`; plain `http:` is taken only for a loopback address. A version from the
  * environment (`ELECTRON_CUSTOM_VERSION`) other than the one being packaged is refused.
@@ -179,12 +179,12 @@ export function planElectronRelease(input: {
         );
     }
 
-    const fromEnvironment = readElectronGetVariable("mirror", env);
     const fromSetting = input.mirror?.trim();
-    const source: ElectronReleaseSource = fromEnvironment
-        ? { kind: "environment", variable: fromEnvironment.variable }
-        : fromSetting ? { kind: "setting" } : { kind: "official" };
-    const mirror = fromEnvironment?.value ?? (fromSetting || OFFICIAL_ELECTRON_RELEASES);
+    const fromEnvironment = fromSetting ? null : readElectronGetVariable("mirror", env);
+    const source: ElectronReleaseSource = fromSetting
+        ? { kind: "setting" }
+        : fromEnvironment ? { kind: "environment", variable: fromEnvironment.variable } : { kind: "official" };
+    const mirror = fromSetting || fromEnvironment?.value || OFFICIAL_ELECTRON_RELEASES;
     const directory = (readElectronGetVariable("customDir", env)?.value ?? `v${version}`)
         .replace("{{ version }}", version);
     const file = readElectronGetVariable("customFilename", env)?.value ?? fileName;
