@@ -840,6 +840,44 @@ describe.skipIf(!privateBindings)("DLC layers", () => {
         }
     });
 
+    /*
+     * "Is this DLC installed" is a question about what the author shipped. A file that proves
+     * nothing can be made by anybody, and what it says about itself is theirs to write - so it
+     * applies as what it is, a file that replaces bytes, and the answer stays "no".
+     */
+    it("does not count a DLC that could not prove where it came from", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material);
+        await fs.writeFile(path.join(appDir, "assets", "one"), "original");
+        const listed = {
+            ...pack,
+            assets: { items: { "asset-1": { id: "asset-1", relativePath: "assets/one", type: "image", name: "one", source: "local" } } },
+        } as unknown as GameRuntimePackV1;
+        await fs.writeFile(path.join(appDir, "pack.json"), JSON.stringify(listed));
+
+        const filePath = path.join(gameRootDir, dlcDirectoryName(process.platform), dlcArtifactFileName("summer"));
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const writer = await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE, proven: false });
+        await writer.add("layer", Buffer.from(JSON.stringify({ name: "Summer Route", dlc: { id: "summer", attachTo: "main" } })));
+        await writer.add("assets/one", Buffer.from("reskinned"));
+        await writer.finalize();
+
+        const lines: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (_level, message) => lines.push(message),
+        });
+        try {
+            expect(resources.installedDlcIds()).toEqual([]);
+            expect((await readPackOf(resources)).installedDlc).toBeUndefined();
+            // Still a file that replaces bytes, and still reported as one.
+            expect((await resources.readAsset(listed, "asset-1")).toString()).toBe("reskinned");
+            expect(lines.join("\n")).toContain("summer_DLC.pak (Summer Route) (files only)");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     it("states nothing about DLC on a build that has none beside it", async () => {
         const material = createProjectToken();
         const { appDir, gameRootDir } = await makeApp(material);

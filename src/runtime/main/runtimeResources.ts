@@ -383,7 +383,9 @@ type OpenPatch = {
      *
      * What the game answers "is this DLC installed" by. It comes from inside the
      * file rather than from its name so that renaming the file cannot change the
-     * answer, and it is only ever set on a file whose edition matched this build.
+     * answer, and it is only ever set on a file whose edition matched this build
+     * and which proved its origin - a DLC is something the author shipped, and a
+     * file anybody could have made saying "I am that DLC" is not one.
      */
     dlcId?: string;
     /**
@@ -648,7 +650,9 @@ type LayerDescriptor = {
      *
      * `id` is what a running game answers "is this DLC installed" by. Stated inside
      * the file rather than read off its name, because the name is the player's to
-     * edit and the answer must not be.
+     * edit and the answer must not be. For the same reason it only counts on a
+     * layer that proved its origin: the inside of an unproven file is the player's
+     * to edit too.
      */
     dlc?: {
         id: string;
@@ -912,7 +916,10 @@ async function openLayers(
                     reader,
                     proven: reader.proven,
                     packContribution: contribution,
-                    ...(descriptor.dlc ? { dlcId: descriptor.dlc.id } : {}),
+                    // Installed is something only the author's own file gets to say. An unproven
+                    // file that names a DLC still applies - as what it is, a file that replaces
+                    // bytes - and the game goes on answering "not installed" for that DLC.
+                    ...(descriptor.dlc && reader.proven ? { dlcId: descriptor.dlc.id } : {}),
                 },
                 rank: entry.kind.rank,
                 order: descriptor.order ?? 0,

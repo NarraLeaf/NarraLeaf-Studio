@@ -77,7 +77,8 @@ describe("runtime layer discovery", () => {
         readers.openOverlay.mockImplementation(async (_binary: string, file: string) => {
             const id = path.dirname(file) === upper ? "upper" : "lower";
             return {
-                proven: false,
+                // A DLC counts as installed only when it proved where it came from.
+                proven: true,
                 has: (name: string) => name === "layer",
                 read: async () => Buffer.from(JSON.stringify({ dlc: { id, attachTo: "main" } })),
                 close: async () => undefined,
