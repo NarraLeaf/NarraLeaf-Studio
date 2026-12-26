@@ -1,6 +1,6 @@
 {
   "name": "@narraleaf/bindings",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Community development shim for the optional private NarraLeaf bindings package.",
   "license": "MPL-2.0",
