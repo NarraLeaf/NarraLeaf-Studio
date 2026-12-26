@@ -530,12 +530,65 @@ describe.skipIf(!privateBindings)("patched runtime resources", () => {
         const warnings: string[] = [];
         const resources = await createRuntimeResources(appDir, {
             gameRootDir,
-            explainRefusedPatches: true,
+            explainRefusedPatches: () => true,
             log: (level, message) => { if (level === "warning") { warnings.push(message); } },
         });
         try {
             const line = warnings.find(entry => entry.includes("foreign.assetpatch")) ?? "";
             expect(line.length).toBeGreaterThan("patch not applied: foreign.assetpatch".length);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    /* What kind of build this is is the pack's to say, and the pack is read before any layer is. */
+    it("asks the build's own pack whether to say why a patch was refused", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "original");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "foreign.assetpatch"),
+            { projectMaterial: createProjectToken() },
+            { "assets/one": "stranger" },
+        );
+
+        const asked: unknown[] = [];
+        const warnings: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            explainRefusedPatches: basePack => {
+                asked.push(basePack);
+                return false;
+            },
+            log: (level, message) => { if (level === "warning") { warnings.push(message); } },
+        });
+        try {
+            expect(asked).toEqual([pack]);
+            expect(warnings.find(entry => entry.includes("foreign.assetpatch"))).toBe("patch not applied: foreign.assetpatch");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    it("asks with no pack when the build's own pack will not read", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir } = await makeApp(material, "original");
+        await fs.writeFile(path.join(appDir, "pack.json"), "{");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "foreign.assetpatch"),
+            { projectMaterial: createProjectToken() },
+            { "assets/one": "stranger" },
+        );
+
+        const asked: unknown[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            explainRefusedPatches: basePack => {
+                asked.push(basePack);
+                return false;
+            },
+        });
+        try {
+            expect(asked).toEqual([null]);
         } finally {
             await resources.dispose();
         }

@@ -131,6 +131,7 @@ import {
 } from "@shared/utils/runtimeStartupArguments";
 import { nodeSandboxProbeHost, probeLinuxSandbox, type SandboxProbeResult } from "./sandboxProbe";
 import { silenceRuntimeConsole } from "./runtimeConsole";
+import { resolveShellMode } from "./shellMode";
 import type { GameLaunchTiming } from "@shared/types/gameLaunchTiming";
 import { summarizeGameProcessMemory } from "@shared/types/gameProcessMemory";
 import { installWindowTag, keepTaggedWindowsDrawing, readWindowTag } from "@shared/utils/windowTag";
@@ -171,10 +172,14 @@ const appDir = __dirname;
 
 /**
  * Early facts from the loose app manifest, readable synchronously before
- * app-ready so path setup and the debugger guard run before Chromium does any
- * work. The pack's own `mode` (which may live in the consolidated store) stays
- * authoritative for everything decided after the pack is open; a stripped or
- * tampered manifest only ever downgrades to the stricter checks below.
+ * app-ready so path setup and the command-line gate run before Chromium does any
+ * work.
+ *
+ * `mode` and `debuggable` are what the manifest says, not yet what this launch acts on: each is put
+ * to the build's form first (see {@link shellMode} and {@link shellDebuggable}), and the shipped
+ * form of a sealed build acts on neither. The pack's own `mode` (which may live in the consolidated
+ * store) is authoritative for everything decided once the pack is open. A manifest that is missing
+ * or does not parse reads as a preview's.
  */
 function readShellManifest(): {
     mode: "preview" | "production";
@@ -204,16 +209,28 @@ function readShellManifest(): {
 }
 
 const shellManifest = readShellManifest();
-const shellMode = shellManifest.mode;
 
 /**
  * Whether this build's content is sealed.
  *
- * Read from disk rather than from the pack, because the marker below has to be answered before
- * anything can open one. It is the same file `createRuntimeResources` decides on a moment later, so
- * the two cannot disagree about what kind of build this is.
+ * Read from disk rather than from the pack, because the mode and the marker below have to be
+ * answered before anything can open one. It is the same file `createRuntimeResources` decides on a
+ * moment later, so the two cannot disagree about what kind of build this is.
  */
 const shellSealed = isSealedBuildSync(appDir);
+
+/**
+ * The mode everything before the pack is open is decided in.
+ *
+ * The manifest's word for a preview, a test run, an app directory and a package whose content is
+ * loose. The shipped form of a sealed build is production whatever the manifest says; see
+ * `resolveShellMode`.
+ */
+const shellMode = resolveShellMode({
+    manifestMode: shellManifest.mode,
+    sealed: shellSealed,
+    packaged: app.isPackaged,
+});
 
 /**
  * This build was made to be inspected, so the guards below stand aside for the launch switches
@@ -672,8 +689,12 @@ void app.whenReady().then(async () => {
             // What applied, and what did not, is the only trace a patch leaves.
             log: logRuntime,
             // A build made to be inspected says why a patch was refused; a shipped one names the file
-            // and stops, because the reason describes how a patch is bound to its build.
-            explainRefusedPatches: shellMode !== "production" || shellDebuggable,
+            // and stops, because the reason describes how a patch is bound to its build. Which of the
+            // two this is can wait for the pack, so the pack answers; the early facts stand in only
+            // for a pack that will not read.
+            explainRefusedPatches: basePack => basePack
+                ? basePack.mode !== "production" || packDebuggable(basePack)
+                : shellMode !== "production" || shellDebuggable,
             // Content the player installed that this build cannot read. Told to them rather than only
             // logged: the game is about to run exactly as it did before, and "nothing happened" is the
             // one answer they cannot act on.

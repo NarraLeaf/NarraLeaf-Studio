@@ -124,7 +124,13 @@ export async function createRuntimeResources(
         ), readCache)
         : new LooseRuntimeResources(appDir);
 
-    const layers = await openLayers(appDir, await readPackAddOns(base), options);
+    const basePack = await readBasePack(base);
+    const layers = await openLayers(
+        appDir,
+        packAddOns(basePack),
+        options,
+        options.explainRefusedPatches?.(basePack) === true,
+    );
     return layers.length > 0 ? new PatchedRuntimeResources(base, layers, options.log, readCache) : base;
 }
 
@@ -371,8 +377,12 @@ export interface RuntimeResourcesOptions {
      * On for a build made to be inspected, where the author is the reader and the reason is the
      * whole point: a patch built for another project and a patch with a byte flipped are the same
      * line without it.
+     *
+     * Asked once, of the build's own pack as the base holds it - what kind of build this is is the
+     * pack's to say, and the pack has been read by the time a layer is opened. Null when the base
+     * pack will not read. Left out, nothing is explained.
      */
-    explainRefusedPatches?: boolean;
+    explainRefusedPatches?: (basePack: GameRuntimePackV1 | null) => boolean;
     /**
      * Tell the player about content this build refused because it needs a newer game, by file name.
      *
@@ -876,6 +886,7 @@ async function openLayers(
     appDir: string,
     build: PackAddOns,
     options: RuntimeResourcesOptions,
+    explainRefused: boolean,
 ): Promise<OpenPatch[]> {
     // The game's own folder first, the player's data directory second, so a file a
     // player keeps across reinstalls wins over one that shipped beside the
@@ -983,7 +994,7 @@ async function openLayers(
             }
             // The reason is the reader's own wording about how a layer is bound to its build, so a
             // shipped game states the file and stops there.
-            const reason = options.explainRefusedPatches
+            const reason = explainRefused
                 ? ` - ${error instanceof Error ? error.message : String(error)}`
                 : "";
             options.log?.("warning", `${entry.kind.noun} not applied: ${label}${reason}`);
@@ -1020,20 +1031,24 @@ type PackAddOns = {
     appTagId?: string;
 };
 
+/** The build's own pack as the base holds it, or null when it will not read as one. */
+async function readBasePack(base: RuntimeResources): Promise<GameRuntimePackV1 | null> {
+    try {
+        return parseJson(await base.readPack()) as GameRuntimePackV1 | null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * What this build accepts, read from the base pack rather than passed in: it is a
  * fact about the artifact, and the artifact is what is in front of us.
  */
-async function readPackAddOns(base: RuntimeResources): Promise<PackAddOns> {
-    try {
-        const pack = JSON.parse((await base.readPack()).toString("utf-8")) as GameRuntimePackV1;
-        return {
-            ...(pack.addOns?.verificationKey ? { verificationKey: pack.addOns.verificationKey } : {}),
-            ...(pack.addOns?.appTagId ? { appTagId: pack.addOns.appTagId } : {}),
-        };
-    } catch {
-        return {};
-    }
+function packAddOns(pack: GameRuntimePackV1 | null): PackAddOns {
+    return {
+        ...(pack?.addOns?.verificationKey ? { verificationKey: pack.addOns.verificationKey } : {}),
+        ...(pack?.addOns?.appTagId ? { appTagId: pack.addOns.appTagId } : {}),
+    };
 }
 
 /** Parse JSON that came out of a file, as an object or not at all. */
