@@ -49,8 +49,12 @@ let picked: string;
 /** A readable payload nobody picked - what a renderer names when it is naming a path of its own. */
 let unpicked: string;
 
-function appDouble(gameBuildManager: unknown) {
+function appDouble(gameBuildManager: unknown, trusted = true) {
     return {
+        // The ledger, answering for whichever project the window has open.
+        projectTrustManager: { isTrusted: () => trusted },
+        // No workspace window to print a refusal in: the console line has nowhere to go here.
+        findWorkspaceForProject: () => undefined,
         hasExperimentalCondition: () => false,
         getCommandLineBuild: () => false,
         getCommandLineCheck: () => false,
@@ -92,6 +96,8 @@ function makeWindow(options: {
     exportPatch?: ReturnType<typeof vi.fn>;
     /** The project this window has open, as the main process wrote it into the window's props. */
     projectPath?: string;
+    /** What the trust ledger says about that project. Trusted unless a test says otherwise. */
+    trusted?: boolean;
 } = {}) {
     const grants: Grant[] = [...(options.grants ?? [])];
     const exportPatch = options.exportPatch ?? vi.fn(() => ({ status: "preparing" }));
@@ -118,7 +124,7 @@ function makeWindow(options: {
     return {
         win: {},
         app,
-        getApp: () => appDouble({ exportPatch }),
+        getApp: () => appDouble({ exportPatch }, options.trusted ?? true),
         getProps: () => props,
         // A window somebody is looking at: the picker opens (see `unattendedPrompt.ts`).
         refuseUnattendedPrompt: () => undefined,
@@ -247,6 +253,25 @@ describe("GameBuildReadPatchBaselineHandler", () => {
             success: true,
             data: { appTagId: "main", productName: "picked game", version: "1.2.3" },
         });
+    });
+
+    /**
+     * A grant is about the folder; the ledger is about the project.
+     *
+     * `picked` is granted and readable, so by the grant alone this answers with its pack - and a
+     * project's window holds a grant on the whole project folder, so any build kept inside one is
+     * granted the same way without anybody picking it. Reading a sealed build loads the reader the
+     * folder carries. A project Studio does not run is refused that the way it is refused the
+     * export, and the refusal is not the one that tells the author to pick the folder again.
+     */
+    it("refuses to read a baseline for a project that is not trusted, whatever the window may read", async () => {
+        const window = makeWindow({ grants: [readGrant(picked)], trusted: false });
+
+        const result = await handler.handle(window, { path: picked });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain("not trusted");
+        expect(result.code).not.toBe(GameBuildErrorCode.BaselineNotGranted);
     });
 
     /** A grant on one build says nothing about the folder beside it. */
