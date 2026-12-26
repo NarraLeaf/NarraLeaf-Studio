@@ -103,6 +103,7 @@ import { resolveShellText, type ShellText } from "./shellText";
 import { claimSingleInstance } from "./singleInstance";
 import { refuseToStart, type StartupRefusalHost } from "./startupRefusal";
 import { createCrashTeardown, describeRuntimeError, installMainProcessErrorReporting } from "./mainProcessErrors";
+import { describeFailedRequest, describeUnreadableContent } from "./contentFailure";
 import {
     currentWindowScale,
     fitInside,
@@ -708,13 +709,17 @@ void app.whenReady().then(async () => {
         // below never saw it, so nothing reached the log or the player, and the process stayed up
         // with no window, for nobody, until it was killed. There is nothing to run, so it is a launch
         // that did not start.
-        const described = describeRuntimeError(error);
+        //
+        // There is no pack to ask what kind of build this is, so the early facts answer. A shipped
+        // game states that its content could not be read and tells the player its files are missing
+        // or damaged; a build its author reads also gives the error (see `contentFailure`).
+        const failure = describeUnreadableContent(error, explainsContentFailures(null));
         isQuitting = true;
         refuseToStart(startupRefusalHost, {
             kind: "failed",
-            reason: `could not start: the game's content could not be read: ${described.message}`,
-            ...(described.stack ? { detail: described.stack } : {}),
-            tellPlayer: () => reportFatalRuntimeError(described.message),
+            reason: failure.reason,
+            ...(failure.detail ? { detail: failure.detail } : {}),
+            tellPlayer: () => reportFatalRuntimeError(failure.headline ?? shellText().pageDidNotStart),
         });
         return;
     }
@@ -753,7 +758,7 @@ void app.whenReady().then(async () => {
         const networkAllowlist = packNetworkAllowlist(pack);
         applyRuntimeAppIdentity(pack);
         applyRuntimeMenu();
-        registerRuntimeProtocol(allowHttp, networkAllowlist);
+        registerRuntimeProtocol(allowHttp, networkAllowlist, explainsContentFailures(pack));
         sidecars = createSidecarHost(pack);
         sidecarHost = sidecars;
         // Before any channel exists: every handler registered below answers only the runtime
@@ -1098,6 +1103,19 @@ function packDebuggable(pack: GameRuntimePackV1): boolean {
         sealed: shellSealed,
         packaged: app.isPackaged,
     });
+}
+
+/**
+ * Whether this run reports a failure to read its own content in the error's own words.
+ *
+ * A preview, a test run and a build made to be inspected do; a shipped game does not - see
+ * `contentFailure`. The pack answers once it is open, and the early facts answer for a failure that
+ * left no pack to ask.
+ */
+function explainsContentFailures(pack: GameRuntimePackV1 | null): boolean {
+    return pack
+        ? pack.mode !== "production" || packDebuggable(pack)
+        : shellMode !== "production" || shellDebuggable;
 }
 
 async function readPack(): Promise<GameRuntimePackV1> {
@@ -1740,7 +1758,7 @@ function resolveAssetVersion(pack: GameRuntimePackV1): string {
     return bundleId || pack.generatedAt || String(Date.now());
 }
 
-function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist): void {
+function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist, explainFailures: boolean): void {
     protocol.handle(GAME_RUNTIME_PROTOCOL, async request => {
         const url = new URL(request.url);
         try {
@@ -1808,8 +1826,9 @@ function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist
         } catch (error) {
             // The page gets nothing but the status. A read that fails inside the payload fails with
             // the payload's own wording, and answering a fetch with it would let any script in the
-            // renderer ask the game how it stores what it stores. The log keeps the detail.
-            logRuntime("warning", `request failed: ${error instanceof Error ? error.message : String(error)}`);
+            // renderer ask the game how it stores what it stores. The log keeps that wording only in
+            // a build its author reads; a shipped game's names the request (see `contentFailure`).
+            logRuntime("warning", describeFailedRequest(url, error, explainFailures));
             return new Response("Not found", { status: 404 });
         }
     });
