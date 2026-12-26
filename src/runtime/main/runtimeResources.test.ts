@@ -921,6 +921,85 @@ describe.skipIf(!privateBindings)("DLC layers", () => {
         }
     });
 
+    /** An ordinary patch where a player would have it, stating whatever the test gives it. */
+    async function writePatchFile(
+        gameRootDir: string,
+        material: string,
+        descriptor: Record<string, unknown>,
+        entries: Record<string, string>,
+        proven = true,
+    ): Promise<void> {
+        const filePath = path.join(gameRootDir, PATCH_DIRECTORY_NAME, "fix.assetpatch");
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const writer = proven
+            ? await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE })
+            : await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE, proven: false });
+        await writer.add("layer", Buffer.from(JSON.stringify(descriptor)));
+        for (const [name, value] of Object.entries(entries)) {
+            await writer.add(name, Buffer.from(value));
+        }
+        await writer.finalize();
+    }
+
+    for (const [title, descriptor] of [
+        ["applies a patch exported for this variant", { attachTo: "demo-tag" }],
+        ["applies a patch that names no variant", {}],
+    ] as const) {
+        it(title, async () => {
+            const material = createProjectToken();
+            const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+            await writePatchFile(gameRootDir, material, descriptor, {
+                pack: JSON.stringify({ ...pack, marker: "patched" }),
+            });
+
+            const resources = await createRuntimeResources(appDir, { gameRootDir });
+            try {
+                expect((await readPackOf(resources)).marker).toBe("patched");
+            } finally {
+                await resources.dispose();
+            }
+        });
+    }
+
+    it("refuses a patch exported for another variant, and starts anyway", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+        await writePatchFile(gameRootDir, material, { attachTo: "main" }, {
+            pack: JSON.stringify({ ...pack, marker: "patched" }),
+        });
+
+        const warnings: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (level, message) => { if (level === "warning") warnings.push(message); },
+        });
+        try {
+            expect((await readPackOf(resources)).marker).toBe("base");
+            expect(warnings.join("\n")).toContain("it belongs to a different edition of this game");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    it("reads no variant from a patch that proved nothing", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+        await fs.writeFile(path.join(appDir, "assets", "one"), "original");
+        const listed = {
+            ...pack,
+            assets: { items: { "asset-1": { id: "asset-1", relativePath: "assets/one", type: "image", name: "one", source: "local" } } },
+        } as unknown as GameRuntimePackV1;
+        await fs.writeFile(path.join(appDir, "pack.json"), JSON.stringify(listed));
+        await writePatchFile(gameRootDir, material, { attachTo: "main" }, { "assets/one": "replaced" }, false);
+
+        const resources = await createRuntimeResources(appDir, { gameRootDir });
+        try {
+            expect((await resources.readAsset(listed, "asset-1")).toString("utf-8")).toBe("replaced");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     /** A build made before packs recorded their variant is the release one, so a release DLC fits. */
     it("takes a release DLC on a build that records no edition", async () => {
         const material = createProjectToken();

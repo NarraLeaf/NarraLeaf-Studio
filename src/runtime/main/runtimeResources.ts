@@ -700,6 +700,11 @@ type LayerDescriptor = {
         /** The variant this DLC belongs to. A build that is a different one refuses it. */
         attachTo: string;
     };
+    /**
+     * The variant an ordinary patch was exported for. A patch made before exports recorded it
+     * states nothing and applies as it always did. Read only from a layer that proved its origin.
+     */
+    attachTo?: string;
 };
 
 /**
@@ -780,6 +785,9 @@ async function readLayerDescriptor(reader: AssetOverlayReader): Promise<LayerDes
                 ? { name: layerLabelText(record.name) }
                 : {}),
             ...(typeof record.order === "number" && Number.isFinite(record.order) ? { order: record.order } : {}),
+            ...(typeof record.attachTo === "string" && record.attachTo.trim()
+                ? { attachTo: record.attachTo.trim() }
+                : {}),
             ...(dlcId
                 ? {
                     dlc: {
@@ -941,7 +949,10 @@ async function openLayers(
                 await reader.close().catch(() => undefined);
                 continue;
             }
-            if (descriptor.dlc && !dlcAttachesToBuild(descriptor.dlc.attachTo, build.appTagId)) {
+            const edition = descriptor.dlc
+                ? descriptor.dlc.attachTo
+                : reader.proven ? descriptor.attachTo : undefined;
+            if (edition !== undefined && !dlcAttachesToBuild(edition, build.appTagId)) {
                 // Identity alone cannot catch this: two variants that override no
                 // identifier are sealed under the same material, so the file opened.
                 options.log?.(

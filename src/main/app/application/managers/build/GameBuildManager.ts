@@ -61,6 +61,7 @@ import {
     type ProjectSigningIds,
 } from "./preflight";
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
+import { layerDescriptor } from "./layerDescriptor";
 import { readLastGameBuildRun, writeLastGameBuildRun } from "./lastRunRecord";
 import { TrustedBuildOutputs, type TrustedBuildOutput } from "./trustedBuildOutput";
 import { planFolderReveal } from "../../utils/folderReveal";
@@ -1835,19 +1836,8 @@ export class GameBuildManager {
                 projectMaterial: distribution.key,
                 titleId: distribution.titleId,
             }, await this.titleCompileOptions(codecScratchDir, "Exporting a patch"));
-            // Zero is the default the reader already applies, so it is left unsaid rather than
-            // written out; a negative layer is a patch the author means to sit under the others.
-            const order = Number.isInteger(request.order) ? Math.trunc(request.order as number) : 0;
-            const descriptor = {
-                // A DLC's own name when the dialog offers none: the author already wrote one on the
-                // record, and it is what the game's log and the player's folder both want.
-                ...(request.name?.trim() || dlc ? { name: request.name?.trim() || dlc?.name } : {}),
-                ...(order !== 0 ? { order } : {}),
-                // The edition, taken from the tag this file was actually sealed under rather than
-                // from the record a second time - the two are the same by construction above, and
-                // stating the resolved one is what makes that checkable from the file alone.
-                ...(dlc ? { dlc: { id: dlc.id, attachTo: appTagId } } : {}),
-            };
+            // A negative order is a patch the author means to sit under the others.
+            const descriptor = layerDescriptor({ name: request.name, order: request.order, dlc, appTagId });
             await writer.add(OVERLAY_DESCRIPTOR_ENTRY, Buffer.from(JSON.stringify(descriptor), "utf-8"));
 
             /*
