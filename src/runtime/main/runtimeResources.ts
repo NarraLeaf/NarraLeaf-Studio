@@ -697,6 +697,23 @@ async function readPackContribution(
     return { kind: "none" };
 }
 
+/** How much of a layer's own name reaches a log line. */
+const LAYER_LABEL_MAX_LENGTH = 80;
+
+/**
+ * A layer's name for itself, or its file's name, made fit to sit inside one line of a log.
+ *
+ * Both are text somebody else chose - the descriptor of a file that proved nothing is whatever its
+ * author typed, and a file name may hold a line break on two of the three platforms. The log is
+ * what a player sends an author when something is wrong, one entry per line; a name carrying a line
+ * break and a second, well-formed entry would put a patch in that report that was never there.
+ */
+function layerLabelText(value: string): string {
+    // Control characters, and the two separators that end a line without being one.
+    const flat = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+    return flat.length > LAYER_LABEL_MAX_LENGTH ? `${flat.slice(0, LAYER_LABEL_MAX_LENGTH)}...` : flat;
+}
+
 async function readLayerDescriptor(reader: AssetOverlayReader): Promise<LayerDescriptor> {
     if (!reader.has(OVERLAY_DESCRIPTOR_ENTRY)) {
         return {};
@@ -714,7 +731,9 @@ async function readLayerDescriptor(reader: AssetOverlayReader): Promise<LayerDes
         // otherwise become a DLC with no id, which nothing could report as installed.
         const dlcId = dlc && typeof dlc.id === "string" ? dlc.id.trim() : "";
         return {
-            ...(typeof record.name === "string" ? { name: record.name } : {}),
+            ...(typeof record.name === "string" && layerLabelText(record.name)
+                ? { name: layerLabelText(record.name) }
+                : {}),
             ...(typeof record.order === "number" && Number.isFinite(record.order) ? { order: record.order } : {}),
             ...(dlcId
                 ? {
@@ -855,7 +874,7 @@ async function openLayers(
     /** Files this build refused outright, by name, for the host to put in front of the player. */
     const refusedAsTooNew: string[] = [];
     for (const [at, entry] of found.entries()) {
-        const label = path.basename(entry.file);
+        const label = layerLabelText(path.basename(entry.file));
         let reader: AssetOverlayReader | undefined;
         try {
             reader = await openAssetOverlay(binaryPath, entry.file, {

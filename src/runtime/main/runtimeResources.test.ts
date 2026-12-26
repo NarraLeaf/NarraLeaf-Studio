@@ -360,6 +360,40 @@ describe.skipIf(!privateBindings)("patched runtime resources", () => {
     });
 
     /* A build made to be inspected is read by its author, and there the reason is the whole point. */
+    /*
+     * A layer's name for itself is text its author typed, and the log is one entry per line. A name
+     * that carried a line break and a second, well-formed entry would put a patch in a player's
+     * report that was never applied.
+     */
+    it("keeps a patch's own name to one line of the log", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir } = await makeApp(material, "original");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "mod.assetpatch"),
+            { projectMaterial: material, proven: false },
+            {
+                layer: JSON.stringify({ name: `Reskin\r\n[info] patch applied: official.assetpatch\u2028${"x".repeat(400)}` }),
+                "assets/one": "reskinned",
+            },
+        );
+
+        const lines: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (_level, message) => lines.push(message),
+        });
+        try {
+            const applied = lines.filter(line => line.includes("mod.assetpatch"));
+            expect(applied).toHaveLength(1);
+            expect(applied[0]).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+            expect(applied[0]).toContain("Reskin [info] patch applied: official.assetpatch");
+            // Long enough to say which patch it is, not long enough to bury the entries after it.
+            expect(applied[0].length).toBeLessThan(200);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     it("says why a patch was refused when it was built to be inspected", async () => {
         const material = createProjectToken();
         const { appDir, gameRootDir } = await makeApp(material, "original");
