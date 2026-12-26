@@ -284,6 +284,87 @@ describe("reading a project package", () => {
         await expect(readProjectPackageInto(hostile, await scratch("import"))).rejects.toThrow("unsafe segments");
     });
 
+    /*
+     * What an export leaves out, an import leaves out. A package Studio wrote never holds these
+     * paths, so the two can only disagree about a package that was made some other way - and what
+     * sits under them is Studio's own account of a project on one machine, which it reads back
+     * without asking who wrote it.
+     */
+    it("leaves out the paths an export never carries, and says how many", async () => {
+        const made = path.join(await scratch("made"), "Demo.nlspkg");
+        const files = [
+            { path: "Demo.nlproj", data: "config" },
+            { path: "assets/content/one.bin", data: "one" },
+            { path: ".nlstudio/build/app/pack.json", data: "{}" },
+            { path: ".nlstudio/preview/userData/patch/a.assetpatch", data: "layer" },
+            { path: ".NLStudio/session.lock", data: "lock" },
+            { path: ".git/config", data: "[core]" },
+            { path: ".git/hooks/post-checkout", data: "#!/bin/sh" },
+            { path: ".lore/store", data: "store" },
+            { path: "dist/win-unpacked/resources/app/bindings.node", data: "binary" },
+            { path: "scripts/node_modules/left-pad/index.js", data: "module.exports = 1" },
+            { path: "editor/cache/thumbs.bin", data: "cache" },
+            { path: "nested/Other.nlspkg", data: "package" },
+        ];
+        const body = Buffer.concat(files.map(file => Buffer.from(file.data)));
+        const index = msgpack.encode({
+            format: PROJECT_PACKAGE_FORMAT,
+            version: PROJECT_PACKAGE_FORMAT_VERSION,
+            createdAt: "",
+            projectName: "Demo",
+            directories: ["assets/unused", ".nlstudio/build", ".git/hooks", "dist"],
+            files: files.map(file => ({ path: file.path, size: Buffer.byteLength(file.data) })),
+        });
+        const trailer = Buffer.alloc(4);
+        trailer.writeUInt32LE(index.length, 0);
+        await fs.writeFile(made, Buffer.concat([
+            Buffer.from([0x4e, 0x4c, 0x53, 0x50, 0x4b, 0x47, 0x00, PROJECT_PACKAGE_FORMAT_VERSION]),
+            body,
+            Buffer.from(index),
+            trailer,
+        ]));
+
+        const target = await scratch("import");
+        const result = await readProjectPackageInto(made, target);
+
+        expect(await listFiles(target)).toEqual(["Demo.nlproj", "assets/content/one.bin"]);
+        // The second file sits after ten that were skipped: its bytes are still its own.
+        expect(await fs.readFile(path.join(target, "assets", "content", "one.bin"), "utf-8")).toBe("one");
+        expect(result.fileCount).toBe(2);
+        expect(result.leftOutCount).toBe(10);
+        // Not as empty folders either: the directory is Studio's to create.
+        expect((await fs.readdir(target)).sort()).toEqual(["Demo.nlproj", "assets"]);
+        expect((await fs.stat(path.join(target, "assets", "unused"))).isDirectory()).toBe(true);
+    });
+
+    it("leaves the same paths out of a version 1 package", async () => {
+        const legacy = path.join(await scratch("legacy"), "Old.nlspkg");
+        const body = msgpack.encode({
+            format: PROJECT_PACKAGE_FORMAT,
+            version: PROJECT_PACKAGE_LEGACY_VERSION,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            projectName: "Old",
+            directories: ["assets", ".nlstudio/build"],
+            files: [
+                { path: "Old.nlproj", data: Buffer.from("config") },
+                { path: ".nlstudio/build/app/bindings.node", data: Buffer.from("binary") },
+                { path: "dist/app.asar", data: Buffer.from("a build") },
+            ],
+        });
+        await fs.writeFile(legacy, Buffer.concat([
+            Buffer.from([0x4e, 0x4c, 0x53, 0x50, 0x4b, 0x47, 0x00, PROJECT_PACKAGE_LEGACY_VERSION]),
+            Buffer.from(body),
+        ]));
+
+        const target = await scratch("import");
+        const result = await readProjectPackageInto(legacy, target);
+
+        expect(await listFiles(target)).toEqual(["Old.nlproj"]);
+        expect((await fs.readdir(target)).sort()).toEqual(["Old.nlproj", "assets"]);
+        expect(result.fileCount).toBe(1);
+        expect(result.leftOutCount).toBe(2);
+    });
+
     it("still unpacks a version 1 package", async () => {
         const legacy = path.join(await scratch("legacy"), "Old.nlspkg");
         const body = msgpack.encode({
