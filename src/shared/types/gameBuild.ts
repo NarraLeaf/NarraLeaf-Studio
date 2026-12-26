@@ -259,6 +259,8 @@ export type BuildPreflightCode =
     | "sidecar-target-missing"
     | "sidecar-crossbuild-exec-bit"
     | "web-unprotected"
+    /** Asset protection is on and the build has a Player target, which carries the same site. */
+    | "player-unprotected"
     /**
      * Asset protection is on and the build has an Android or iOS target. The mobile packages carry
      * the same site the web export does; their container is a packaging format whose key ships

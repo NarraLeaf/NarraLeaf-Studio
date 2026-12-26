@@ -466,7 +466,7 @@ export const project = {
         },
         encryptAssetsTitle: "アセットを暗号化",
         encryptAssetsDescription: "デスクトップ向けのパッケージとプレビューのビルドで、アセット、プラグインのコード、ストーリーのバンドルを暗号化する。開発モードには影響しない",
-        encryptAssetsWebHint: "Web、Android、iOS のビルドは常にアセットの保護なしで配布される",
+        encryptAssetsWebHint: "Web、Player、Android、iOS のビルドは常にアセットの保護なしで配布される",
         // 署名の群をまとめた 1 行。署名できるプラットフォームには、この端末でビルドできるかに
         // 関わらず行が並ぶ。証明書はそれを使うビルドの何日も前に用意するもので、その準備こそが
         // これがビルドのダイアログではなくパネルにある理由。

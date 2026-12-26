@@ -57,6 +57,7 @@ import {
     signingExpiryCode,
     signingPlatformForTarget,
     signingReachesNetwork,
+    unprotectedTargetCodes,
     type ProjectSigningIds,
 } from "./preflight";
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
@@ -917,11 +918,10 @@ export class GameBuildManager {
             variant,
             appTagDocument.pluginConfig ?? {},
         ));
-        if (targets.some(target => target.platform === "web") && this.encryptAssetsEnabled(projectConfig)) {
-            findings.push({ code: "web-unprotected", severity: "warning", section: "content" });
-        }
-        if (mobileTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
-            findings.push({ code: "mobile-unprotected", severity: "warning", section: "content" });
+        if (this.encryptAssetsEnabled(projectConfig)) {
+            for (const code of unprotectedTargetCodes(targets.map(target => target.platform))) {
+                findings.push({ code, severity: "warning", section: "content" });
+            }
         }
         // Read through the same reader the build applies the key with, so the dialog and the build
         // cannot disagree about whether there is one. Desktop targets only: the web export and the
