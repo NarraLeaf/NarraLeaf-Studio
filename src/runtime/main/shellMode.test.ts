@@ -65,8 +65,13 @@ describe("the game's main process", () => {
     });
 
     it("asks the pack whether a refused patch is explained", () => {
-        const asked = codeLines.indexOf("explainRefusedPatches: basePack => basePack");
+        expect(codeLines).toContain("explainRefusedPatches: basePack => explainsContentFailures(basePack),");
+        const asked = codeLines.indexOf("function explainsContentFailures(pack: GameRuntimePackV1 | null): boolean {");
         expect(asked).toBeGreaterThanOrEqual(0);
-        expect(codeLines[asked + 1]).toBe("? basePack.mode !== \"production\" || packDebuggable(basePack)");
+        expect(codeLines.slice(asked + 1, asked + 4)).toEqual([
+            "return pack",
+            "? pack.mode !== \"production\" || packDebuggable(pack)",
+            ": shellMode !== \"production\" || shellDebuggable;",
+        ]);
     });
 });

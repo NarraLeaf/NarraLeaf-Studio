@@ -693,9 +693,7 @@ void app.whenReady().then(async () => {
             // and stops, because the reason describes how a patch is bound to its build. Which of the
             // two this is can wait for the pack, so the pack answers; the early facts stand in only
             // for a pack that will not read.
-            explainRefusedPatches: basePack => basePack
-                ? basePack.mode !== "production" || packDebuggable(basePack)
-                : shellMode !== "production" || shellDebuggable,
+            explainRefusedPatches: basePack => explainsContentFailures(basePack),
             // Content the player installed that this build cannot read. Told to them rather than only
             // logged: the game is about to run exactly as it did before, and "nothing happened" is the
             // one answer they cannot act on.

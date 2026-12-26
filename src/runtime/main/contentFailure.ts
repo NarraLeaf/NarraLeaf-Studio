@@ -10,6 +10,10 @@ import { describeRuntimeError } from "./mainProcessErrors";
  * are the reader's account of how the content is kept, which is the position
  * `explainRefusedPatches` takes for a patch, held here for the game's own content.
  *
+ * What a shipped game's log does keep is the operating system's code for a failure that was the file
+ * system's (`ENOENT`, `EACCES`): it tells a missing file from a locked one, and it is the system's
+ * word rather than the reader's.
+ *
  * Which reader a build has is the caller's to say (`explain`); this only words the two answers, so
  * that both can be pinned by a test.
  *
@@ -33,7 +37,7 @@ export interface UnreadableContentRefusal {
 export function describeUnreadableContent(error: unknown, explain: boolean): UnreadableContentRefusal {
     const reason = "could not start: the game's content could not be read";
     if (!explain) {
-        return { reason, headline: null };
+        return { reason: `${reason}${systemCodeSuffix(error)}`, headline: null };
     }
     const described = describeRuntimeError(error);
     return {
@@ -57,5 +61,18 @@ export function describeFailedRequest(request: URL, error: unknown, explain: boo
     const label = `${request.hostname}${request.pathname}`;
     return `request failed: ${label.length > REQUEST_LABEL_MAX_LENGTH
         ? `${label.slice(0, REQUEST_LABEL_MAX_LENGTH)}...`
-        : label}`;
+        : label}${systemCodeSuffix(error)}`;
+}
+
+/**
+ * ` (ENOENT)` for a failure that was the file system's, or nothing.
+ *
+ * Only an error that names the system call it failed in carries the system's code; anything else
+ * has only its own words, and those are left out.
+ */
+function systemCodeSuffix(error: unknown): string {
+    const { code, syscall } = (error ?? {}) as { code?: unknown; syscall?: unknown };
+    return typeof syscall === "string" && typeof code === "string" && /^E[A-Z0-9]{2,15}$/.test(code)
+        ? ` (${code})`
+        : "";
 }

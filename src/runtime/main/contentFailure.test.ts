@@ -133,3 +133,31 @@ describe("the game's main process", () => {
         ]);
     });
 });
+
+describe("the operating system's code in a shipped game's log", () => {
+    /** An error as the file system raises one. */
+    function systemError(code: string): Error {
+        return Object.assign(new Error(`${code}: something about a path`), { code, syscall: "open", errno: -2 });
+    }
+
+    it("is kept for a failure that was the file system's", () => {
+        expect(describeUnreadableContent(systemError("ENOENT"), false)).toEqual({
+            reason: "could not start: the game's content could not be read (ENOENT)",
+            headline: null,
+        });
+        expect(describeFailedRequest(new URL("nlgame://runtime/assets/one.png?v=1"), systemError("EACCES"), false))
+            .toBe("request failed: runtime/assets/one.png (EACCES)");
+    });
+
+    it("is not read from an error that names no system call", () => {
+        const labelled = Object.assign(new Error("the reader's own wording"), { code: "EREADER" });
+        expect(describeUnreadableContent(labelled, false).reason)
+            .toBe("could not start: the game's content could not be read");
+        expect(describeFailedRequest(new URL("nlgame://runtime/pack"), labelled, false)).toBe("request failed: runtime/pack");
+    });
+
+    it("is not read from a code that is not shaped like one", () => {
+        const odd = Object.assign(new Error("x"), { code: "the reader's own wording", syscall: "open" });
+        expect(describeUnreadableContent(odd, false).reason).toBe("could not start: the game's content could not be read");
+    });
+});
