@@ -79,6 +79,9 @@ export function resolveRuntimeStaticPath(appDir: string, requestPath: string): s
     return resolveInsideRoot(appDir, cleanPath);
 }
 
+/** The page itself, as the store and the app directory name it. */
+const RUNTIME_ENTRY_DOCUMENT = "index.html";
+
 /**
  * The entry name a `<scheme>://runtime/<path>` request may be answered with, or null when the path
  * names nothing the page is allowed to fetch.
@@ -92,6 +95,10 @@ export function resolveRuntimeStaticPath(appDir: string, requestPath: string): s
  * Normalised first and judged after, so a prefix cannot be borrowed to climb out of it:
  * `plugins/../assets.bin` is judged as `assets.bin`. A path that climbs above the root names
  * nothing either.
+ *
+ * The entry document is not answered from here under any spelling. It has one address, and the
+ * caller serves it there with the page's policy written into it; a second path that reached the
+ * same file through this list would be the same document without one.
  */
 export function resolveRuntimeHostFile(pathname: string): string | null {
     const raw = gameRuntimeBundleRuntimeEntry(pathname);
@@ -100,6 +107,9 @@ export function resolveRuntimeHostFile(pathname: string): string | null {
     }
     const name = path.posix.normalize(raw);
     if (name === ".." || name.startsWith("../") || name.startsWith("/")) {
+        return null;
+    }
+    if (name === RUNTIME_ENTRY_DOCUMENT) {
         return null;
     }
     if (isSealedShellFile(name)) {

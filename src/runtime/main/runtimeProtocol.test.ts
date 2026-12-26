@@ -215,4 +215,26 @@ describe("runtime host file allowlist", () => {
         expect(resolveRuntimeHostFile("/../plugins/x/entry.js")).toBeNull();
         expect(resolveRuntimeHostFile("/plugins/x/../y/entry.js")).toBe("plugins/y/entry.js");
     });
+
+    /*
+     * The page is served at its own address with its policy written into it. Every other route to
+     * the same file would hand out the document without one, so the list answers none of them -
+     * including the plain name, which the caller has already taken before it asks here.
+     */
+    it("never answers the entry document, under any spelling of a path that reaches it", () => {
+        for (const spelling of [
+            "/index.html",
+            "//index.html",
+            "/./index.html",
+            "/plugins/../index.html",
+            "/plugins/x/../../index.html",
+            "/scripts/..\\index.html",
+            "\\puppet\\..\\index.html",
+        ]) {
+            expect(resolveRuntimeHostFile(spelling), spelling).toBeNull();
+        }
+        // The two files the document loads are still the page's to fetch.
+        expect(resolveRuntimeHostFile("/renderer.js")).toBe("renderer.js");
+        expect(resolveRuntimeHostFile("/plugins/../renderer.css")).toBe("renderer.css");
+    });
 });
