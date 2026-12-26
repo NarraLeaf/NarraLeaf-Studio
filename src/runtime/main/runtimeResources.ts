@@ -60,6 +60,15 @@ export interface RuntimeResources {
      */
     resolveEntryName(pack: GameRuntimePackV1, assetId: string): string | null;
     /**
+     * Whether this backend itself has the asset, as opposed to being able to say what it would be
+     * called.
+     *
+     * {@link resolveEntryName} on a protected store answers for any id at all, because the name is
+     * derived rather than looked up. That is right for reading and wrong for deciding what a layer
+     * may add to: a layer that only replaces files has to be held to files that exist.
+     */
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean;
+    /**
      * Where a model bundle's entry file sits inside it, or null when the id names no bundle.
      *
      * Per id and on demand, never as a table: a caller that cannot name a model cannot learn what
@@ -199,6 +208,12 @@ class LooseRuntimeResources implements RuntimeResources {
         return pack.assets.items[assetId]?.relativePath ?? null;
     }
 
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean {
+        // The manifest is the whole of what a loose pack has: an id it does not list has no name
+        // above either.
+        return Object.prototype.hasOwnProperty.call(pack.assets?.items ?? {}, assetId);
+    }
+
     async readModelBundleEntry(pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
         return pack.assets.items[assetId]?.bundleEntry ?? null;
     }
@@ -261,6 +276,13 @@ class SealedRuntimeResources implements RuntimeResources {
     resolveEntryName(_pack: GameRuntimePackV1, assetId: string): string | null {
         const id = String(assetId ?? "").trim();
         return id ? gameRuntimeBundleAssetEntry(id) : null;
+    }
+
+    holdsAsset(_pack: GameRuntimePackV1, assetId: string): boolean {
+        // Asked of the store, never of the pack: a shipped pack lists nothing, and the store answers
+        // "is this here" for a caller that already holds the id without disclosing anything else.
+        const id = String(assetId ?? "").trim();
+        return id ? this.reader.has(gameRuntimeBundleAssetEntry(id)) : false;
     }
 
     async readModelBundleEntry(_pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
@@ -428,11 +450,13 @@ type PackContribution =
  *    puppet backends), come from proven patches only. Both are executed, so an
  *    unproven file allowed to supply either would be running its own code inside
  *    the game.
- *  - asset bytes come from any patch. An asset is addressed through the effective
- *    pack's own manifest, so an unproven patch can only answer for an asset this
- *    build already has - it cannot introduce one, and it cannot reach anything
- *    that is not an asset. That is the entire unproven tier, and it falls out of
- *    how assets are addressed rather than being a rule enforced beside it.
+ *  - asset bytes come from any patch, for an asset this build already has. "Already
+ *    has" means the base holds it or a proven layer carries it, and it is checked
+ *    rather than assumed: a protected store derives an entry's name from its id
+ *    and so has a name for every id there could be, which would otherwise let an
+ *    unproven file answer under ids the game never had. It cannot introduce an
+ *    asset, it cannot say where a model bundle's entry file is, and it cannot reach
+ *    anything that is not an asset. That is the entire unproven tier.
  */
 class PatchedRuntimeResources implements RuntimeResources {
     /** The composed pack, built once: every caller reads the same one and building it parses the lot. */
@@ -449,6 +473,15 @@ class PatchedRuntimeResources implements RuntimeResources {
         private readonly log?: (level: "info" | "warning", message: string) => void,
         private readonly readCache: BoundedBufferCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES),
     ) {}
+
+    /**
+     * Whether the build has an asset of its own under this id: in the base, or in a layer that
+     * proved its origin. What an unproven layer is allowed to answer for.
+     */
+    private buildHolds(pack: GameRuntimePackV1, assetId: string, name: string): boolean {
+        return this.base.holdsAsset(pack, assetId)
+            || this.patches.some(patch => patch.proven && patch.reader.has(name));
+    }
 
     /** The last patch that carries `name`, or null. */
     private resolve(name: string, provenOnly: boolean): { patch: OpenPatch; index: number } | null {
@@ -558,7 +591,7 @@ class PatchedRuntimeResources implements RuntimeResources {
         // the id, and duplicating that here would be a second wording of it.
         const name = this.base.resolveEntryName(pack, assetId);
         if (name) {
-            const found = this.resolve(name, false);
+            const found = this.resolve(name, !this.buildHolds(pack, assetId, name));
             if (found) {
                 return this.read(found, name);
             }
@@ -570,7 +603,7 @@ class PatchedRuntimeResources implements RuntimeResources {
         const name = this.base.resolveEntryName(pack, assetId);
         // A patched asset has no file to stream from, even on a build whose own
         // assets are loose - so the caller has to come back through readAsset.
-        if (name && this.resolve(name, false)) {
+        if (name && this.resolve(name, !this.buildHolds(pack, assetId, name))) {
             return null;
         }
         return this.base.getAssetFilePath(pack, assetId);
@@ -580,12 +613,20 @@ class PatchedRuntimeResources implements RuntimeResources {
         return this.base.resolveEntryName(pack, assetId);
     }
 
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean {
+        const name = this.base.resolveEntryName(pack, assetId);
+        return name ? this.buildHolds(pack, assetId, name) : false;
+    }
+
     async readModelBundleEntry(pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
         // A patch that moves a bundle's entry file has to be able to say so, and it says it the same
         // way it says anything else: by carrying that entry name. Only a protected base keeps this
         // in the payload, so a loose one still answers from its manifest below.
+        //
+        // Proven layers only. The record is not asset bytes - it is a statement about the bundle's
+        // layout - and a layer that can only replace files that exist never has a reason to make it.
         const name = this.base.resolveEntryName(pack, `${assetId}/`);
-        const found = name ? this.resolve(name, false) : null;
+        const found = name ? this.resolve(name, true) : null;
         if (found) {
             try {
                 const raw = await this.read(found, name!);
