@@ -4,6 +4,7 @@ import {diffAppTags} from "@shared/documents/specs/appTags";
 import {diffAudioTracks} from "@shared/documents/specs/audioTracks";
 import {diffBrand} from "@shared/documents/specs/brand";
 import {diffDictionary} from "@shared/documents/specs/dictionary";
+import {diffProjectConfig} from "@shared/documents/specs/project";
 import {diffSaveSchema} from "@shared/documents/specs/saveSchema";
 import {diffVariableRegistry} from "@shared/documents/specs/variables";
 import {
@@ -500,5 +501,32 @@ describe("the project dictionary diff", () => {
         expect(paths(diff)).toEqual(["entries/Kamurocho", "entries/Kamurochō"]);
         expect(rowAt(diff, "entries/Kamurocho")).toMatchObject({kind: "removed", subject: "Kamurocho", label: {key: "documentDiff.dictionary.removed"}});
         expect(rowAt(diff, "entries/Kamurochō")).toMatchObject({kind: "added", subject: "Kamurochō", label: {key: "documentDiff.dictionary.added"}});
+    });
+});
+
+describe("the project settings diff", () => {
+    const config = (app: Record<string, unknown>) => ({name: "Game", app}) as never;
+
+    it("reports a changed distribution key by name, without either value", () => {
+        const diff = diffProjectConfig(
+            config({distribution: {key: "first-key-value", rotatedAt: "2026-01-01T00:00:00.000Z"}}),
+            config({distribution: {key: "second-key-value", rotatedAt: "2026-02-01T00:00:00.000Z"}}),
+            {limit: 200},
+        );
+
+        const group = diff.changes.find(row => row.path.join("/") === "app/distribution");
+        expect(group?.children?.map(row => row.label.params)).toEqual([{field: "key"}, {field: "rotatedAt"}]);
+        expect(JSON.stringify(diff)).not.toContain("key-value");
+    });
+
+    it("still quotes the two values of an ordinary setting", () => {
+        const diff = diffProjectConfig(
+            config({network: {policy: "deny"}}),
+            config({network: {policy: "allow"}}),
+            {limit: 200},
+        );
+
+        const group = diff.changes.find(row => row.path.join("/") === "app/network");
+        expect(group?.children?.[0]?.label.params).toMatchObject({from: "deny", to: "allow"});
     });
 });

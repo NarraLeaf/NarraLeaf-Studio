@@ -12,7 +12,7 @@ import type { BundleEntry } from "../macBundle/bundleTree";
 import type { GameBuildWorkerConfig, GameBuildWorkerTarget } from "../protocol";
 import { readZipAsTree, writeTreeAsZip } from "./archive";
 import { writeFolderZip } from "../desktopZip";
-import { fetchElectronRelease } from "./electronRelease";
+import { fetchElectronRelease } from "../electronRelease";
 import { LINUX_PROGRAM_SUFFIX } from "../linuxLauncher";
 import { writeAppImage } from "../linuxPackage/appImage";
 import { APPIMAGE_TOOLSET_VERSION, ensureAppImageToolset, readAppImageToolset } from "../linuxPackage/appImageToolset";
@@ -222,7 +222,7 @@ async function packMacApp(input: {
         throw new Error("electron-builder produced no app.asar for the macOS payload.");
     }
 
-    // 2. The bundle from Electron's macOS release (the same cache and mirror electron-builder uses),
+    // 2. The bundle from Electron's macOS release (fetched and verified, see electronRelease.ts),
     //    once per architecture; a universal app is both halves joined.
     const metadata = await appMetadata(appDir);
     const notices = new Map<string, Buffer>();
@@ -240,6 +240,7 @@ async function packMacApp(input: {
             platform: "darwin",
             arch,
             ...(config.electronMirror ? { mirror: config.electronMirror } : {}),
+            log,
         });
         log("info", `assembling the macOS app from ${path.basename(releaseZip)}`);
         return assembleMacApp({

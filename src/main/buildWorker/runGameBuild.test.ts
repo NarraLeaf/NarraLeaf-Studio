@@ -45,6 +45,29 @@ describe("builderConfiguration", () => {
         const answer = await (built.beforeBuild as (context: unknown) => Promise<boolean>)({});
         expect(answer).toBe(false);
     });
+
+    /*
+     * The configuration always names the runtime - the host's installation, or the release archive
+     * the worker fetched and verified - and never asks electron-builder to download one.
+     */
+    it("names the verified release archive as the runtime instead of asking for a download", () => {
+        const mirrored = { ...config, electronMirror: "https://mirror.example/electron/" } as GameBuildWorkerConfig;
+        const archive = path.join("cache", "electron-v38.0.0-win32-arm64.zip");
+
+        const built = builderConfiguration(mirrored, { ...target, arch: "arm64" }, () => undefined, archive);
+
+        expect(built.electronDist).toBe(archive);
+        expect(built.electronDownload).toBeUndefined();
+    });
+
+    it("packages the host's own installation where the target has one", () => {
+        const hosted = { ...target, electronDist: path.join("studio", "electron-dist") } as GameBuildWorkerTarget;
+
+        const built = builderConfiguration({ ...config, electronMirror: "https://mirror.example/electron/" }, hosted, () => undefined);
+
+        expect(built.electronDist).toBe(path.join("studio", "electron-dist"));
+        expect(built.electronDownload).toBeUndefined();
+    });
 });
 
 /**

@@ -15,6 +15,7 @@ import {
     isDesktopTarget,
     isMobileTarget,
     hostElectronServesTarget,
+    planElectronDownloads,
     resolveElectronDistDirForApp,
     signingSecretsResolved,
     toWorkerAndroidSigning,
@@ -394,6 +395,58 @@ describe("hostElectronServesTarget", () => {
     it("never serves another platform", () => {
         expect(hostElectronServesTarget({ platform: "windows", arch: "arm64" }, "macos", "arm64")).toBe(false);
         expect(hostElectronServesTarget({ platform: "linux", arch: "x64" }, "windows", "x64")).toBe(false);
+    });
+});
+
+/*
+ * What a build says, and refuses, about the Electron it is about to download - before it compiles
+ * anything. The worker decides again when it fetches; this is the early answer.
+ */
+describe("planElectronDownloads", () => {
+    const version = "99.1.2";
+    const checksums = Object.fromEntries(
+        ["win32-arm64", "linux-x64", "darwin-x64", "darwin-arm64"]
+            .map(key => [`electron-v${version}-${key}.zip`, "a".repeat(64)]),
+    );
+    const plan = (
+        targets: Parameters<typeof planElectronDownloads>[0],
+        mirror?: string,
+        env: NodeJS.ProcessEnv = {},
+    ) => planElectronDownloads(targets, "windows", mirror, { electronVersion: version, hostArch: "x64", env, checksums });
+
+    it("downloads nothing for the target the host's own Electron serves", () => {
+        expect(plan([{ platform: "windows", arch: "x64" }])).toBeNull();
+        // A refused mirror is not this build's concern when nothing would be fetched from it.
+        expect(plan([{ platform: "windows", arch: "x64" }], "http://mirror.example/electron/")).toBeNull();
+    });
+
+    it("names the targets that download and the address they download from", () => {
+        expect(plan([
+            { platform: "windows", arch: "x64" },
+            { platform: "windows", arch: "arm64" },
+            { platform: "macos", arch: "universal" },
+        ])).toEqual({
+            targets: ["windows arm64", "macos universal"],
+            address: `https://github.com/electron/electron/releases/download/v${version}/`,
+            source: { kind: "official" },
+        });
+        expect(plan([{ platform: "linux", arch: "x64" }], "https://mirror.example/electron/")).toEqual({
+            targets: ["linux x64"],
+            address: `https://mirror.example/electron/v${version}/`,
+            source: { kind: "setting" },
+        });
+    });
+
+    it("refuses a mirror that is not https before anything is built", () => {
+        expect(() => plan([{ platform: "linux", arch: "x64" }], "http://mirror.example/electron/"))
+            .toThrow(/is not an https address/);
+        expect(() => plan([{ platform: "linux", arch: "x64" }], undefined, { ELECTRON_MIRROR: "http://env.example/" }))
+            .toThrow(/ELECTRON_MIRROR environment variable\) is not an https address/);
+    });
+
+    it("refuses a target whose archive this Studio carries no checksum for", () => {
+        expect(() => plan([{ platform: "linux", arch: "arm64" }]))
+            .toThrow(new RegExp(`electron-v${version}-linux-arm64\\.zip is not downloaded`));
     });
 });
 

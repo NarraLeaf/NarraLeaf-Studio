@@ -5,7 +5,7 @@ import { openAssetArchive, ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME } fro
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
 import { GAME_RUNTIME_BUNDLE_PACK_ENTRY, RUNTIME_HOST_FILE_PREFIXES } from "@shared/utils/gameRuntimeBundle";
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
-import { payloadReaderCopiesRoot } from "./payloadReaderCopies";
+import { payloadReaderCopiesRoot, requireOwnFolder } from "./payloadReaderCopies";
 
 /**
  * Reading a compiled app directory's payload back out, entry by entry.
@@ -303,13 +303,16 @@ const READER_COPY_SWEEP_AGE_MS = 60 * 60 * 1000;
 export async function payloadReaderCopy(bytes: Buffer, root: string = payloadReaderCopiesRoot()): Promise<string> {
     const digest = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 32);
     const file = path.join(root, digest, ARCHIVE_READER_FILENAME);
+    // The folder a copy is loaded from is this account's own, checked before anything in it is read.
+    await fs.mkdir(root, { recursive: true, mode: 0o700 });
+    requireOwnFolder(root, await fs.lstat(root));
     const placed = await fs.readFile(file).catch(() => null);
     if (placed?.equals(bytes)) {
         // Marked as in use, so a sweep in another Studio does not take it between here and the load.
         const now = new Date();
         await fs.utimes(file, now, now).catch(() => undefined);
     } else {
-        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
         const partial = `${file}.${process.pid}.partial`;
         await fs.writeFile(partial, bytes);
         try {

@@ -2024,13 +2024,13 @@ A signature states where a build came from. An unsigned build runs, but the firs
 
 启用资产保护后，打包的游戏中的图片、音频、故事正文和插件代码都会加密；玩家的存档不加密；开发模式不受影响
 
-- Web、Android 与 iOS 构建始终不启用资产保护
+- Web、Player、Android 与 iOS 构建始终不启用资产保护
 - 资产保护阻止用常规工具打开文件；从运行中的游戏读取仍然可行
 - 游戏能否使用网络由同一组项目设置中的「网络策略」决定
 
 With asset protection enabled, the images, audio, story text and plugin code inside a packaged game are encrypted. The player's saves are not. Dev Mode is unaffected.
 
-- Web, Android and iOS builds always ship without it.
+- Web, Player, Android and iOS builds always ship without it.
 - It prevents the files from being opened with ordinary tools. Reading them from the running game is still possible.
 - Whether the game may use the network is set by Network policy, in the same group of project settings.
 

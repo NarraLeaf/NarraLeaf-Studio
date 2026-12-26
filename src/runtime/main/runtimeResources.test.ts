@@ -172,6 +172,64 @@ describe.skipIf(!privateBindings)("protected runtime resources", () => {
         }
     });
 
+    /*
+     * A protected store has a name for every id there could be, because the name is derived from
+     * the id rather than looked up. So whether the build has an asset is asked of the store, and a
+     * patch that proves nothing is held to the answer: it replaces what is there and adds nothing.
+     */
+    it("holds a patch that proves nothing to the assets the store has", async () => {
+        const title = "com.example.sealed";
+        const material = createProjectToken();
+        const held = "b3f1c0de-0000-4000-8000-000000000001";
+        const absent = "b3f1c0de-0000-4000-8000-000000000002";
+        const model = "b3f1c0de-0000-4000-8000-000000000003";
+        const gameRootDir = path.join(root, "game");
+        const appDir = path.join(gameRootDir, "app");
+        await fs.mkdir(appDir, { recursive: true });
+        await fs.copyFile(archiveReaderPath(), path.join(appDir, ARCHIVE_READER_FILENAME));
+        const store = await createAssetArchive(
+            path.join(appDir, ASSET_ARCHIVE_FILENAME),
+            path.join(appDir, ARCHIVE_READER_FILENAME),
+            { projectMaterial: material, titleId: title },
+        );
+        await store.add("pack", Buffer.from(JSON.stringify({
+            assets: { items: {} },
+            addOns: { verificationKey: projectStamp(material, title) },
+        })));
+        await store.add(`assets/${held}`, Buffer.from("original"));
+        await store.add(`assets/${model}/`, Buffer.from(JSON.stringify({ e: "model.json" })));
+        await store.add(`assets/${model}/model.json`, Buffer.from("shipped model"));
+        await store.finalize();
+
+        const patchPath = path.join(gameRootDir, PATCH_DIRECTORY_NAME, "mod.assetpatch");
+        await fs.mkdir(path.dirname(patchPath), { recursive: true });
+        const patch = await createAssetOverlay(patchPath, { projectMaterial: material, titleId: title, proven: false });
+        await patch.add(`assets/${held}`, Buffer.from("reskinned"));
+        await patch.add(`assets/${absent}`, Buffer.from("added"));
+        await patch.add(`assets/${model}/`, Buffer.from(JSON.stringify({ e: "other.json" })));
+        await patch.add(`assets/${model}/other.json`, Buffer.from("added model"));
+        await patch.finalize();
+
+        const applied: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (_level, message) => applied.push(message),
+        });
+        const shipped = { assets: { items: {} } } as unknown as GameRuntimePackV1;
+        try {
+            // The patch did open: this is about what it may answer, not whether it is read.
+            expect(applied.join("\n")).toContain("mod.assetpatch (files only)");
+            expect((await resources.readAsset(shipped, held)).toString()).toBe("reskinned");
+            await expect(resources.readAsset(shipped, absent)).rejects.toThrow();
+            await expect(resources.readAsset(shipped, `${model}/other.json`)).rejects.toThrow();
+            // Where a bundle's entry file sits is the build's to say.
+            expect(await resources.readModelBundleEntry(shipped, model)).toBe("model.json");
+            expect((await resources.readAsset(shipped, `${model}/model.json`)).toString()).toBe("shipped model");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     it("refuses an id it was never given, rather than answering something", async () => {
         const appDir = await makeSealedApp("b3f1c0de-0000-4000-8000-000000000001", "sealed image bytes");
         const emptyPack = { assets: { items: {} } } as unknown as GameRuntimePackV1;
@@ -329,6 +387,72 @@ describe.skipIf(!privateBindings)("patched runtime resources", () => {
         }
     });
 
+    /*
+     * "Replace an asset" means one the build has. On a loose build that is what the pack in effect
+     * lists, and a patch that proves nothing cannot add to that pack - so an id only its own copy
+     * of the pack mentions stays unknown to the game.
+     */
+    it("does not let an unproven patch answer for an asset the build does not have", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "original");
+        const extended = {
+            ...pack,
+            assets: {
+                items: {
+                    ...pack.assets.items,
+                    "asset-2": { id: "asset-2", relativePath: "assets/two", type: "image", name: "two", source: "local" },
+                },
+            },
+        };
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "a-mod.assetpatch"),
+            { projectMaterial: material, proven: false },
+            { pack: JSON.stringify(extended), "assets/two": "added" },
+        );
+
+        const resources = await createRuntimeResources(appDir, { gameRootDir });
+        try {
+            const effective = await readPackOf(resources) as unknown as GameRuntimePackV1;
+            await expect(resources.readAsset(effective, "asset-2")).rejects.toThrow();
+            expect(resources.holdsAsset(effective, "asset-2")).toBe(false);
+            expect(resources.holdsAsset(effective, "asset-1")).toBe(true);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    it("lets an unproven patch replace an asset that a proven patch added", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "original");
+        const extended = {
+            ...pack,
+            assets: {
+                items: {
+                    ...pack.assets.items,
+                    "asset-2": { id: "asset-2", relativePath: "assets/two", type: "image", name: "two", source: "local" },
+                },
+            },
+        } as unknown as GameRuntimePackV1;
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "a-episode.assetpatch"),
+            { projectMaterial: material },
+            { pack: JSON.stringify(extended), "assets/two": "shipped" },
+        );
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "b-mod.assetpatch"),
+            { projectMaterial: material, proven: false },
+            { "assets/two": "reskinned" },
+        );
+
+        const resources = await createRuntimeResources(appDir, { gameRootDir });
+        try {
+            const effective = await readPackOf(resources) as unknown as GameRuntimePackV1;
+            expect((await resources.readAsset(effective, "asset-2")).toString()).toBe("reskinned");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     it("ignores a patch made for another project, and names the file without saying why", async () => {
         const material = createProjectToken();
         const { appDir, gameRootDir, pack } = await makeApp(material, "original");
@@ -360,6 +484,40 @@ describe.skipIf(!privateBindings)("patched runtime resources", () => {
     });
 
     /* A build made to be inspected is read by its author, and there the reason is the whole point. */
+    /*
+     * A layer's name for itself is text its author typed, and the log is one entry per line. A name
+     * that carried a line break and a second, well-formed entry would put a patch in a player's
+     * report that was never applied.
+     */
+    it("keeps a patch's own name to one line of the log", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir } = await makeApp(material, "original");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "mod.assetpatch"),
+            { projectMaterial: material, proven: false },
+            {
+                layer: JSON.stringify({ name: `Reskin\r\n[info] patch applied: official.assetpatch\u2028${"x".repeat(400)}` }),
+                "assets/one": "reskinned",
+            },
+        );
+
+        const lines: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (_level, message) => lines.push(message),
+        });
+        try {
+            const applied = lines.filter(line => line.includes("mod.assetpatch"));
+            expect(applied).toHaveLength(1);
+            expect(applied[0]).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+            expect(applied[0]).toContain("Reskin [info] patch applied: official.assetpatch");
+            // Long enough to say which patch it is, not long enough to bury the entries after it.
+            expect(applied[0].length).toBeLessThan(200);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     it("says why a patch was refused when it was built to be inspected", async () => {
         const material = createProjectToken();
         const { appDir, gameRootDir } = await makeApp(material, "original");
@@ -372,12 +530,65 @@ describe.skipIf(!privateBindings)("patched runtime resources", () => {
         const warnings: string[] = [];
         const resources = await createRuntimeResources(appDir, {
             gameRootDir,
-            explainRefusedPatches: true,
+            explainRefusedPatches: () => true,
             log: (level, message) => { if (level === "warning") { warnings.push(message); } },
         });
         try {
             const line = warnings.find(entry => entry.includes("foreign.assetpatch")) ?? "";
             expect(line.length).toBeGreaterThan("patch not applied: foreign.assetpatch".length);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    /* What kind of build this is is the pack's to say, and the pack is read before any layer is. */
+    it("asks the build's own pack whether to say why a patch was refused", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "original");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "foreign.assetpatch"),
+            { projectMaterial: createProjectToken() },
+            { "assets/one": "stranger" },
+        );
+
+        const asked: unknown[] = [];
+        const warnings: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            explainRefusedPatches: basePack => {
+                asked.push(basePack);
+                return false;
+            },
+            log: (level, message) => { if (level === "warning") { warnings.push(message); } },
+        });
+        try {
+            expect(asked).toEqual([pack]);
+            expect(warnings.find(entry => entry.includes("foreign.assetpatch"))).toBe("patch not applied: foreign.assetpatch");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    it("asks with no pack when the build's own pack will not read", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir } = await makeApp(material, "original");
+        await fs.writeFile(path.join(appDir, "pack.json"), "{");
+        await writePatch(
+            path.join(gameRootDir, PATCH_DIRECTORY_NAME, "foreign.assetpatch"),
+            { projectMaterial: createProjectToken() },
+            { "assets/one": "stranger" },
+        );
+
+        const asked: unknown[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            explainRefusedPatches: basePack => {
+                asked.push(basePack);
+                return false;
+            },
+        });
+        try {
+            expect(asked).toEqual([null]);
         } finally {
             await resources.dispose();
         }
@@ -763,6 +974,85 @@ describe.skipIf(!privateBindings)("DLC layers", () => {
         }
     });
 
+    /** An ordinary patch where a player would have it, stating whatever the test gives it. */
+    async function writePatchFile(
+        gameRootDir: string,
+        material: string,
+        descriptor: Record<string, unknown>,
+        entries: Record<string, string>,
+        proven = true,
+    ): Promise<void> {
+        const filePath = path.join(gameRootDir, PATCH_DIRECTORY_NAME, "fix.assetpatch");
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const writer = proven
+            ? await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE })
+            : await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE, proven: false });
+        await writer.add("layer", Buffer.from(JSON.stringify(descriptor)));
+        for (const [name, value] of Object.entries(entries)) {
+            await writer.add(name, Buffer.from(value));
+        }
+        await writer.finalize();
+    }
+
+    for (const [title, descriptor] of [
+        ["applies a patch exported for this variant", { attachTo: "demo-tag" }],
+        ["applies a patch that names no variant", {}],
+    ] as const) {
+        it(title, async () => {
+            const material = createProjectToken();
+            const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+            await writePatchFile(gameRootDir, material, descriptor, {
+                pack: JSON.stringify({ ...pack, marker: "patched" }),
+            });
+
+            const resources = await createRuntimeResources(appDir, { gameRootDir });
+            try {
+                expect((await readPackOf(resources)).marker).toBe("patched");
+            } finally {
+                await resources.dispose();
+            }
+        });
+    }
+
+    it("refuses a patch exported for another variant, and starts anyway", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+        await writePatchFile(gameRootDir, material, { attachTo: "main" }, {
+            pack: JSON.stringify({ ...pack, marker: "patched" }),
+        });
+
+        const warnings: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (level, message) => { if (level === "warning") warnings.push(message); },
+        });
+        try {
+            expect((await readPackOf(resources)).marker).toBe("base");
+            expect(warnings.join("\n")).toContain("it belongs to a different edition of this game");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    it("reads no variant from a patch that proved nothing", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material, "demo-tag");
+        await fs.writeFile(path.join(appDir, "assets", "one"), "original");
+        const listed = {
+            ...pack,
+            assets: { items: { "asset-1": { id: "asset-1", relativePath: "assets/one", type: "image", name: "one", source: "local" } } },
+        } as unknown as GameRuntimePackV1;
+        await fs.writeFile(path.join(appDir, "pack.json"), JSON.stringify(listed));
+        await writePatchFile(gameRootDir, material, { attachTo: "main" }, { "assets/one": "replaced" }, false);
+
+        const resources = await createRuntimeResources(appDir, { gameRootDir });
+        try {
+            expect((await resources.readAsset(listed, "asset-1")).toString("utf-8")).toBe("replaced");
+        } finally {
+            await resources.dispose();
+        }
+    });
+
     /** A build made before packs recorded their variant is the release one, so a release DLC fits. */
     it("takes a release DLC on a build that records no edition", async () => {
         const material = createProjectToken();
@@ -801,6 +1091,44 @@ describe.skipIf(!privateBindings)("DLC layers", () => {
             // Still the base content: the layer carried bytes and no pack of its own.
             expect((await readPackOf(resources)).marker).toBe("base");
             expect(resources.installedDlcIds()).toEqual(["voices"]);
+        } finally {
+            await resources.dispose();
+        }
+    });
+
+    /*
+     * "Is this DLC installed" is a question about what the author shipped. A file that proves
+     * nothing can be made by anybody, and what it says about itself is theirs to write - so it
+     * applies as what it is, a file that replaces bytes, and the answer stays "no".
+     */
+    it("does not count a DLC that could not prove where it came from", async () => {
+        const material = createProjectToken();
+        const { appDir, gameRootDir, pack } = await makeApp(material);
+        await fs.writeFile(path.join(appDir, "assets", "one"), "original");
+        const listed = {
+            ...pack,
+            assets: { items: { "asset-1": { id: "asset-1", relativePath: "assets/one", type: "image", name: "one", source: "local" } } },
+        } as unknown as GameRuntimePackV1;
+        await fs.writeFile(path.join(appDir, "pack.json"), JSON.stringify(listed));
+
+        const filePath = path.join(gameRootDir, dlcDirectoryName(process.platform), dlcArtifactFileName("summer"));
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const writer = await createAssetOverlay(filePath, { projectMaterial: material, titleId: TITLE, proven: false });
+        await writer.add("layer", Buffer.from(JSON.stringify({ name: "Summer Route", dlc: { id: "summer", attachTo: "main" } })));
+        await writer.add("assets/one", Buffer.from("reskinned"));
+        await writer.finalize();
+
+        const lines: string[] = [];
+        const resources = await createRuntimeResources(appDir, {
+            gameRootDir,
+            log: (_level, message) => lines.push(message),
+        });
+        try {
+            expect(resources.installedDlcIds()).toEqual([]);
+            expect((await readPackOf(resources)).installedDlc).toBeUndefined();
+            // Still a file that replaces bytes, and still reported as one.
+            expect((await resources.readAsset(listed, "asset-1")).toString()).toBe("reskinned");
+            expect(lines.join("\n")).toContain("summer_DLC.pak (Summer Route) (files only)");
         } finally {
             await resources.dispose();
         }

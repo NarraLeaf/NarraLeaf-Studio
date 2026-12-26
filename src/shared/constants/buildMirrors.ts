@@ -7,19 +7,17 @@
  * some networks, and an author there has no way to know the address of a mirror that lays its
  * files out the way each download expects.
  *
- * What a named mirror is trusted with differs by download, and the comments below say which:
- * a payload checked against a digest pinned in the source cannot be swapped by the mirror, only
- * withheld; one checked against a checksum file fetched from the same mirror can.
+ * A named mirror is trusted with availability only: each payload is checked against a digest pinned
+ * in code, as the comments below say.
  */
 
 /**
  * npmmirror's copy of the Electron releases, for `build.electronMirror`.
  *
- * Laid out as `<mirror>v<version>/<file>`, which is what `@electron/get` composes from
- * `electronDownload.mirror`. Its integrity check reads `SHASUMS256.txt` from the same mirror, so
- * this one is trusted with the bytes, not merely with availability - which is why it is a mirror
- * run by npmmirror (Alibaba's npm mirror, the one Electron's own Chinese documentation names)
- * rather than any address that happens to answer.
+ * Laid out as `<mirror>v<version>/<file>`, which is what the build composes onto the setting
+ * (`planElectronRelease`). The archive is checked against the sha256 Studio carries for it, so the
+ * mirror decides only whether it arrives. Run by npmmirror (Alibaba's npm mirror, the one
+ * Electron's own Chinese documentation names).
  */
 export const MIRROR_ELECTRON_URL = "https://npmmirror.com/mirrors/electron/";
 

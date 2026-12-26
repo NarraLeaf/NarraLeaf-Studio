@@ -70,7 +70,7 @@ import {
     PLUGIN_REACT_MODULE_SOURCES,
     PLUGIN_RUNTIME_API_MODULE_SOURCE,
 } from "@shared/utils/pluginRuntimeApiModule";
-import { resolveModelBundleKey, resolveRuntimeHostFile, resolveRuntimeStaticPath } from "./runtimeProtocol";
+import { assetHostHeaders, resolveModelBundleKey, resolveRuntimeHostFile, resolveRuntimeStaticPath } from "./runtimeProtocol";
 import { injectRuntimeCsp, installRuntimeNetworkPolicy } from "./networkPolicy";
 import { dispatchControlFrame, encodeTestEventFrame } from "./testControlProtocol";
 import {
@@ -103,6 +103,7 @@ import { resolveShellText, type ShellText } from "./shellText";
 import { claimSingleInstance } from "./singleInstance";
 import { refuseToStart, type StartupRefusalHost } from "./startupRefusal";
 import { createCrashTeardown, describeRuntimeError, installMainProcessErrorReporting } from "./mainProcessErrors";
+import { describeFailedRequest, describeUnreadableContent } from "./contentFailure";
 import {
     currentWindowScale,
     fitInside,
@@ -131,6 +132,7 @@ import {
 } from "@shared/utils/runtimeStartupArguments";
 import { nodeSandboxProbeHost, probeLinuxSandbox, type SandboxProbeResult } from "./sandboxProbe";
 import { silenceRuntimeConsole } from "./runtimeConsole";
+import { resolveShellMode } from "./shellMode";
 import type { GameLaunchTiming } from "@shared/types/gameLaunchTiming";
 import { summarizeGameProcessMemory } from "@shared/types/gameProcessMemory";
 import { installWindowTag, keepTaggedWindowsDrawing, readWindowTag } from "@shared/utils/windowTag";
@@ -171,10 +173,14 @@ const appDir = __dirname;
 
 /**
  * Early facts from the loose app manifest, readable synchronously before
- * app-ready so path setup and the debugger guard run before Chromium does any
- * work. The pack's own `mode` (which may live in the consolidated store) stays
- * authoritative for everything decided after the pack is open; a stripped or
- * tampered manifest only ever downgrades to the stricter checks below.
+ * app-ready so path setup and the command-line gate run before Chromium does any
+ * work.
+ *
+ * `mode` and `debuggable` are what the manifest says, not yet what this launch acts on: each is put
+ * to the build's form first (see {@link shellMode} and {@link shellDebuggable}), and the shipped
+ * form of a sealed build acts on neither. The pack's own `mode` (which may live in the consolidated
+ * store) is authoritative for everything decided once the pack is open. A manifest that is missing
+ * or does not parse reads as a preview's.
  */
 function readShellManifest(): {
     mode: "preview" | "production";
@@ -204,16 +210,28 @@ function readShellManifest(): {
 }
 
 const shellManifest = readShellManifest();
-const shellMode = shellManifest.mode;
 
 /**
  * Whether this build's content is sealed.
  *
- * Read from disk rather than from the pack, because the marker below has to be answered before
- * anything can open one. It is the same file `createRuntimeResources` decides on a moment later, so
- * the two cannot disagree about what kind of build this is.
+ * Read from disk rather than from the pack, because the mode and the marker below have to be
+ * answered before anything can open one. It is the same file `createRuntimeResources` decides on a
+ * moment later, so the two cannot disagree about what kind of build this is.
  */
 const shellSealed = isSealedBuildSync(appDir);
+
+/**
+ * The mode everything before the pack is open is decided in.
+ *
+ * The manifest's word for a preview, a test run, an app directory and a package whose content is
+ * loose. The shipped form of a sealed build is production whatever the manifest says; see
+ * `resolveShellMode`.
+ */
+const shellMode = resolveShellMode({
+    manifestMode: shellManifest.mode,
+    sealed: shellSealed,
+    packaged: app.isPackaged,
+});
 
 /**
  * This build was made to be inspected, so the guards below stand aside for the launch switches
@@ -672,8 +690,10 @@ void app.whenReady().then(async () => {
             // What applied, and what did not, is the only trace a patch leaves.
             log: logRuntime,
             // A build made to be inspected says why a patch was refused; a shipped one names the file
-            // and stops, because the reason describes how a patch is bound to its build.
-            explainRefusedPatches: shellMode !== "production" || shellDebuggable,
+            // and stops, because the reason describes how a patch is bound to its build. Which of the
+            // two this is can wait for the pack, so the pack answers; the early facts stand in only
+            // for a pack that will not read.
+            explainRefusedPatches: basePack => explainsContentFailures(basePack),
             // Content the player installed that this build cannot read. Told to them rather than only
             // logged: the game is about to run exactly as it did before, and "nothing happened" is the
             // one answer they cannot act on.
@@ -687,13 +707,17 @@ void app.whenReady().then(async () => {
         // below never saw it, so nothing reached the log or the player, and the process stayed up
         // with no window, for nobody, until it was killed. There is nothing to run, so it is a launch
         // that did not start.
-        const described = describeRuntimeError(error);
+        //
+        // There is no pack to ask what kind of build this is, so the early facts answer. A shipped
+        // game states that its content could not be read and tells the player its files are missing
+        // or damaged; a build its author reads also gives the error (see `contentFailure`).
+        const failure = describeUnreadableContent(error, explainsContentFailures(null));
         isQuitting = true;
         refuseToStart(startupRefusalHost, {
             kind: "failed",
-            reason: `could not start: the game's content could not be read: ${described.message}`,
-            ...(described.stack ? { detail: described.stack } : {}),
-            tellPlayer: () => reportFatalRuntimeError(described.message),
+            reason: failure.reason,
+            ...(failure.detail ? { detail: failure.detail } : {}),
+            tellPlayer: () => reportFatalRuntimeError(failure.headline ?? shellText().pageDidNotStart),
         });
         return;
     }
@@ -732,7 +756,7 @@ void app.whenReady().then(async () => {
         const networkAllowlist = packNetworkAllowlist(pack);
         applyRuntimeAppIdentity(pack);
         applyRuntimeMenu();
-        registerRuntimeProtocol(allowHttp, networkAllowlist);
+        registerRuntimeProtocol(allowHttp, networkAllowlist, explainsContentFailures(pack));
         sidecars = createSidecarHost(pack);
         sidecarHost = sidecars;
         // Before any channel exists: every handler registered below answers only the runtime
@@ -1077,6 +1101,19 @@ function packDebuggable(pack: GameRuntimePackV1): boolean {
         sealed: shellSealed,
         packaged: app.isPackaged,
     });
+}
+
+/**
+ * Whether this run reports a failure to read its own content in the error's own words.
+ *
+ * A preview, a test run and a build made to be inspected do; a shipped game does not - see
+ * `contentFailure`. The pack answers once it is open, and the early facts answer for a failure that
+ * left no pack to ask.
+ */
+function explainsContentFailures(pack: GameRuntimePackV1 | null): boolean {
+    return pack
+        ? pack.mode !== "production" || packDebuggable(pack)
+        : shellMode !== "production" || shellDebuggable;
 }
 
 async function readPack(): Promise<GameRuntimePackV1> {
@@ -1719,7 +1756,7 @@ function resolveAssetVersion(pack: GameRuntimePackV1): string {
     return bundleId || pack.generatedAt || String(Date.now());
 }
 
-function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist): void {
+function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist, explainFailures: boolean): void {
     protocol.handle(GAME_RUNTIME_PROTOCOL, async request => {
         const url = new URL(request.url);
         try {
@@ -1787,8 +1824,9 @@ function registerRuntimeProtocol(allowHttp: boolean, allowlist: NetworkAllowlist
         } catch (error) {
             // The page gets nothing but the status. A read that fails inside the payload fails with
             // the payload's own wording, and answering a fetch with it would let any script in the
-            // renderer ask the game how it stores what it stores. The log keeps the detail.
-            logRuntime("warning", `request failed: ${error instanceof Error ? error.message : String(error)}`);
+            // renderer ask the game how it stores what it stores. The log keeps that wording only in
+            // a build its author reads; a shipped game's names the request (see `contentFailure`).
+            logRuntime("warning", describeFailedRequest(url, error, explainFailures));
             return new Response("Not found", { status: 404 });
         }
     });
@@ -1884,7 +1922,7 @@ async function serveAssetBytes(request: Request, pack: GameRuntimePackV1, assetI
 
 function assetHeaders(contentType: string): Record<string, string> {
     return {
-        "Content-Type": contentType,
+        ...assetHostHeaders(contentType),
         "Cache-Control": ASSET_CACHE_CONTROL,
         "Accept-Ranges": "bytes",
     };

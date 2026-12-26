@@ -214,9 +214,10 @@ export type GameBuildWorkerTarget = {
     /**
      * Local Electron dist to package from. Only set when the target matches
      * the host in platform and arch (hostElectronServesTarget); every other
-     * target leaves it unset so electron-builder downloads (and caches) the
-     * right dist. Either way, what of it ships is decided by
-     * electronRuntimeFiles.ts rather than by what the directory holds.
+     * target leaves it unset, and the worker fetches and verifies the release
+     * archive for it (electronRelease.ts). Either way, what of it ships is
+     * decided by electronRuntimeFiles.ts rather than by what the directory
+     * holds.
      */
     electronDist?: string;
     /**
@@ -420,7 +421,11 @@ export type GameBuildWorkerConfig = {
      * Every desktop build has one.
      */
     thirdPartyNoticesFile?: string;
-    /** Download mirror for Electron dists (cross builds); empty = official. */
+    /**
+     * `build.electronMirror`: where the Electron release archives for targets the host's Electron
+     * cannot serve are downloaded from. Unset leaves it to the environment's mirror, and without
+     * one to the official releases. See electronReleaseSource.ts.
+     */
     electronMirror?: string;
     /**
      * Download mirror for electron-builder's toolchain binaries (winCodeSign, NSIS, AppImage,
