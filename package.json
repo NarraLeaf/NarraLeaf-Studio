@@ -2,7 +2,7 @@
   "name": "narraleaf-studio",
   "productName": "NarraLeaf Studio",
   "desktopName": "narraleaf-studio.desktop",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "IDE for NarraLeaf Projects",
   "homepage": "https://github.com/NarraLeaf/NarraLeaf-Studio#readme",
