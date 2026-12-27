@@ -37,9 +37,51 @@ const bridge = vi.hoisted(() => ({
     getServerProject: vi.fn(),
     listServerProjectHistory: vi.fn(),
     launchSettings: vi.fn(),
-    launchWorkspace: vi.fn(() => Promise.resolve()),
+    launchWorkspace: vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({ success: true })),
     launchProjectWizard: vi.fn<(props: unknown) => Promise<unknown>>(() => Promise.resolve({ success: true, data: null })),
     publishProject: vi.fn(),
+    setGlobalState: vi.fn((key: string, value: unknown) => {
+        bridge.settings[key] = value;
+        return Promise.resolve({ success: true });
+    }),
+    listTodos: vi.fn(),
+    listClients: vi.fn(),
+    /** What `team.open` answers: the old fixtures had an idle session that advertised nothing. */
+    teamState: "idle",
+    capabilities: [] as string[],
+    /** Global settings by key; the tab's own tests were written for the list on this tab. */
+    settings: { "team.projectsPlacement": "team" } as Record<string, unknown>,
+    connectionListeners: [] as Array<(message: { connection: Record<string, unknown> }) => void>,
+}));
+
+/**
+ * The real dialog, with a way to say "a server was stored" without walking its steps, and a
+ * count of how often it was mounted - remounting is what put it back on its empty first step.
+ */
+const modal = vi.hoisted(() => ({ mounts: 0, added: null as unknown }));
+vi.mock("@/apps/settings/panels", async importOriginal => {
+    const real = await importOriginal<typeof import("@/apps/settings/panels")>();
+    const React = await import("react");
+    return {
+        ...real,
+        AddServerModal: (props: Parameters<typeof real.AddServerModal>[0]) => {
+            React.useEffect(() => {
+                modal.mounts += 1;
+            }, []);
+            return React.createElement(React.Fragment, null,
+                React.createElement("button", {
+                    "data-test": "server-stored",
+                    hidden: true,
+                    onClick: () => props.onAdded?.(modal.added as never),
+                }),
+                React.createElement(real.AddServerModal, props),
+            );
+        },
+    };
+});
+
+vi.mock("@/lib/settings/useGlobalSetting", () => ({
+    useGlobalSetting: (key: string, resolve: (stored: unknown) => unknown) => resolve(bridge.settings[key]),
 }));
 
 vi.mock("@/lib/app/bridge", () => ({
@@ -52,6 +94,7 @@ vi.mock("@/lib/app/bridge", () => ({
             publishProject: bridge.publishProject,
         },
         app: {
+            state: { setGlobalState: bridge.setGlobalState },
             launchSettings: bridge.launchSettings,
             launchProjectWizard: bridge.launchProjectWizard,
         },
@@ -61,9 +104,9 @@ vi.mock("@/lib/app/bridge", () => ({
         // what the wire carries - the collection under its own key, or a coded problem - so a
         // test drives one method and asserts on one fake.
         team: {
-            open: () => Promise.resolve({
+            open: (remoteOrigin: string) => Promise.resolve({
                 success: true,
-                data: { remoteOrigin: "", state: "idle", capabilities: [], since: 0 },
+                data: { remoteOrigin, state: bridge.teamState, capabilities: bridge.capabilities, since: 0 },
             }),
             connections: () => Promise.resolve({ success: true, data: { connections: [] } }),
             call: async (remoteOrigin: string, method: string, params?: { project?: string }) => {
@@ -97,6 +140,12 @@ vi.mock("@/lib/app/bridge", () => ({
                     const out = await bridge.getServerProject(remoteOrigin, params?.project);
                     return answer(out, out?.data?.detail);
                 }
+                if (method === "todos.list") {
+                    return { success: true, data: { ok: true, value: { todos: await bridge.listTodos(remoteOrigin) } } };
+                }
+                if (method === "clients.list") {
+                    return { success: true, data: { ok: true, value: { clients: await bridge.listClients(remoteOrigin) } } };
+                }
                 if (method === "projects.history") {
                     const out = await bridge.listServerProjectHistory(remoteOrigin, params?.project);
                     return answer(out, out?.data?.page);
@@ -109,7 +158,10 @@ vi.mock("@/lib/app/bridge", () => ({
             }),
             unsubscribe: () => Promise.resolve({ success: true, data: undefined }),
             onEvent: () => ({ cancel: () => undefined }),
-            onConnectionChanged: () => ({ cancel: () => undefined }),
+            onConnectionChanged: (listener: (message: { connection: Record<string, unknown> }) => void) => {
+                bridge.connectionListeners.push(listener);
+                return { cancel: () => { bridge.connectionListeners = bridge.connectionListeners.filter(entry => entry !== listener); } };
+            },
         },
     }),
 }));
@@ -121,7 +173,7 @@ const REPOSITORY = "019fda5ba4fe799096aaab7585aa4722";
 
 function session(origin = ORIGIN, name?: string, capabilities?: string[]): VcsServerSession {
     return {
-        authUrl: "https://team.example.lan:41402",
+        authUrl: "https://team.example.lan:54080",
         remoteOrigin: origin,
         account: {
             userId: "u-1",
@@ -150,6 +202,7 @@ function project(overrides: Partial<VcsServerProject> = {}): VcsServerProject {
 
 afterEach(() => {
     cleanup();
+    bridge.connectionListeners = [];
     bridge.servers = [];
     bridge.projects = [];
     bridge.repositories = [];
@@ -162,6 +215,12 @@ afterEach(() => {
     bridge.launchWorkspace.mockClear();
     bridge.launchProjectWizard.mockClear();
     bridge.publishProject.mockReset();
+    bridge.setGlobalState.mockClear();
+    bridge.listTodos.mockReset();
+    bridge.listClients.mockReset();
+    bridge.teamState = "idle";
+    bridge.capabilities = [];
+    bridge.settings = { "team.projectsPlacement": "team" };
 });
 
 /** One server, already chosen because a list of one is not a choice. */
@@ -293,12 +352,28 @@ describe("a project row", () => {
 
 describe("open, or get", () => {
     it("offers to open a project this machine already holds, by repository id", async () => {
-        open([project()], [{ path: "D:/games/Renamed Folder", name: "Renamed Folder", repositoryId: REPOSITORY }]);
+        open([project()], [{ path: "D:/games/Renamed Folder", name: "Renamed Folder", repositoryId: REPOSITORY, remoteOrigin: ORIGIN }]);
 
         await openPage();
         fireEvent.click(await find("[data-project-action='open']"));
         // The path the history remembers, spelled as the author has it - never the id.
         expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: "D:/games/Renamed Folder" }, true);
+    });
+
+    it("shows a local workspace launch failure", async () => {
+        bridge.launchWorkspace.mockResolvedValueOnce({ success: false, error: "open failed" });
+        open([project()], [{ path: "D:/games/Renamed Folder", name: "Renamed Folder", repositoryId: REPOSITORY, remoteOrigin: ORIGIN }]);
+        await openPage();
+        fireEvent.click(await find("[data-project-action='open']"));
+        await waitFor(() => expect(screen.getByText("open failed")).toBeTruthy());
+    });
+
+    it("shows a wizard failure for a project that needs fetching", async () => {
+        bridge.launchProjectWizard.mockResolvedValueOnce({ success: false, error: "wizard failed" });
+        open([project()]);
+        await openPage();
+        fireEvent.click(await find("[data-project-action='get']"));
+        await waitFor(() => expect(screen.getByText("wizard failed")).toBeTruthy());
     });
 
     it("offers to fetch one whose name matches and whose repository does not", async () => {
@@ -310,7 +385,7 @@ describe("open, or get", () => {
         fireEvent.click(await find("[data-project-action='get']"));
         // Into the wizard's clone flow with the address filled in; no clone happens here.
         await waitFor(() => expect(bridge.launchProjectWizard)
-            .toHaveBeenCalledWith({ remoteUrl: `${ORIGIN}/moonlit` }));
+            .toHaveBeenCalledWith({ remoteUrl: `${ORIGIN}/moonlit`, remoteTitle: "Moonlit" }));
     });
 
     it("offers to fetch one whose local copy has no readable id", async () => {
@@ -332,7 +407,7 @@ describe("open, or get", () => {
      * between them now is the word.
      */
     it("draws the two words as one control", async () => {
-        open([project()], [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY }]);
+        open([project()], [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY, remoteOrigin: ORIGIN }]);
         await openPage();
         const opening = (await find("[data-project-action='open']")).className;
 
@@ -376,11 +451,24 @@ describe("open, or get", () => {
         // Somebody made it here and has not sent it yet. The folder is a project.
         open(
             [project({ history: { revisions: 0 } })],
-            [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY }],
+            [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY, remoteOrigin: ORIGIN }],
         );
 
         await openPage();
         expect(await find("[data-project-action='open']")).not.toBeNull();
+    });
+
+    it("does not count a copy that was made personal", () => {
+        // Same repository id, server address dropped: that folder no longer syncs with
+        // anyone, so the server's project still offers a copy of its own.
+        const personal: VcsLocalRepository = {
+            path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY,
+        };
+        const elsewhere: VcsLocalRepository = {
+            path: "D:/games/elsewhere", name: "elsewhere", repositoryId: REPOSITORY, remoteOrigin: OTHER,
+        };
+
+        expect(localCopyOf(project(), [personal, elsewhere])).toBeNull();
     });
 
     it("prefers the local copy pointed at the server being read", () => {
@@ -396,7 +484,7 @@ describe("open, or get", () => {
 
     it("matches an id however either side spelled its hex", () => {
         const local: VcsLocalRepository = {
-            path: "D:/games/here", name: "here", repositoryId: REPOSITORY.toUpperCase(),
+            path: "D:/games/here", name: "here", repositoryId: REPOSITORY.toUpperCase(), remoteOrigin: ORIGIN,
         };
 
         expect(localCopyOf(project(), [local])).toBe(local);
@@ -424,6 +512,22 @@ describe("with no servers", () => {
         expect(bridge.launchSettings).not.toHaveBeenCalled();
     });
 
+    it("keeps the dialog where it is when the first server is stored, though the tab turns into the list", async () => {
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [] } });
+        modal.mounts = 0;
+        render(<ServersTab />);
+        fireEvent.click(await find("[data-servers-action='manage']"));
+        await waitFor(() => expect(modal.mounts).toBe(1));
+
+        modal.added = session(ORIGIN, "Blackwood");
+        bridge.servers = [modal.added as VcsServerSession];
+        fireEvent.click(document.querySelector("[data-test='server-stored']")!);
+
+        await waitFor(() => expect(document.querySelector("[data-servers-tab='list']")).not.toBeNull());
+        expect(document.querySelector("[data-test='server-stored']")).not.toBeNull();
+        expect(modal.mounts).toBe(1);
+    });
+
     it("asks no server anything, because there is none to ask", async () => {
         render(<ServersTab />);
 
@@ -442,17 +546,15 @@ describe("reaching a server", () => {
         expect(bridge.refreshServer).toHaveBeenCalledWith(ORIGIN);
     });
 
-    it("does not reach a second server until one is chosen", async () => {
+    it("opens on the server last shown, and reaches another only once it is chosen", async () => {
         bridge.servers = [session(ORIGIN, "Blackwood"), session(OTHER, "Other")];
+        bridge.settings["team.activeAccount"] = { remoteOrigin: OTHER, chosenAt: 1 };
         bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [] } });
         render(<ServersTab />);
 
-        await waitFor(() => expect(document.querySelectorAll("[data-server-choice]")).toHaveLength(2));
-        expect(bridge.refreshServer).not.toHaveBeenCalled();
-
-        fireEvent.click(document.querySelector(`[data-server-choice='${OTHER}']`)!);
         await waitFor(() => expect(bridge.refreshServer).toHaveBeenCalledWith(OTHER));
         expect(bridge.refreshServer).toHaveBeenCalledTimes(1);
+        expect(document.querySelector("[data-servers-choices]")).toBeNull();
     });
 
     it("puts a server's refusal in words rather than showing an empty list", async () => {
@@ -464,6 +566,57 @@ describe("reaching a server", () => {
 
         await waitFor(() => expect(document.body.textContent)
             .toContain("launcher.servers.problem.unreachable"));
+    });
+
+    it("reads the list again once a server that was not answering comes up", async () => {
+        bridge.servers = [session()];
+        bridge.listServerProjects.mockResolvedValueOnce({
+            success: true, data: { ok: false, problem: { kind: "unreachable" } },
+        });
+        render(<ServersTab />);
+        await waitFor(() => expect(document.body.textContent)
+            .toContain("launcher.servers.problem.unreachable"));
+
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [project()] } });
+        const ready = { remoteOrigin: ORIGIN, state: "ready", capabilities: [], since: 2, session: "s-1" };
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: ready });
+
+        await waitFor(() => expect(screen.getByText("Moonlit")).toBeTruthy());
+        expect(document.body.textContent).not.toContain("launcher.servers.problem.unreachable");
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read again for a session when the server refused the account", async () => {
+        bridge.servers = [session()];
+        bridge.listServerProjects.mockResolvedValue({
+            success: true, data: { ok: false, problem: { kind: "refused" } },
+        });
+        render(<ServersTab />);
+        await waitFor(() => expect(document.body.textContent)
+            .toContain("launcher.servers.problem.refused"));
+
+        const ready = { remoteOrigin: ORIGIN, state: "ready", capabilities: [], since: 2, session: "s-1" };
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: ready });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again once the server is added again in another window", async () => {
+        bridge.servers = [session()];
+        bridge.listServerProjects.mockResolvedValue({
+            success: true, data: { ok: false, problem: { kind: "no-token" } },
+        });
+        render(<ServersTab />);
+        await waitFor(() => expect(document.body.textContent)
+            .toContain("launcher.servers.problem.noToken"));
+
+        // Settings signs in again at the same address: same server, new session.
+        bridge.servers = [{ ...session(), signedInAt: 1 }];
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [project()] } });
+        fireEvent.focus(window);
+
+        await waitFor(() => expect(screen.getByText("Moonlit")).toBeTruthy());
+        expect(document.body.textContent).not.toContain("launcher.servers.problem.noToken");
     });
 });
 
@@ -556,7 +709,7 @@ describe("what a server offers", () => {
         bridge.getServerProject.mockResolvedValue({
             success: true, data: { ok: true, detail: { project: project(), file: { readable: false } } },
         });
-        open([project()], [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY }],
+        open([project()], [{ path: "D:/games/Moonlit", name: "Moonlit", repositoryId: REPOSITORY, remoteOrigin: ORIGIN }],
             ["projects", "project-detail"]);
 
         const row = await find(`[data-server-project='${REPOSITORY}']`);
@@ -630,7 +783,7 @@ describe("the two views of a server", () => {
 
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalled());
         // One tab is not a choice, the same reading a strip of one server takes. The rule
-        // stays, and so does the one act that is about neither view.
+        // stays, and so does the way to another server.
         expect(document.querySelector("[data-servers-views] [role='tablist']")).toBeNull();
         expect(document.querySelector("[data-servers-views]")).not.toBeNull();
         expect(document.querySelector("[data-servers-action='manage']")).not.toBeNull();
@@ -706,39 +859,116 @@ describe("who else is on the server", () => {
 });
 
 describe("which server is being read", () => {
-    it("draws no strip for a list of one, and still says which one it is", async () => {
+    it("opens a list of one on that one, and names it in the heading", async () => {
         open([project()]);
 
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalledWith(ORIGIN));
-        // A column of servers costs 256 of the tab's 560 pixels, and with one server there
-        // is nothing in it to choose between.
-        expect(document.querySelector("[data-servers-strip]")).toBeNull();
-        // Still named, and still the element that stands for that one choice.
-        expect(document.body.textContent).toContain("Blackwood Studio");
-        expect(document.querySelectorAll("[data-server-choice]")).toHaveLength(1);
+        expect(document.querySelector(`[data-server-heading='${ORIGIN}']`)?.textContent).toContain("Blackwood Studio");
+        expect(document.querySelector("[data-servers-choices]")).toBeNull();
     });
 
-    it("names the chosen server once when the strip is carrying them", async () => {
+    it("shows the address a teammate adds it by, not where its versions are kept", async () => {
+        open([project()]);
+        const heading = await find(`[data-server-heading='${ORIGIN}']`);
+        expect(heading.textContent).toContain("nlteam://team.example.lan:54080");
+        expect(heading.textContent).not.toContain("41337");
+    });
+
+    it("switches from a menu, without leaving the views, and remembers the server chosen there", async () => {
         bridge.servers = [session(ORIGIN, "Blackwood"), session(OTHER, "Other")];
         bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [] } });
         render(<ServersTab />);
 
-        await waitFor(() => expect(document.querySelector("[data-servers-strip]")).not.toBeNull());
-        fireEvent.click(document.querySelector(`[data-server-choice='${ORIGIN}']`)!);
-
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalledWith(ORIGIN));
-        // The strip carries them; the row under it is the server being read, not a third
-        // copy of a choice already on screen.
-        expect(document.querySelectorAll("[data-server-choice]")).toHaveLength(2);
+        fireEvent.click(await find("[data-servers-action='switch']"));
+        await find("[data-context-menu='true']");
+        const entry = await screen.findByText("Other");
+        expect(document.querySelector("[data-servers-views]")).not.toBeNull();
+
+        fireEvent.click(entry);
+        await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalledWith(OTHER));
+        await waitFor(() => expect(document.querySelector(`[data-server-heading='${OTHER}']`)?.textContent).toContain("Other"));
+        expect(bridge.setGlobalState).toHaveBeenCalledWith(
+            "team.activeAccount",
+            expect.objectContaining({ remoteOrigin: OTHER }),
+        );
     });
 
-    it("adds another server from the header, without leaving the tab", async () => {
+    it("has nothing to switch between with one server, and adds another in its place", async () => {
         open([project()]);
 
+        await find(`[data-server-heading='${ORIGIN}']`);
+        expect(document.querySelector("[data-servers-action='switch']")).toBeNull();
         fireEvent.click(await find("[data-servers-action='manage']"));
 
         await waitFor(() => expect(document.querySelector("[data-servers-seam='wizard-step-1']")).not.toBeNull());
         expect(bridge.launchSettings).not.toHaveBeenCalled();
+    });
+
+    it("reads the list again behind the one on screen when the window comes to the front", async () => {
+        open([project()]);
+        await find(`[data-server-project='${REPOSITORY}']`);
+        const newer = project({ id: "029fda5ba4fe799096aaab7585aa4733", name: "Later" });
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [project(), newer] } });
+        fireEvent.focus(window);
+        await find(`[data-server-project='${newer.id}']`);
+        expect(rowText()).toContain("Moonlit");
+    });
+
+    it("calls a project by its title: the one the team gave it, or the one inside it", async () => {
+        const inside = project({ id: "029fda5ba4fe799096aaab7585aa4733", name: "com.ada.sakura", history: { revisions: 3 } });
+        bridge.getServerProject.mockResolvedValue({
+            success: true,
+            data: { ok: true, detail: { project: inside, file: { readable: true, title: "Letter from Sakura Hill" } } },
+        });
+        open([project({ name: "com.ada.moonlit", title: "Moonlit Night" }), inside]);
+        await waitFor(() => expect(rowText(inside.id)).toContain("Letter from Sakura Hill"));
+        expect(rowText()).toContain("Moonlit Night");
+    });
+});
+
+describe("a link to a project", () => {
+    const link = (project: string, server = "https://team.example.lan:54080") =>
+        ({ link: { kind: "open" as const, server, project }, at: 1 });
+    const local = { path: "D:/games/moonlit", name: "Moonlit", repositoryId: REPOSITORY, remoteOrigin: ORIGIN };
+    const show = (props: Parameters<typeof ServersTab>[0], repositories: VcsLocalRepository[] = [], projects = [project()]) => {
+        bridge.repositories = repositories;
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects } });
+        return render(<ServersTab {...props} />);
+    };
+
+    it("opens the copy that is here", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link(REPOSITORY) }, [local]);
+        await waitFor(() => expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: local.path }, true));
+    });
+
+    it("asks to clone one that is not", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link(REPOSITORY) });
+        await waitFor(() => expect(document.body.textContent).toContain("launcher.projects.team.clone.title"));
+        expect(bridge.launchWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("says so when the account sees no such project", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link("somebodyelses") });
+        await waitFor(() => expect(document.querySelector("[role='alert']")?.textContent).toContain("launcher.servers.linkNotFound"));
+    });
+
+    it("asks to sign in to a server it does not hold, with the address filled in, and opens the project after", async () => {
+        bridge.servers = [session(OTHER, "Other")];
+        show({ deepLink: link(REPOSITORY, "https://new.example.lan:54080") }, [{ ...local, remoteOrigin: "lore://new.example.lan:41337" }],
+            [project({ remote: "lore://new.example.lan:41337/moonlit" })]);
+        const field = await find("[data-servers-seam='field-address']") as HTMLInputElement;
+        expect(field.value).toBe("nlteam://new.example.lan:54080");
+        expect(bridge.launchWorkspace).not.toHaveBeenCalled();
+
+        const added = { ...session("lore://new.example.lan:41337", "New"), authUrl: "https://new.example.lan:54080" };
+        modal.added = added;
+        bridge.servers = [...bridge.servers, added];
+        fireEvent.click(await find("[data-test='server-stored']"));
+        await waitFor(() => expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: local.path }, true));
     });
 });
 
@@ -769,7 +999,7 @@ describe("making one for the server", () => {
         bridge.launchProjectWizard.mockResolvedValue(CREATED);
         bridge.publishProject.mockResolvedValue({ success: true, data: { ok: true } });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         await waitFor(() => expect(bridge.launchProjectWizard).toHaveBeenCalledWith({
             publishTo: { remoteOrigin: ORIGIN, server: "Blackwood Studio" },
@@ -786,7 +1016,7 @@ describe("making one for the server", () => {
         open([]);
         bridge.launchProjectWizard.mockResolvedValue({ success: true, data: null });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         await waitFor(() => expect(bridge.launchProjectWizard).toHaveBeenCalled());
         expect(bridge.publishProject).not.toHaveBeenCalled();
@@ -800,7 +1030,7 @@ describe("making one for the server", () => {
             success: true, data: { ok: false, problem: { kind: "unreachable" } },
         });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         // Not opened behind the author's back: the project is there, it is not on the
         // server, and the sentence that says so is what the button belongs to.
@@ -890,5 +1120,89 @@ describe("getting rid of a project on the server", () => {
         const row = await find(`[data-server-project='${REPOSITORY}']`);
         expect(row.textContent).not.toContain("launcher.servers.forget");
         expect(row.querySelector("[data-project-action='more']")).toBeNull();
+    });
+});
+
+/**
+ * With `team.projectsPlacement = "projects"` the home list carries the projects, and this tab
+ * keeps what is about people: this account's own to-dos, the projects in use now, and the roster.
+ */
+describe("with the projects on the home list", () => {
+    function people(capabilities: string[] = ["todos", "clients"]) {
+        bridge.settings = { "team.projectsPlacement": "projects" };
+        bridge.teamState = "ready";
+        bridge.capabilities = capabilities;
+    }
+
+    it("has no project list of its own, and lands on the to-dos", async () => {
+        people();
+        bridge.listTodos.mockResolvedValue([]);
+        bridge.listClients.mockResolvedValue([]);
+        bridge.listServerMembers.mockResolvedValue({ success: true, data: { ok: true, members: [] } });
+        open([project()], [], ["session"]);
+
+        const strip = await find("[data-servers-views] [role='tablist']");
+        await waitFor(() => expect([...strip.querySelectorAll("[data-servers-action]")]
+            .map(tab => tab.getAttribute("data-servers-action"))).toEqual(["todos", "active", "people"]));
+        expect(document.querySelector("[data-server-project]")).toBeNull();
+        await find("[data-server-todos='empty']");
+    });
+
+    it("lists only this account's open to-dos, the one in progress first", async () => {
+        people();
+        bridge.listTodos.mockResolvedValue([
+            { id: "t-1", title: "Write chapter 2", status: "open", owner: "bo", assignee: "ada", project: REPOSITORY, createdAt: 0, updatedAt: 1 },
+            { id: "t-2", title: "Fix the ending", status: "doing", owner: "ada", project: REPOSITORY, createdAt: 0, updatedAt: 2 },
+            { id: "t-3", title: "Done already", status: "done", owner: "ada", assignee: "ada", createdAt: 0, updatedAt: 3 },
+            { id: "t-4", title: "Somebody else's", status: "open", owner: "ada", assignee: "bo", createdAt: 0, updatedAt: 4 },
+        ]);
+        open([project()]);
+
+        await find("[data-server-todos='list']");
+        expect([...document.querySelectorAll("[data-server-todo]")].map(row => row.getAttribute("data-server-todo")))
+            .toEqual(["t-2", "t-1"]);
+    });
+
+    it("opens the copy here when a to-do's project is on this machine", async () => {
+        people();
+        bridge.listTodos.mockResolvedValue([
+            { id: "t-1", title: "Write chapter 2", status: "open", owner: "ada", project: REPOSITORY, createdAt: 0, updatedAt: 1 },
+        ]);
+        open([project()], [{ repositoryId: REPOSITORY, path: "/work/moonlit", name: "Moonlit", remoteOrigin: ORIGIN } as VcsLocalRepository]);
+
+        fireEvent.click(await find("[data-server-todo='t-1']"));
+        await waitFor(() => expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: "/work/moonlit" }, true));
+    });
+
+    it("asks before cloning a project that is not here yet", async () => {
+        people();
+        bridge.listTodos.mockResolvedValue([
+            { id: "t-1", title: "Write chapter 2", status: "open", owner: "ada", project: REPOSITORY, createdAt: 0, updatedAt: 1 },
+        ]);
+        open([project({ history: { revisions: 3, lastAt: Date.now() } })]);
+
+        fireEvent.click(await find("[data-server-todo='t-1']"));
+        await screen.findByText("launcher.projects.team.clone.title");
+        expect(bridge.launchProjectWizard).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText("launcher.projects.team.clone.confirm"));
+        await waitFor(() => expect(bridge.launchProjectWizard).toHaveBeenCalled());
+    });
+
+    it("lists the projects somebody has open first, then recent versions, and drops the stale", async () => {
+        people(["clients"]);
+        const now = Date.now();
+        bridge.listClients.mockResolvedValue([
+            { id: "c-1", account: "bo", project: "b".repeat(32), connectedAt: now },
+        ]);
+        open([
+            project({ id: "a".repeat(32), name: "Recent", history: { revisions: 1, lastAt: now - 1000 } }),
+            project({ id: "b".repeat(32), name: "Open now", history: { revisions: 1, lastAt: now - 30 * 86_400_000 } }),
+            project({ id: "c".repeat(32), name: "Stale", history: { revisions: 1, lastAt: now - 30 * 86_400_000 } }),
+        ]);
+
+        // Without `todos` there is no to-do view, so this is where the tab lands.
+        await waitFor(() => expect([...document.querySelectorAll("[data-server-active-project]")]
+            .map(row => row.getAttribute("data-server-active-project"))).toEqual(["b".repeat(32), "a".repeat(32)]));
+        expect(document.querySelector("[data-servers-action='todos']")).toBeNull();
     });
 });

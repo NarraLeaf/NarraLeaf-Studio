@@ -1,6 +1,8 @@
 import { registerPluginUIStructs } from "@shared/types/ui-editor/builtinStructs";
 import { getInterface } from "@/lib/app/bridge";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import { loadFramedPlugin } from "./realm/framedPlugin";
+import { workspaceTabs } from "./realm/hostTabs";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
@@ -17,6 +19,8 @@ import {
     type PluginBlueprintNodeDef,
     type PluginCleanup,
     type PluginMessageBundle,
+    type PluginReference,
+    type PluginReferenceCandidate,
     type PluginTranslator,
     type PluginVoiceUnitEntry,
     type PluginWidgetTypeInfo,
@@ -27,11 +31,12 @@ import type {
     RuntimePluginLogLevel,
 } from "@/lib/ui-editor/runtime/plugins/runtimePluginApi";
 import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimePluginHost";
-import { i18nStore } from "@/lib/i18n/store";
+import { i18nStore, translate } from "@/lib/i18n";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
-import type { ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
 import { guardPluginAction, guardPluginActionGroup, guardPluginPanel } from "./pluginWorkspaceGuard";
+import { createPluginWhenScope, readsContextKeys, type PluginActionDefinition } from "./pluginWhen";
 import { guardPluginWidgetModule } from "./pluginWidgetGuard";
 import { uiTextSitesFromPluginDeclaration } from "@shared/types/ui-editor/textSource";
 import { registerPluginWords } from "@/lib/workspace/services/localization/pluginWords";
@@ -67,6 +72,14 @@ import { projectHistoryScope } from "@/lib/workspace/services/history/historySco
 import { pluginAgentToolRegistry } from "@/lib/workspace/services/agent/pluginToolRegistry";
 import { createPluginAgentFacade } from "./pluginAgentTools";
 import { inlineTextEffectRegistry, normalizeInlineTextEffectDef } from "./inlineTextEffectRegistry";
+import { editorSubjectOf } from "@/apps/workspace/modules/lint/problemsScope";
+import { isTextEditableAsset } from "@/apps/workspace/modules/assets/editors/text/textEditableFiles";
+import { blueprintListCommand } from "@/lib/agent-core";
+import { blueprintDisplayName } from "@shared/types/ui-editor/ownerLabels";
+import { categoryOfAssetType } from "@/lib/workspace/services/assets/assetTypes";
+import type { Asset } from "@/lib/workspace/services/assets/types";
+import type { EditorTab } from "@/lib/workspace/services/ui/types";
+import { subscribeWorkspaceReferenceQuote } from "./workspaceReferenceBridge";
 
 type PluginModule = {
     default?: unknown;
@@ -120,6 +133,12 @@ export type WorkspacePluginLoadResult =
         pluginId: string;
         ok: true;
         cleanup?: PluginCleanup;
+        /**
+         * Set when the plugin's `setup` was still running as this was answered: it is waiting for
+         * the author, or for something slow. Resolves to how it ended, or to null when the plugin
+         * was stopped before it did.
+         */
+        late?: Promise<WorkspacePluginLoadResult | null>;
     }
     | {
         pluginId: string;
@@ -247,18 +266,74 @@ export function pluginEntryImportSpecifier(entryUrl: string): string {
     return `${entryUrl}${entryUrl.includes("?") ? "&" : "?"}nlsLoad=${pluginEntryLoadSerial}`;
 }
 
-async function loadWorkspacePlugin(
+/** What undoes a plugin that was run, and - while its `setup` has not finished - how that will end. */
+type RunningPluginEntry = { undo: () => Promise<void>; starting?: Promise<void> };
+
+/**
+ * Run a plugin's entry and answer with what undoes it.
+ *
+ * In this page for a plugin Studio ships; in a frame of its own for any other, when main handed
+ * one over (`descriptor.frameUrl`). Either way the `app` built here is the plugin's real one and
+ * stays in this page - a framed plugin holds a look-alike that can only ask this one for things.
+ */
+async function runPluginEntry(
     ctx: WorkspaceContext,
     descriptor: WorkspacePluginDescriptor,
-): Promise<WorkspacePluginLoadResult> {
-    const runtime = createPluginPrivilegedFacade(descriptor.plugin);
-    const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
-    try {
-        const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
-        const definition = resolvePluginDefinition(mod);
+    app: PluginApp,
+): Promise<RunningPluginEntry> {
+    if (descriptor.frameUrl) {
+        const ui = ctx.services.get<UIService>(Services.UI);
+        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
+        const uiStore = ui.getStore();
+        const framed = await loadFramedPlugin({
+            app,
+            frameUrl: descriptor.frameUrl,
+            entryUrl: pluginEntryImportSpecifier(descriptor.entryUrl),
+            testProtocolVersion: TEST_PROTOCOL_VERSION,
+            log: (level, message) => {
+                (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
+            },
+            panels: {
+                getVisibility: () => ui.panels.getVisibility(),
+                onChange: listener => {
+                    const offVisibility = ui.getEvents().on("panelVisibilityChanged", () => listener());
+                    const offState = ui.getEvents().on("stateChanged", change => {
+                        if (change.panelVisibility) {
+                            listener();
+                        }
+                    });
+                    return () => {
+                        offVisibility();
+                        offState();
+                    };
+                },
+            },
+            tabs: workspaceTabs(uiStore),
+            // The catalogue is too large to compare on every exchange, so its changes are
+            // announced. `groupsUpdated` among them: it is all that is said when the whole library
+            // is read again from disk - a version restored, a past one opened.
+            followAssets: changed => {
+                const stops = [
+                    assetEvents.on("updated", changed),
+                    assetEvents.on("deleted", changed),
+                    assetEvents.on("imported", changed),
+                    assetEvents.on("groupsUpdated", changed),
+                ];
+                return () => {
+                    for (const stop of stops) {
+                        stop();
+                    }
+                };
+            },
+        });
+        return { undo: () => framed.dispose(), starting: framed.starting };
+    }
 
-        const setupResult = await definition.setup(app);
-        const cleanup = async () => {
+    const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
+    const definition = resolvePluginDefinition(mod);
+    const setupResult = await definition.setup(app);
+    return {
+        undo: async () => {
             if (typeof setupResult === "function") {
                 try {
                     await setupResult();
@@ -266,31 +341,86 @@ async function loadWorkspacePlugin(
                     console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
                 }
             }
+        },
+    };
+}
+
+async function loadWorkspacePlugin(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+): Promise<WorkspacePluginLoadResult> {
+    const runtime = createPluginPrivilegedFacade(descriptor.plugin);
+    const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
+    try {
+        const { undo, starting } = await runPluginEntry(ctx, descriptor, app);
+        const cleanup = async () => {
+            await undo();
             dispose();
             runtime.revoke();
         };
 
         await getInterface().plugins.reportLoadError(descriptor.plugin.id, null);
-        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup);
+        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup, starting !== undefined);
         return {
             pluginId: descriptor.plugin.id,
             ok: true,
             cleanup,
+            ...(starting ? { late: followLateSetup(ctx, descriptor, starting, cleanup) } : {}),
         };
     } catch (error) {
         // Reclaim any registrations made before setup failed.
         dispose();
         runtime.revoke();
-        const message = error instanceof Error ? error.message : String(error);
-        await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
-        workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
-        return {
-            pluginId: descriptor.plugin.id,
-            pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
-            ok: false,
-            error: message,
-        };
+        return recordLoadFailure(ctx, descriptor, error);
     }
+}
+
+async function recordLoadFailure(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    error: unknown,
+): Promise<WorkspacePluginLoadResult> {
+    const message = error instanceof Error ? error.message : String(error);
+    await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
+    workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
+    return {
+        pluginId: descriptor.plugin.id,
+        pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
+        ok: false,
+        error: message,
+    };
+}
+
+/**
+ * See a plugin's `setup` through after the load has gone on without it.
+ *
+ * It counts as running meanwhile - what it has registered so far works, and it can be switched
+ * off like any other - so what is left is to say when the rest of it is there, or to take it all
+ * back when `setup` fails after all. In the session's queue, so that neither happens in the middle
+ * of the plugin being stopped; and only for the run it belongs to, since the plugin may have been
+ * stopped and started again by then.
+ */
+async function followLateSetup(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    starting: Promise<void>,
+    cleanup: () => Promise<void>,
+): Promise<WorkspacePluginLoadResult | null> {
+    const pluginId = descriptor.plugin.id;
+    const session = workspacePluginSession(ctx);
+    const outcome = await starting.then(() => null, error => ({ error: error as unknown }));
+    return session.enqueue(async () => {
+        if (!session.isRunningAs(pluginId, cleanup)) {
+            return null;
+        }
+        if (outcome === null) {
+            // Again, for whoever reads what plugins contribute when one starts.
+            session.markLoaded(pluginId, cleanup);
+            return { pluginId, ok: true, cleanup };
+        }
+        await session.unload(pluginId);
+        return recordLoadFailure(ctx, descriptor, outcome.error);
+    });
 }
 
 export function resolvePluginDefinition(mod: PluginModule) {
@@ -601,6 +731,267 @@ export function createPluginApp(
     const freeze = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze);
     const workspaceReload = ctx.services.get<WorkspaceReloadService>(Services.WorkspaceReload);
     const uiEditorState = ctx.services.get<UIEditorStateService>(Services.UIEditorState);
+
+    const referenceSignature = (reference: PluginReference | null): string =>
+        reference ? JSON.stringify(reference) : "null";
+
+    /** The focused editor tab, tolerating a partial UI service in tests and early startup. */
+    const currentEditorTab = (): EditorTab | null =>
+        typeof ui.editor?.getActive === "function" ? ui.editor.getActive() : null;
+
+    const activeReferenceOf = (tab: EditorTab | null): PluginReference | null => {
+        if (!tab) {
+            return null;
+        }
+        const subject = editorSubjectOf(tab);
+        if (!subject) {
+            return null;
+        }
+        const payload = tab.payload && typeof tab.payload === "object"
+            ? tab.payload as Record<string, unknown>
+            : null;
+        const payloadAsset = payload && typeof payload.asset === "object" && payload.asset !== null
+            ? payload.asset as Asset<AssetType, AssetSource>
+            : undefined;
+        const title = tab.title.trim();
+        switch (subject.kind) {
+            case "storyScene": {
+                const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+                const storyName = stories.find(entry => entry.id === subject.storyId)?.name;
+                const sceneName = title || subject.sceneId;
+                return {
+                    kind: "scene",
+                    name: sceneName,
+                    ...(storyName ? { subtitle: storyName, storyName } : {}),
+                    storyId: subject.storyId,
+                    sceneId: subject.sceneId,
+                    sceneName,
+                    path: `story:${subject.storyId}/scene:${subject.sceneId}`,
+                };
+            }
+            case "story": {
+                const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+                const storyName = title || stories.find(entry => entry.id === subject.storyId)?.name || subject.storyId;
+                return {
+                    kind: "story",
+                    name: storyName,
+                    storyId: subject.storyId,
+                    storyName,
+                    path: `story:${subject.storyId}`,
+                };
+            }
+            case "surface": {
+                let name = "";
+                try {
+                    name = uiDocument.getDocument().surfaces.find(surface => surface.id === subject.surfaceId)?.name ?? "";
+                } catch {
+                    // The document may not be loaded yet during recovery; the tab title still locates it.
+                }
+                name ||= title;
+                return {
+                    kind: "surface",
+                    name: name || subject.surfaceId,
+                    surfaceId: subject.surfaceId,
+                    path: `ui:surface/${subject.surfaceId}`,
+                };
+            }
+            case "component": {
+                let name = "";
+                try {
+                    name = uiDocument.getDocument().components?.find(component => component.id === subject.componentId)?.name ?? "";
+                } catch {
+                    // Same as above: the id is still a usable locator.
+                }
+                name ||= title;
+                return {
+                    kind: "component",
+                    name: name || subject.componentId,
+                    componentId: subject.componentId,
+                    path: `ui:component/${subject.componentId}`,
+                };
+            }
+            case "blueprint": {
+                let name = "";
+                try {
+                    const blueprint = localBlueprint.getBlueprintDocument().blueprints[subject.blueprintId];
+                    name = blueprint ? blueprintDisplayName(blueprint, translate) : "";
+                } catch {
+                    // Fall back to the tab title or id if the graph document is not ready.
+                }
+                name ||= title;
+                return {
+                    kind: "blueprint",
+                    name: name || subject.blueprintId,
+                    blueprintId: subject.blueprintId,
+                    path: `blueprint:${subject.blueprintId}`,
+                };
+            }
+            case "character": {
+                let name = "";
+                try {
+                    const character = ctx.services.get<CharacterService>(Services.Character)?.getCharacter(subject.characterId);
+                    name = character?.profile.getName() ?? "";
+                } catch {
+                    // The cast may be unavailable in recovery; fall back to the tab title or id.
+                }
+                name ||= title;
+                return {
+                    kind: "character",
+                    name: name || subject.characterId,
+                    characterId: subject.characterId,
+                    path: `character:${subject.characterId}`,
+                };
+            }
+            case "asset": {
+                const isText = tab.id.startsWith("narraleaf-studio:assets:text-editor-")
+                    || (payloadAsset ? isTextEditableAsset(payloadAsset) : false);
+                const previewType = /^narraleaf-studio:assets:([a-z]+)-preview-/.exec(tab.id)?.[1];
+                const assetType = payloadAsset?.type ?? (isText ? AssetType.Other : previewType);
+                return {
+                    kind: isText ? "text" : "asset",
+                    name: payloadAsset?.name || title || subject.assetId,
+                    assetId: subject.assetId,
+                    ...(assetType ? { assetType } : {}),
+                    path: `asset:${assetType ?? "unknown"}/${subject.assetId}`,
+                };
+            }
+        }
+    };
+
+    const assetFolderName = (asset: Asset<AssetType, AssetSource>): string | undefined => {
+        if (!asset.groupId) {
+            return undefined;
+        }
+        try {
+            const groups = assets.getGroupAssetsManager().getGroups(categoryOfAssetType(asset.type));
+            return groups.find(group => group.id === asset.groupId)?.name;
+        } catch {
+            return undefined;
+        }
+    };
+
+    const listReferenceCandidates = async (): Promise<PluginReferenceCandidate[]> => {
+        const out: PluginReferenceCandidate[] = [];
+        const stories = typeof story?.listStories === "function" ? story.listStories() : [];
+        for (const entry of stories) {
+            out.push({
+                key: `story:${entry.id}`,
+                kind: "story",
+                name: entry.name || entry.id,
+                storyId: entry.id,
+                storyName: entry.name,
+                path: `story:${entry.id}`,
+            });
+            if (typeof story?.loadStory !== "function") {
+                continue;
+            }
+            let document: Awaited<ReturnType<StoryService["loadStory"]>>;
+            try {
+                document = await story.loadStory(entry.id);
+            } catch {
+                continue;
+            }
+            for (const sceneId of listSceneIdsInDocumentOrder(document)) {
+                const scene = document.scenes[sceneId];
+                if (!scene) {
+                    continue;
+                }
+                const sceneName = scene.name || scene.runtimeName || scene.id;
+                out.push({
+                    key: `scene:${entry.id}:${scene.id}`,
+                    kind: "scene",
+                    name: sceneName,
+                    subtitle: entry.name,
+                    storyId: entry.id,
+                    storyName: entry.name,
+                    sceneId: scene.id,
+                    sceneName,
+                    path: `story:${entry.id}/scene:${scene.id}`,
+                });
+            }
+        }
+
+        try {
+            const document = uiDocument.getDocument();
+            for (const surface of document.surfaces) {
+                out.push({
+                    key: `surface:${surface.id}`,
+                    kind: "surface",
+                    name: surface.name || surface.id,
+                    surfaceId: surface.id,
+                    path: `ui:surface/${surface.id}`,
+                });
+            }
+            for (const component of document.components ?? []) {
+                out.push({
+                    key: `component:${component.id}`,
+                    kind: "component",
+                    name: component.name || component.id,
+                    componentId: component.id,
+                    path: `ui:component/${component.id}`,
+                });
+            }
+        } catch {
+            // A recovery window may not have a readable interface document.
+        }
+
+        try {
+            const document = localBlueprint.getBlueprintDocument();
+            const listed = blueprintListCommand(document, { withGraphs: true, json: true });
+            const rows = JSON.parse(listed.out[0] ?? "[]") as Array<{ id: string; name: string }>;
+            for (const row of rows) {
+                const blueprint = document.blueprints[row.id];
+                out.push({
+                    key: `blueprint:${row.id}`,
+                    kind: "blueprint",
+                    name: blueprint ? blueprintDisplayName(blueprint, translate) : row.name || row.id,
+                    blueprintId: row.id,
+                    path: `blueprint:${row.id}`,
+                });
+            }
+        } catch {
+            // Blueprints are optional while the project is still starting up.
+        }
+
+        try {
+            const characters = ctx.services.get<CharacterService>(Services.Character);
+            for (const character of characters?.listCharacter() ?? []) {
+                const profile = character.profile.getProfile();
+                out.push({
+                    key: `character:${profile.id}`,
+                    kind: "character",
+                    name: profile.name || profile.id,
+                    characterId: profile.id,
+                    path: `character:${profile.id}`,
+                });
+            }
+        } catch {
+            // The cast service may be unavailable in recovery.
+        }
+
+        try {
+            const map = assets.getAssets();
+            for (const records of Object.values(map)) {
+                for (const asset of Object.values(records) as Asset<AssetType, AssetSource>[]) {
+                    const isText = isTextEditableAsset(asset);
+                    const folder = assetFolderName(asset);
+                    out.push({
+                        key: `asset:${asset.type}:${asset.id}`,
+                        kind: isText ? "text" : "asset",
+                        name: asset.name || asset.id,
+                        ...(folder ? { subtitle: folder } : {}),
+                        assetId: asset.id,
+                        assetType: asset.type,
+                        path: `asset:${asset.type}/${asset.id}`,
+                    });
+                }
+            }
+        } catch {
+            // An empty asset map is the right answer before the library loads.
+        }
+
+        return out;
+    };
     // One per plugin, shared by every node it registers - the runtime loader
     // hands a node's execute the same `game` object `setup(app)` received.
     const nodeGame = createEditorRuntimePluginGame(descriptor);
@@ -625,28 +1016,71 @@ export function createPluginApp(
     // Every registration a plugin makes through this app object is recorded
     // so the host can reclaim it on unload, even if the plugin's own cleanup
     // forgets to (or setup() throws halfway through).
-    const disposables: Array<() => void> = [];
+    const disposables = new Set<() => void>();
     const track = (disposer: () => void): void => {
-        disposables.push(disposer);
+        disposables.add(disposer);
     };
     const dispose = (): void => {
-        for (const disposer of disposables.splice(0).reverse()) {
+        for (const disposer of [...disposables].reverse()) {
             try {
                 disposer();
             } catch (error) {
                 console.error(`[plugin:${descriptor.plugin.id}] failed to dispose registration:`, error);
             }
+            disposables.delete(disposer);
         }
     };
-    // Track a disposer in the unload bag and hand it back to the plugin.
+    // Track a disposer in the unload bag and hand it back to the plugin. One the plugin calls
+    // itself leaves the bag: a plugin that registers again each time its words change does so for
+    // as long as the project is open, and nothing should be left of the times before.
     const trackReturn = (disposer: PluginCleanup): PluginCleanup => {
-        track(disposer);
-        return disposer;
+        const once = (): void | Promise<void> => {
+            if (disposables.delete(once)) {
+                return disposer();
+            }
+        };
+        track(once);
+        return once;
     };
     // The row shapes the plugin's nodes hand out. Read off the manifest rather than registered by
     // the plugin, because the running game and the command-line checker need them too and neither
     // runs this entry; held for exactly as long as the plugin is.
     track(registerPluginUIStructs(descriptor.plugin.id, descriptor.manifest.contributes.structs));
+    // What this plugin's `when` expressions read, and the actions and menus drawn from them.
+    // Studio's bars and menus read `when` as they draw, and draw again when the store says its
+    // actions changed - so a key that changes is followed by saying exactly that, once, for the
+    // contributions that could look different because of it.
+    const offeredByExpression = { actions: new Map<string, ActionDefinition>(), groups: new Map<string, ActionGroup>() };
+    let redrawQueued = false;
+    const whenScope = createPluginWhenScope({
+        frozen: () => freeze.isFrozen(),
+        changed: () => {
+            if (redrawQueued || (offeredByExpression.actions.size === 0 && offeredByExpression.groups.size === 0)) {
+                return;
+            }
+            redrawQueued = true;
+            queueMicrotask(() => {
+                redrawQueued = false;
+                ui.getStore().updateActions([...offeredByExpression.actions.values()]);
+                ui.getStore().updateActionGroups([...offeredByExpression.groups.values()]);
+            });
+        },
+    });
+    const registerAction = (action: PluginActionDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, action.id, "action");
+        // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
+        // service registry refuses, so a plugin action cannot reach the default-facade
+        // file system. See `pluginWorkspaceGuard`.
+        const guarded = guardPluginAction(descriptor.plugin.id, whenScope.action(action));
+        ui.getStore().registerAction(guarded);
+        if (typeof action.when === "string") {
+            offeredByExpression.actions.set(action.id, guarded);
+        }
+        return trackReturn(() => {
+            offeredByExpression.actions.delete(action.id);
+            ui.getStore().unregisterAction(action.id);
+        });
+    };
     // One cleanup that disposes every disposer from a registerMany call (LIFO).
     const combine = (disposers: PluginCleanup[]): PluginCleanup => () => {
         for (const disposer of disposers.splice(0).reverse()) {
@@ -656,6 +1090,23 @@ export function createPluginApp(
                 console.error(`[plugin:${descriptor.plugin.id}] failed to dispose registration:`, error);
             }
         }
+    };
+
+    // Which registration a panel's id stands for now. The store holds one panel per id and takes it
+    // out by id, so the cleanup of a registration the plugin has since made again would take out its
+    // replacement - which is how a panel in a frame of its own is given a new title in place.
+    const panelRegistrations = new Map<string, object>();
+    const registerPanel = (panel: PanelDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
+        const unregister = ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any);
+        const registration = {};
+        panelRegistrations.set(panel.id, registration);
+        return trackReturn(() => {
+            if (panelRegistrations.get(panel.id) === registration) {
+                panelRegistrations.delete(panel.id);
+                unregister();
+            }
+        });
     };
 
     // The reloader the plugin registered, kept here as well as with the reload service: undoing an
@@ -867,33 +1318,27 @@ export function createPluginApp(
             },
             ui: {
                 panels: {
-                    register: panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    },
-                    registerMany: panels => combine(panels.map(panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    })),
+                    register: panel => registerPanel(panel as PanelDefinition),
+                    registerMany: panels => combine(panels.map(panel => registerPanel(panel as PanelDefinition))),
+                    show: panelId => ui.panels.show(panelId),
+                    hide: panelId => ui.panels.hide(panelId),
+                    toggle: panelId => ui.panels.toggle(panelId),
+                    isVisible: panelId => ui.panels.isVisible(panelId),
                 },
                 actions: {
-                    // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
-                    // service registry refuses, so a plugin action cannot reach the default-facade
-                    // file system. See `pluginWorkspaceGuard`.
-                    register: action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    },
-                    registerMany: actions => combine(actions.map(action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    })),
+                    register: registerAction,
+                    registerMany: actions => combine(actions.map(registerAction)),
                     registerGroup: group => {
                         assertOwnedId(descriptor.plugin.id, group.id, "action group");
-                        ui.getStore().registerActionGroup(confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, group)));
-                        return trackReturn(() => ui.getStore().unregisterActionGroup(group.id));
+                        const guarded = confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, whenScope.group(group)));
+                        ui.getStore().registerActionGroup(guarded);
+                        if (readsContextKeys(group.actions) || readsContextKeys(group.items)) {
+                            offeredByExpression.groups.set(group.id, guarded);
+                        }
+                        return trackReturn(() => {
+                            offeredByExpression.groups.delete(group.id);
+                            ui.getStore().unregisterActionGroup(group.id);
+                        });
                     },
                 },
                 editors: {
@@ -905,14 +1350,17 @@ export function createPluginApp(
                 keybindings: {
                     register: keybinding => {
                         assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
-                        return trackReturn(ui.keybindings.register(keybinding));
+                        return trackReturn(ui.keybindings.register(whenScope.keybinding(keybinding)));
                     },
                     registerMany: keybindings => {
                         for (const keybinding of keybindings) {
                             assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
                         }
-                        return trackReturn(ui.keybindings.registerMany(keybindings));
+                        return trackReturn(ui.keybindings.registerMany(keybindings.map(whenScope.keybinding)));
                     },
+                },
+                context: {
+                    set: (key, value) => whenScope.set(key, value),
                 },
                 notifications: {
                     info: message => ui.notifications.info(message),
@@ -1041,6 +1489,33 @@ export function createPluginApp(
                         return trackReturn(story.registerPluginAction(registration, descriptor.plugin.id));
                     })),
                 },
+            },
+            references: {
+                list: listReferenceCandidates,
+                active: () => activeReferenceOf(currentEditorTab()),
+                onActiveChange: listener => {
+                    const events = ui.getEvents?.();
+                    if (!events) {
+                        return () => undefined;
+                    }
+                    let last = referenceSignature(activeReferenceOf(currentEditorTab()));
+                    const notify = () => {
+                        const next = activeReferenceOf(currentEditorTab());
+                        const signature = referenceSignature(next);
+                        if (signature === last) {
+                            return;
+                        }
+                        last = signature;
+                        listener(next);
+                    };
+                    const unsubscribeLayout = events.on("editorLayoutChanged", notify);
+                    const unsubscribeActivated = events.on("editorTabActivatedInGroup", notify);
+                    return trackReturn(() => {
+                        unsubscribeLayout();
+                        unsubscribeActivated();
+                    });
+                },
+                onQuote: listener => trackReturn(subscribeWorkspaceReferenceQuote(ctx, listener)),
             },
             voice: {
                 /**

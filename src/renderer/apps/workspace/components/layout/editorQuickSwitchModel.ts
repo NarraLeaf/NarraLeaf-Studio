@@ -4,6 +4,8 @@ export interface EditorQuickSwitchCandidate {
     key: string;
     tabId: string;
     groupId: string;
+    /** The group's place in the layout, from 1: what the list shows when there is more than one. */
+    groupNumber: number;
     tab: EditorTabDefinition<any>;
     layoutIndex: number;
 }
@@ -24,11 +26,13 @@ export function collectEditorQuickSwitchCandidates(layout: EditorLayout): Editor
     const visit = (node: EditorLayout) => {
         if ("tabs" in node) {
             groupIds.add(node.id);
+            const groupNumber = groupIds.size;
             for (const tab of node.tabs) {
                 candidates.push({
                     key: getEditorQuickSwitchKey(node.id, tab.id),
                     tabId: tab.id,
                     groupId: node.id,
+                    groupNumber,
                     tab,
                     layoutIndex: candidates.length,
                 });

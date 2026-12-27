@@ -3,6 +3,15 @@ import { FsRejectErrorCode, type FsRequestResult } from "@shared/types/os";
 import type { FsTextEncoding } from "@shared/types/textEncoding";
 import type { RequestStatus } from "@shared/types/ipcEvents";
 import type { PluginIdentity, PluginPermissionRequest, PluginPermissionPromptResult } from "@shared/types/pluginPermissions";
+import type { AppEventToken } from "@shared/types/app";
+import type {
+    PluginAgentApprovalNotice,
+    PluginAgentToolCall,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginSecretSetRequest,
+    PluginStorageRef,
+} from "@shared/types/pluginCapabilities";
 import type { PrivilegedBashExecuteResult, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import { getPrivilegedInterface } from "./bridge";
 import {
@@ -63,7 +72,7 @@ function frozenRejection(path: string): Promise<RequestStatus<FsRequestResult<st
  * own binding of this same factory. Gating the wrapper alone would have left the last two open, and
  * asset import writes straight into `assets/content/` - the most versioned tree in the project.
  */
-function createBoundPrivilegedFacade(token: PrivilegedFacadeToken) {
+function createBoundPrivilegedFacade(token: PrivilegedFacadeToken, subscriptions?: Set<AppEventToken>) {
     const actor = () => resolvePrivilegedActor(token);
     const privileged = () => getPrivilegedInterface();
     return {
@@ -181,6 +190,79 @@ function createBoundPrivilegedFacade(token: PrivilegedFacadeToken) {
             execute: (command: string, cwd?: string): Promise<RequestStatus<PrivilegedBashExecuteResult>> =>
                 privileged().bash.execute(actor(), command, cwd),
         },
+        /**
+         * What this plugin may ask main to do for an agent it runs itself: send a request to an
+         * address the author allowed, keep a secret the plugin never sees, call Studio's agent
+         * tools. Every call carries this plugin's actor, and main checks it against the grants the
+         * author approved for this plugin.
+         *
+         * `network.onFrame` keeps only the frames of this plugin's own requests. Main pushes every
+         * plugin's frames to the window on one channel, and plugin code shares the page, so the
+         * filter is here rather than left to the caller.
+         */
+        agent: {
+            network: {
+                request: (request: PluginNetworkRequest) => privileged().agent.network.request(actor(), request),
+                cancel: (requestId: string) => privileged().agent.network.cancel(actor(), requestId),
+                onFrame: (handler: (frame: PluginNetworkFrame) => void): AppEventToken => {
+                    const who = actor();
+                    const pluginId = who.kind === "plugin" ? who.pluginId : "";
+                    const subscription = privileged().agent.network.onFrame(frame => {
+                        if (frame.pluginId === pluginId) {
+                            handler(frame);
+                        }
+                    });
+                    subscriptions?.add(subscription);
+                    return {
+                        cancel: () => {
+                            subscriptions?.delete(subscription);
+                            subscription.cancel();
+                        },
+                    };
+                },
+            },
+            secrets: {
+                list: () => privileged().agent.secrets.list(actor()),
+                set: (request: PluginSecretSetRequest) => privileged().agent.secrets.set(actor(), request),
+                forget: (name: string) => privileged().agent.secrets.forget(actor(), name),
+            },
+            tools: {
+                list: () => privileged().agent.tools.list(actor()),
+                call: (call: PluginAgentToolCall) => privileged().agent.tools.call(actor(), call),
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void): AppEventToken => {
+                    const who = actor();
+                    const pluginId = who.kind === "plugin" ? who.pluginId : "";
+                    const subscription = privileged().agent.tools.onAwaitingApproval(notice => {
+                        if (notice.pluginId === pluginId) {
+                            handler(notice);
+                        }
+                    });
+                    subscriptions?.add(subscription);
+                    return {
+                        cancel: () => {
+                            subscriptions?.delete(subscription);
+                            subscription.cancel();
+                        },
+                    };
+                },
+                state: () => privileged().agent.tools.state(actor()),
+                setFullAccess: (on: boolean) => privileged().agent.tools.setFullAccess(actor(), on),
+                cancel: () => privileged().agent.tools.cancel(actor()),
+            },
+        },
+        /**
+         * The plugin's own JSON documents on this machine, for the project this window has open.
+         *
+         * Not project content: they live under the machine's data directory, keyed by the
+         * project's identity, so they are never committed with the author's work. A plugin reaches
+         * only its own store, since main takes the id from the actor this facade resolved.
+         */
+        storage: {
+            read: (ref: PluginStorageRef) => privileged().storage.read(actor(), ref),
+            write: (ref: PluginStorageRef, value: unknown) => privileged().storage.write(actor(), ref, value),
+            remove: (ref: PluginStorageRef) => privileged().storage.remove(actor(), ref),
+            list: (namespace: string) => privileged().storage.list(actor(), namespace),
+        },
     };
 }
 
@@ -188,8 +270,21 @@ export const appPrivilegedFacade = createBoundPrivilegedFacade(defaultFacadeToke
 
 export function createPluginPrivilegedFacade(plugin: PluginIdentity) {
     const token = createPluginFacadeToken(plugin);
+    const subscriptions = new Set<AppEventToken>();
     return {
-        app: createBoundPrivilegedFacade(token),
-        revoke: () => revokePrivilegedToken(token),
+        app: createBoundPrivilegedFacade(token, subscriptions),
+        /**
+         * The plugin is going away. Its token stops resolving, and the listeners it left on the
+         * window's frame channel go with it: a listener outliving its plugin would keep receiving
+         * what main pushes for that plugin's requests, and plugin code shares the page with nothing
+         * that would take it back.
+         */
+        revoke: () => {
+            for (const subscription of subscriptions) {
+                subscription.cancel();
+            }
+            subscriptions.clear();
+            revokePrivilegedToken(token);
+        },
     };
 }

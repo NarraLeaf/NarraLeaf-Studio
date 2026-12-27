@@ -8,6 +8,7 @@ export const saveSchema = {
         defaultPlaceholder: "默认值",
         add: "添加字段",
         remove: "删除字段",
+        removeArmed: "再次点击以删除该字段",
         newName: "字段",
     },
 } as const;

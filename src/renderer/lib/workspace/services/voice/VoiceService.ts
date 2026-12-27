@@ -45,6 +45,7 @@ import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 import type { TranslatableUnitRef, StoryTranslationRow } from "../localization/localizationModel";
 import { VoiceProgress, computeVoiceProgress, extractVoiceableRows } from "./voiceModel";
+import { defineEntry, ownEntry } from "@shared/utils/recordKeys";
 
 type VoiceServiceEvents = {
     configChanged: VoiceConfiguration;
@@ -357,7 +358,9 @@ export class VoiceService extends Service<VoiceService> implements IVoiceService
             if (entry.unit === null) {
                 delete units[entry.unitId];
             } else {
-                units[entry.unitId] = entry.unit;
+                // Under whatever id it has, which is how the Team server's applier files it too: a
+                // take's id is a line's, and not Studio's to mint. See `defineEntry`.
+                defineEntry(units, entry.unitId, entry.unit);
             }
         }
         const next: VoiceDocument = { ...document, units };
@@ -490,16 +493,17 @@ export class VoiceService extends Service<VoiceService> implements IVoiceService
         const next = { ...document.units };
         let adopted = 0;
         for (const [unitId, unit] of Object.entries(units)) {
-            if (!unitId || !unit.assetId || next[unitId]) {
+            if (!unitId || !unit.assetId || ownEntry(next, unitId)) {
                 continue;
             }
-            next[unitId] = {
+            // Under whatever id it has, as the translations are: see `defineEntry`.
+            defineEntry(next, unitId, {
                 assetId: unit.assetId,
                 sourceHash: unit.sourceHash,
                 status: unit.status,
                 ...(unit.duration !== undefined ? { duration: unit.duration } : {}),
                 ...(unit.note ? { note: unit.note } : {}),
-            };
+            });
             adopted += 1;
         }
         if (adopted === 0) {

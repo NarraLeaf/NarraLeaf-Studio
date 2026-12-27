@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Play, RotateCw, Trash2 } from "lucide-react";
+import { useDevModeReadOnly } from "../devModeReadOnly";
 import type { DevModeBundle } from "@shared/types/devMode";
 import type { StoryDocument } from "@shared/types/story";
 import { sceneVariableDefs, storyPersistentDefs } from "@shared/types/story";
@@ -142,6 +143,7 @@ function buildNameTables(document: StoryDocument | undefined, bundle: DevModeBun
 }
 
 export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
+    const readOnly = useDevModeReadOnly();
     const { saves, storyRuntime, scopeBridge, bundle, className, chrome } = props;
     const { t, formatDate } = useTranslation();
 
@@ -270,18 +272,29 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
         }
     }, [decode, recordResult, saves, storyRuntime]);
 
+    // Deleting is asked twice, the way Settings asks before a sign-out: the first press arms the bin
+    // and says so, the second deletes. The bin sits beside Load and a save does not come back.
+    const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+    useEffect(() => {
+        if (armedDeleteId === null) return;
+        const timer = window.setTimeout(() => setArmedDeleteId(null), 3000);
+        return () => window.clearTimeout(timer);
+    }, [armedDeleteId]);
+
     const remove = useCallback(async (id: string) => {
+        setArmedDeleteId(null);
         setBusy(true);
+        setListError(null);
         try {
             await saves.remove(id);
+            recordResult(id, null);
+            setSelectedId(current => (current === id ? null : current));
+            await refresh();
         } catch (error) {
             setListError(error instanceof Error ? error.message : String(error));
         } finally {
             setBusy(false);
         }
-        recordResult(id, null);
-        setSelectedId(current => (current === id ? null : current));
-        await refresh();
     }, [recordResult, refresh, saves]);
 
     // `.nl-editor-surface` rather than `bg-surface-sunken`, matching the sibling panels. This window
@@ -336,12 +349,11 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
             <div className="min-h-0 flex-1 overflow-auto font-mono leading-snug">
                 <section className="border-b border-edge p-2">
                     <SectionHeading title={t("devMode.saves.slots")} />
-                    {listError ? (
-                        <p className="break-all text-2xs text-danger">{listError}</p>
-                    ) : slots === null ? (
+                    {listError ? <p className="break-all text-2xs text-danger">{listError}</p> : null}
+                    {slots === null ? (
                         <p className="text-2xs text-fg-subtle">{t("common.loading")}</p>
                     ) : slots.length === 0 ? (
-                        <p className="text-2xs text-fg-subtle">{t("devMode.saves.noSaves")}</p>
+                        listError ? null : <p className="text-2xs text-fg-subtle">{t("devMode.saves.noSaves")}</p>
                     ) : (
                         <ul className="space-y-1">
                             {slots.map(entry => {
@@ -351,11 +363,28 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
                                 return (
                                     <li
                                         key={id}
+                                        // Reachable by keyboard: Tab to a save, Return or Space opens its
+                                        // contents, ↑/↓ walk the list.
+                                        tabIndex={0}
+                                        aria-selected={active}
                                         className={cn(
-                                            "cursor-default rounded-md px-1.5 py-1",
+                                            "cursor-default rounded-md px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-edge-strong",
                                             active ? "bg-primary/15 text-fg" : "hover:bg-fill",
                                         )}
                                         onClick={() => setSelectedId(active ? null : id)}
+                                        onKeyDown={event => {
+                                            if (event.target !== event.currentTarget) return;
+                                            if (event.key === "Enter" || event.key === " ") {
+                                                event.preventDefault();
+                                                setSelectedId(active ? null : id);
+                                            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                                                event.preventDefault();
+                                                const sibling = event.key === "ArrowDown"
+                                                    ? event.currentTarget.nextElementSibling
+                                                    : event.currentTarget.previousElementSibling;
+                                                if (sibling instanceof HTMLElement) sibling.focus();
+                                            }
+                                        }}
                                     >
                                         <div className="flex items-center gap-2">
                                             <span className="min-w-0 flex-1 truncate" data-tip={id}>
@@ -368,7 +397,7 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
                                                 size="xs"
                                                 aria-label={t("devMode.saves.load")}
                                                 data-tip={t("devMode.saves.load")}
-                                                disabled={busy || !context || !entry.record}
+                                                disabled={busy || readOnly || !context || !entry.record}
                                                 onClick={event => {
                                                     event.stopPropagation();
                                                     void load(entry);
@@ -378,12 +407,17 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
                                             </ToolbarButton>
                                             <ToolbarButton
                                                 size="xs"
-                                                aria-label={t("devMode.saves.delete")}
-                                                data-tip={t("devMode.saves.delete")}
-                                                disabled={busy}
+                                                aria-label={armedDeleteId === id ? t("devMode.saves.deleteArmed") : t("devMode.saves.delete")}
+                                                data-tip={armedDeleteId === id ? t("devMode.saves.deleteArmed") : t("devMode.saves.delete")}
+                                                className={armedDeleteId === id ? "text-danger" : undefined}
+                                                disabled={busy || readOnly}
                                                 onClick={event => {
                                                     event.stopPropagation();
-                                                    void remove(id);
+                                                    if (armedDeleteId === id) {
+                                                        void remove(id);
+                                                    } else {
+                                                        setArmedDeleteId(id);
+                                                    }
                                                 }}
                                             >
                                                 <Trash2 className="h-3 w-3" aria-hidden />
@@ -427,7 +461,7 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
  * uppercased - the same rule the debugger and Interface panels follow.
  */
 function SectionHeading(props: { title: string }): ReactNode {
-    return <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{props.title}</h3>;
+    return <h3 className="mb-1 text-2xs text-fg-muted">{props.title}</h3>;
 }
 
 /**

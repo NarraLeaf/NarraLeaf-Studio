@@ -41,12 +41,14 @@ import { DlcService } from "./dlc/DlcService";
 import { AssetSetService } from "./assets/AssetSetService";
 import { BrandService } from "./brand/BrandService";
 import { DictionaryService } from "./dictionary/DictionaryService";
+import { StoryCommentsService } from "./storyComments/StoryCommentsService";
 import { TransformPresetService } from "./transformPreset/TransformPresetService";
+import { StoryCustomCommandService } from "./story/StoryCustomCommandService";
 import { SaveSchemaService } from "./saves/SaveSchemaService";
 import { SaveStatusService } from "./autosave/SaveStatusService";
 import { VersionControlService } from "./core/VersionControlService";
 import { WorkspaceFreezeService } from "./core/WorkspaceFreezeService";
-import { LiveSessionService } from "./live/LiveSessionService";
+import { TeamDocumentsService } from "./teamDocs/TeamDocumentsService";
 import { WorkspaceReloadService } from "./core/WorkspaceReloadService";
 import { PuppetDescriptionService } from "./puppet/PuppetDescriptionService";
 import { MediaSupportService } from "./media/MediaSupportService";
@@ -54,9 +56,74 @@ import { RecoveryService } from "./core/RecoveryService";
 import { WeatherPrebakeService } from "./weather/WeatherPrebakeService";
 import { AgentFollowService } from "./agent/AgentFollowService";
 import { AgentBridgeService } from "./agent/AgentBridgeService";
+import { SceneHistoryService } from "./story/sceneHistory/SceneHistoryService";
+
+export type WorkspaceServiceMap = {
+    [Services.Project]: ProjectService;
+    [Services.Uuid]: UuidService;
+    [Services.FileSystem]: FileSystemService;
+    [Services.UI]: UIService;
+    [Services.GlobalSettings]: GlobalSettingsService;
+    [Services.Assets]: AssetsService;
+    [Services.ServiceAssets]: ServiceAssetsService;
+    [Services.PanelState]: PanelStateService;
+    [Services.RecentColors]: RecentColorsService;
+    [Services.Story]: StoryService;
+    [Services.Character]: CharacterService;
+    [Services.PuppetDescription]: PuppetDescriptionService;
+    [Services.MediaSupport]: MediaSupportService;
+    [Services.WeatherPrebake]: WeatherPrebakeService;
+    [Services.UIDocument]: UIDocumentService;
+    [Services.RuntimeBridge]: UIRuntimeBridgeService;
+    [Services.UIEditorState]: UIEditorStateService;
+    [Services.History]: HistoryService;
+    [Services.UIEditorHistory]: UIEditorHistoryService;
+    [Services.UIGraph]: UIGraphService;
+    [Services.LocalBlueprint]: LocalBlueprintService;
+    [Services.UIBlueprintLifecycle]: UIBlueprintLifecycleCoordinator;
+    [Services.DevMode]: DevModeService;
+    [Services.Preview]: PreviewService;
+    [Services.Build]: BuildService;
+    [Services.Lint]: LintService;
+    [Services.TestRun]: TestRunService;
+    [Services.Console]: ConsoleService;
+    [Services.UIEditorFontFace]: UIEditorFontFaceService;
+    [Services.BlueprintNodeCatalog]: BlueprintNodeCatalogService;
+    [Services.ProjectDependency]: ProjectDependencyService;
+    [Services.Localization]: LocalizationService;
+    [Services.Voice]: VoiceService;
+    [Services.ProjectStats]: ProjectStatsService;
+    [Services.Command]: CommandService;
+    [Services.Search]: SearchService;
+    [Services.Reference]: ReferenceService;
+    [Services.VariableRegistry]: VariableRegistryService;
+    [Services.AudioTracks]: AudioTrackService;
+    [Services.AppTags]: AppTagService;
+    [Services.Dlc]: DlcService;
+    [Services.AssetSets]: AssetSetService;
+    [Services.Brand]: BrandService;
+    [Services.Dictionary]: DictionaryService;
+    [Services.StoryComments]: StoryCommentsService;
+    [Services.TransformPreset]: TransformPresetService;
+    [Services.StoryCustomCommands]: StoryCustomCommandService;
+    [Services.SaveSchema]: SaveSchemaService;
+    [Services.SaveStatus]: SaveStatusService;
+    [Services.VersionControl]: VersionControlService;
+    [Services.WorkspaceFreeze]: WorkspaceFreezeService;
+    [Services.TeamDocuments]: TeamDocumentsService;
+    [Services.WorkspaceReload]: WorkspaceReloadService;
+    [Services.Recovery]: RecoveryService;
+    [Services.AgentFollow]: AgentFollowService;
+    [Services.AgentBridge]: AgentBridgeService;
+    [Services.SceneHistory]: SceneHistoryService;
+};
+
+type KeysForService<T extends Service> = {
+    [K in Services]: WorkspaceServiceMap[K] extends T ? K : never;
+}[Services];
 
 export class ServiceRegistry {
-    private services: Record<Services, Service> = {
+    private services: WorkspaceServiceMap = {
         [Services.Project]: ProjectService.getInstance(),
         [Services.Uuid]: UuidService.getInstance(),
         [Services.FileSystem]: FileSystemService.getInstance(),
@@ -101,23 +168,28 @@ export class ServiceRegistry {
         [Services.AssetSets]: AssetSetService.getInstance(),
         [Services.Brand]: BrandService.getInstance(),
         [Services.Dictionary]: DictionaryService.getInstance(),
+        [Services.StoryComments]: StoryCommentsService.getInstance(),
         [Services.TransformPreset]: TransformPresetService.getInstance(),
+        [Services.StoryCustomCommands]: StoryCustomCommandService.getInstance(),
         [Services.SaveSchema]: SaveSchemaService.getInstance(),
         [Services.SaveStatus]: SaveStatusService.getInstance(),
         [Services.VersionControl]: VersionControlService.getInstance(),
         [Services.WorkspaceFreeze]: WorkspaceFreezeService.getInstance(),
-        [Services.Live]: LiveSessionService.getInstance(),
+        [Services.TeamDocuments]: TeamDocumentsService.getInstance(),
         [Services.WorkspaceReload]: WorkspaceReloadService.getInstance(),
         [Services.Recovery]: RecoveryService.getInstance(),
         [Services.AgentFollow]: AgentFollowService.getInstance(),
         [Services.AgentBridge]: AgentBridgeService.getInstance(),
+        [Services.SceneHistory]: SceneHistoryService.getInstance(),
     };
 
-    public get<T extends Service>(service: Services): T {
+    public get<K extends Services>(service: K): WorkspaceServiceMap[K];
+    public get<T extends Service>(service: KeysForService<T>): T;
+    public get(service: Services): Service {
         if (!this.services[service]) {
             throw new Error(`Service ${service} not found`);
         }
-        return this.services[service] as T;
+        return this.services[service];
     }
 
     public getAll(): Service[] {

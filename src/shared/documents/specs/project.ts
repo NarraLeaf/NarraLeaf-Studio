@@ -151,6 +151,11 @@ const LABEL = {
     mobileCropX: "documentDiff.project.mobileCropX",
     mobileCropY: "documentDiff.project.mobileCropY",
 
+    player: "documentDiff.project.player",
+    playerPublisher: "documentDiff.project.playerPublisher",
+    playerQuickStart: "documentDiff.project.playerQuickStart",
+    playerTiles: "documentDiff.project.playerTiles",
+
     autoSave: "documentDiff.project.autoSave",
     autoSaveEnabled: "documentDiff.project.autoSaveEnabled",
     autoSaveInterval: "documentDiff.project.autoSaveInterval",
@@ -203,6 +208,8 @@ interface ConfigGroup {
     readonly label: string;
     /** Leaf field to label key. A field absent from here falls to {@link LABEL.field}. */
     readonly fields: Readonly<Record<string, string>>;
+    /** A leaf is reported as changed and its two values are left off the row. */
+    readonly valuesWithheld?: true;
 }
 
 /** `metadata` - what the project says about itself, most of it printed into the shipped binaries. */
@@ -341,7 +348,15 @@ const APP_GROUPS: ReadonlyMap<string, ConfigGroup> = new Map<string, ConfigGroup
             cropAnchorY: LABEL.mobileCropY,
         },
     }],
-    ["distribution", {label: LABEL.distribution, fields: {}}],
+    ["player", {
+        label: LABEL.player,
+        fields: {
+            publisherId: LABEL.playerPublisher,
+            allowQuickStart: LABEL.playerQuickStart,
+            tiles: LABEL.playerTiles,
+        },
+    }],
+    ["distribution", {label: LABEL.distribution, fields: {}, valuesWithheld: true}],
     ["signing", {label: LABEL.signing, fields: {}}],
     ["build", {label: LABEL.build, fields: {}}],
     ["patch", {label: LABEL.patch, fields: {}}],
@@ -445,7 +460,7 @@ function groupRow(
         children.push(change([...path, leaf.key], leaf.kind, label ?? LABEL.field, {
             params: {
                 ...(label ? {} : {field: leaf.key}),
-                ...leafParams(leaf.base, leaf.head),
+                ...(group.valuesWithheld ? {} : leafParams(leaf.base, leaf.head)),
             },
         }));
     }

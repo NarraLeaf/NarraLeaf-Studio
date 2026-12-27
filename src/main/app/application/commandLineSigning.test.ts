@@ -12,6 +12,7 @@ const PRESENT = new Set([
     path.join(DIRECTORY, "app.pfx"),
     path.join(DIRECTORY, "developer-id.p12"),
     path.join(DIRECTORY, "notary.p8"),
+    path.join(DIRECTORY, "publisher.pem"),
 ]);
 
 function read(document: unknown, env: Record<string, string | undefined> = {}) {
@@ -49,6 +50,25 @@ describe("readCommandLineSigning", () => {
                     kind: "windows-pfx",
                     file: path.join(DIRECTORY, "app.pfx"),
                     password: "hunter2",
+                },
+            }],
+        });
+    });
+
+    it("takes a Player publisher key by its file alone", async () => {
+        // The public half comes from the key when the packager loads it; the document does not
+        // repeat it, and a field it does not need is not one it can get wrong.
+        const result = await read({ player: { kind: "player-ed25519", keyFile: "publisher.pem" } });
+        expect(result).toEqual({
+            ok: true,
+            credentials: [{
+                platform: "player",
+                kind: "player-ed25519",
+                label: "player-ed25519 (--build-signing)",
+                material: {
+                    id: "command-line:player",
+                    kind: "player-ed25519",
+                    keyFile: path.join(DIRECTORY, "publisher.pem"),
                 },
             }],
         });

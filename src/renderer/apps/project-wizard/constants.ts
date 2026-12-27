@@ -85,7 +85,9 @@ export const blankTemplate: ProjectTemplate = {
  * key. `NARRALEAF_TEAM` is not localized: a product name is spelled the same in every language.
  */
 export const versionControlOptions: VersionControlOption[] = [
-    { value: "lore", label: NARRALEAF_TEAM },
+    // Labelled as what it makes, with the product beside it: "NarraLeaf Team" alone read as a
+    // server that had to be connected before a project could be created.
+    { value: "lore", label: NARRALEAF_TEAM, labelKey: "wizard.project.versionControlLore" },
     { value: "none", label: "None", labelKey: "common.none" },
 ];
 

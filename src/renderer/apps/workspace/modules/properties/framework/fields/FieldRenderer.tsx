@@ -24,6 +24,8 @@ import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { needsStructuralReadOnly } from "./fieldReadOnlyStrategy";
 import { useInspectorWrites } from "./inspectorWrites";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
+import { useReadMixed } from "../selectionValue";
 
 interface FieldRendererProps<TData> {
     field: FieldDefinition<TData>;
@@ -71,25 +73,25 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
      * `readOnly` is honoured by the text, number, input-group and colour fields; the field types that
      * ignore it are the remaining gap, not a second design.
      */
+    const readMixed = useReadMixed();
     const writes = useInspectorWrites();
     const freeze = useFreezeGuard(writes.scope);
     /**
-     * Three reasons a field stands down, and they are not the same thing.
+     * Two reasons a field stands down, and they are not the same thing.
      *
-     * A freeze is the write boundary refusing the bytes; a claim is somebody else being inside this
-     * record in a live session, where the document IS writable and the host would refuse the
-     * operation; a schema declared read-only is a view that never had a write to offer, such as one
-     * half of a version comparison, whose element comes out of a revision the workspace no longer
-     * holds. All three end in the same place - the author must not be able to type a paragraph and
-     * be told afterwards - so they are collapsed here rather than in each field.
+     * A freeze is the write boundary refusing the bytes; a schema declared read-only is a view that
+     * never had a write to offer, such as one half of a version comparison, whose element comes out
+     * of a revision the workspace no longer holds. Both end in the same place - the author must not
+     * be able to type a paragraph and be told afterwards - so they are collapsed here rather than in
+     * each field.
      *
-     * The third one reaches the clamp below and not only the flag, so that the flag alone is enough.
+     * The second one reaches the clamp below and not only the flag, so that the flag alone is enough.
      * A field type that hands its rendering to the caller cannot honour `readOnly` itself - there is
      * nothing to thread it into - so a schema that declares a field read-only inside a workspace
      * that is not frozen would otherwise get the flag on the types that read it and nothing at all
      * around the types that cannot.
      */
-    const readOnly = freeze.frozen || writes.heldBy !== undefined || definition.readOnly === true;
+    const readOnly = freeze.frozen || definition.readOnly === true;
     const field = useMemo(
         () => (readOnly ? ({ ...definition, readOnly: true } as FieldDefinition<TData>) : definition),
         [definition, readOnly],
@@ -108,7 +110,12 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
         return null;
     }
 
-    const rendered = renderFieldBody(field, data, onSaving);
+    const read = valueReader(field);
+    const rendered = (
+        <MixedValueScope value={read === null ? null : readMixed(data, read)}>
+            {renderFieldBody(field, data, onSaving)}
+        </MixedValueScope>
+    );
     if (!readOnly || !needsStructuralReadOnly(field)) {
         return rendered;
     }
@@ -136,6 +143,16 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
             {rendered}
         </fieldset>
     );
+}
+
+/**
+ * What a field of one value reads, or null for one that holds several and tells them apart itself.
+ */
+function valueReader<TData>(field: FieldDefinition<TData>): ((data: TData) => unknown) | null {
+    if (field.type === "custom") {
+        return field.read ?? null;
+    }
+    return "getValue" in field && typeof field.getValue === "function" ? field.getValue as (data: TData) => unknown : null;
 }
 
 /** The switch itself, split out so the read-only clamp above has something to wrap. */
@@ -234,14 +251,17 @@ function renderFieldBody<TData>(
             return (
                 <div className={field.className}>
                     <FieldLabelRow field={field} />
-                    <CustomComponent
-                        data={data}
-                        onChange={() => {
-                            // Custom components handle their own state
-                        }}
-                        disabled={field.disabled}
-                        readOnly={field.readOnly}
-                    />
+                    {/* The scope is the whole field's; what is inside tells its own values apart. */}
+                    <MixedValueScope value={null}>
+                        <CustomComponent
+                            data={data}
+                            onChange={() => {
+                                // Custom components handle their own state
+                            }}
+                            disabled={field.disabled}
+                            readOnly={field.readOnly}
+                        />
+                    </MixedValueScope>
                 </div>
             );
         }

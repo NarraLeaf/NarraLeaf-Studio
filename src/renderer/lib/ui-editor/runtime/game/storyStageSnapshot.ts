@@ -21,6 +21,7 @@ import {
     actionableStageRefName,
     BGM_STAGE_OBJECT_NAME,
     declaresStageObject,
+    displayableStageRefName,
     isStoryExpressionEvaluable,
     resolveDisplayableTargetRef,
     resolveStoryLayerRef,
@@ -40,6 +41,18 @@ import type { StoryExpressionEnv } from "@shared/utils/storyExpressionEval";
 import { compareStoryCondition, evaluateStoryExpression, isTruthy } from "@shared/utils/storyExpressionEval";
 import { composeStoryFilter, foldStoryTransformLook } from "@shared/story/transformProps";
 import { withCharacterEntranceDefaults } from "@shared/story/characterEntrance";
+import {
+    behaviourRowOverridden,
+    characterBehaviourPresenceChange,
+    characterBehaviourStageNames,
+    handWrittenChannelsBeforeLine,
+    hasCharacterBehaviourRows,
+    speakingRowSkipsBehaviours,
+    speakingRowSpeaker,
+    storyRowStageChannels,
+    type CharacterBehaviourEvent,
+    type CharacterBehaviours,
+} from "@shared/story/characterBehaviours";
 import { translate } from "@/lib/i18n";
 import { authoredNameOrNull } from "@shared/utils/generatedId";
 import {
@@ -344,8 +357,102 @@ export type StoryStageSnapshot = {
     targetCamera: Record<string, unknown> | null;
     /** True when the target sits inside an NVL container. */
     nvl: boolean;
+    /**
+     * For the cast's behaviours: the state each character on stage was left in before the target row
+     * (speaking or not; a character in neither is absent), and which characters with behaviours the
+     * path left on stage. A launch seeds the compiled guards with these, so the target row's own line
+     * decides its behaviours from the same state a playthrough would hand it.
+     */
+    behaviourStates?: Record<string, "speaking" | "silent">;
+    behaviourPresence?: string[];
     diagnostics: StageSnapshotDiagnostic[];
 };
+
+/**
+ * One image or text on the stage once a row has run, as the timeline reads it.
+ *
+ * `signature` folds every channel that changes how the object looks - visibility, source, pose,
+ * effects, loop, words - into one string, so "did this row change it" is a string comparison
+ * between two frames rather than a deep walk of two records.
+ */
+export type StageTimelineDisplayable = Pick<StageSnapshotDisplayable, "kind" | "objectName" | "sourceBlockId" | "visible" | "source" | "text"> & {
+    signature: string;
+};
+
+/** The stage once one row on the walked path has run. */
+export type StageTimelineFrame = {
+    blockId: StoryBlockId;
+    background: { assetId?: string; color?: string } | null;
+    /** Images and texts in creation order; the scene's layers are left out. */
+    displayables: StageTimelineDisplayable[];
+    camera: StageSnapshotCamera | null;
+    music: StageSnapshotMusic | null;
+    sounds: (Pick<StageSnapshotSound, "objectName" | "sourceBlockId" | "playing" | "paused">)[];
+    vfx: { objectName: string; sourceBlockId: string; showing: boolean }[];
+};
+
+/** A menu the timeline walk passed, and the option it went down. */
+export type StageTimelineChoice = {
+    choiceBlockId: StoryBlockId;
+    optionBlockIds: StoryBlockId[];
+    takenOptionId: StoryBlockId | null;
+};
+
+export type StageTimelineWalk = {
+    frames: StageTimelineFrame[];
+    choices: StageTimelineChoice[];
+};
+
+/**
+ * Walk a whole scene once and record the stage after every row the walk runs - the stage
+ * timeline's reading of the scene.
+ *
+ * The same walk {@link computeStoryStageSnapshot} makes, run to the end of the scene instead of to
+ * one row, so a column of the timeline and the preview of that row can never disagree about what
+ * is on the stage. Conditions are decided the way the preview decides them. A menu goes down the
+ * option `through` puts on the path, and down its first option when nothing does: a timeline that
+ * stopped at every menu would end at the first one.
+ */
+export function walkStoryStageTimeline(input: {
+    document: StoryDocument;
+    sceneId: string;
+    /** Rows to put on the walked path: the options chosen at each menu, the row being read. */
+    through?: readonly StoryBlockId[];
+    animations?: ReadonlyMap<string, StoryAnimationAsset> | Record<string, StoryAnimationAsset>;
+    savedVariables?: SavedVariableRuntimeTable;
+    persistentVariables?: SavedVariableRuntimeTable;
+    readPersistent?: (storageKey: string) => StoryLiteralValue | null | undefined;
+    characters?: readonly DevModeCharacterSummary[];
+}): StageTimelineWalk {
+    const scene = input.document.scenes[input.sceneId];
+    if (!scene) {
+        return { frames: [], choices: [] };
+    }
+    const animations = input.animations instanceof Map
+        ? input.animations
+        : new Map(Object.entries(input.animations ?? {}));
+    const walker = new SnapshotWalker(
+        scene,
+        null,
+        animations,
+        savedVariableDefsFromView(collectSavedVariableView(input.document, input.savedVariables)),
+        savedVariableDefsFromView(buildMergedVariableView(
+            Object.values(input.persistentVariables ?? {}),
+            Object.values(storyPersistentDefs(input.document)),
+        )),
+        input.readPersistent,
+        new Map((input.characters ?? []).flatMap(character => (
+            character.entranceTransform ? [[character.id, character.entranceTransform] as const] : []
+        ))),
+        new Map((input.characters ?? []).flatMap(character => (
+            character.behaviours && hasCharacterBehaviourRows(character.behaviours) ? [[character.id, character.behaviours] as const] : []
+        ))),
+    );
+    for (const blockId of input.through ?? []) {
+        walker.addToPath(blockId);
+    }
+    return walker.walkTimeline();
+}
 
 /**
  * Lower bound on camera zoom (a zero/negative scale is a broken transform, not a shot). Mirrors the
@@ -467,6 +574,9 @@ export function computeStoryStageSnapshot(input: {
         new Map((input.characters ?? []).flatMap(character => (
             character.entranceTransform ? [[character.id, character.entranceTransform] as const] : []
         ))),
+        new Map((input.characters ?? []).flatMap(character => (
+            character.behaviours && hasCharacterBehaviourRows(character.behaviours) ? [[character.id, character.behaviours] as const] : []
+        ))),
     );
     return walker.run();
 }
@@ -572,6 +682,17 @@ class SnapshotWalker {
     private targetCamera: Record<string, unknown> | null = null;
     private nvl = false;
     private reachedTarget = false;
+    /** Set only by {@link walkTimeline}: the frames and menus a whole-scene walk records. */
+    private timeline: StageTimelineWalk | null = null;
+    /**
+     * Each character's state for the cast's behaviours, speaking or not; absent while it is in
+     * neither (not yet through a line since it came on). The walk follows one path, so unlike the
+     * compiled guards it knows this exactly.
+     */
+    private readonly behaviourStates = new Map<string, "speaking" | "silent">();
+    /** Characters with behaviours that the walked path has on stage. */
+    private readonly behaviourPresence = new Set<string>();
+    private readonly behaviourStageNames: ReadonlyMap<string, string>;
 
     constructor(
         private readonly scene: StoryScene,
@@ -585,7 +706,10 @@ class SnapshotWalker {
         private readonly readPersistent: ((storageKey: string) => StoryLiteralValue | null | undefined) | undefined,
         /** characterId → the entrance defaults that character carries; only characters that set one. */
         private readonly entranceDefaults: ReadonlyMap<string, StoryTransformProps>,
+        /** characterId → the behaviours that character carries; only characters with a behaviour row. */
+        private readonly behaviours: ReadonlyMap<string, CharacterBehaviours> = new Map(),
     ) {
+        this.behaviourStageNames = characterBehaviourStageNames(scene, behaviours.keys());
         if (targetBlockId) {
             this.addToPath(targetBlockId);
         }
@@ -645,8 +769,65 @@ class SnapshotWalker {
             camera: this.camera,
             targetCamera: this.targetCamera,
             nvl: this.nvl,
+            behaviourStates: Object.fromEntries(this.behaviourStates),
+            behaviourPresence: [...this.behaviourPresence],
             diagnostics: this.diagnostics,
         };
+    }
+
+    /** See {@link walkStoryStageTimeline}. */
+    walkTimeline(): StageTimelineWalk {
+        const timeline: StageTimelineWalk = { frames: [], choices: [] };
+        this.timeline = timeline;
+        this.scanCompileOrder(this.scene.rootBlockIds);
+        const layers = sceneLayerStack(this.scene);
+        layers.forEach((layer, index) => {
+            if (layer.kind === "custom") {
+                this.ensure("layer", layer.name, layer.id).zIndex = sceneLayerZIndex(layers, index);
+            }
+        });
+        this.visitList(this.scene.rootBlockIds, false);
+        this.timeline = null;
+        return timeline;
+    }
+
+    /** Record the stage as it stands now, once `block` has run. A no-op outside a timeline walk. */
+    private recordFrame(block: StoryBlock): void {
+        if (!this.timeline || this.inert > 0) {
+            return;
+        }
+        const displayables: StageTimelineDisplayable[] = [];
+        for (const key of this.order) {
+            const record = this.displayables.get(key);
+            if (!record || record.kind === "layer") {
+                continue;
+            }
+            displayables.push({
+                kind: record.kind,
+                objectName: record.objectName,
+                ...(record.sourceBlockId ? { sourceBlockId: record.sourceBlockId } : {}),
+                visible: record.visible,
+                ...(record.source ? { source: record.source } : {}),
+                ...(record.text !== undefined ? { text: record.text } : {}),
+                signature: JSON.stringify([record.visible, record.source, record.props, record.effects, record.loop, record.text]),
+            });
+        }
+        this.timeline.frames.push({
+            blockId: block.id,
+            background: this.background ? { ...this.background } : null,
+            displayables,
+            camera: this.camera ? { ...this.camera, props: { ...this.camera.props }, effects: { ...this.camera.effects } } : null,
+            music: this.music ? { ...this.music } : null,
+            sounds: [...this.soundSources].map(([objectName, sourceBlockId]) => {
+                const state = this.soundStates.get(objectName);
+                return { objectName, sourceBlockId, playing: state?.playing ?? false, paused: state?.paused ?? false };
+            }),
+            vfx: [...this.vfx.values()].map(record => ({
+                objectName: record.objectName,
+                sourceBlockId: record.sourceBlockId,
+                showing: record.shownBy !== undefined,
+            })),
+        });
     }
 
     /**
@@ -883,7 +1064,9 @@ class SnapshotWalker {
                 this.visitList(block.childrenIds, insideNvl);
                 return;
             }
-            // narration / dialogue have no stage-state effect before the target.
+            // A line stages nothing itself; the cast's behaviours it sets off do.
+            this.applyLineBehaviours(block);
+            this.recordFrame(block);
             this.visitList(block.childrenIds, insideNvl);
             return;
         }
@@ -894,6 +1077,8 @@ class SnapshotWalker {
                 return;
             }
             this.applyAction(block, block.payload);
+            this.trackBehaviourPresence(block);
+            this.recordFrame(block);
             this.visitList(block.childrenIds, insideNvl);
             return;
         }
@@ -907,6 +1092,11 @@ class SnapshotWalker {
                 this.visitList(block.childrenIds, insideNvl);
                 return;
             }
+            if (this.timeline && (block.payload.control === "ending" || block.payload.control === "quit")) {
+                this.recordFrame(block);
+                this.reachedTarget = true;
+                return;
+            }
             if (block.payload.control === "repeat" && (block.payload.until !== undefined || (block.payload.times ?? 1) !== 1)) {
                 // A conditional loop says the same thing more strongly: how many times it would have
                 // run is not knowable without running it, so the snapshot walks the body exactly once.
@@ -917,6 +1107,12 @@ class SnapshotWalker {
         }
 
         if (block.kind === "jump") {
+            if (this.timeline) {
+                // Play leaves the scene here, so no row after it runs.
+                this.recordFrame(block);
+                this.reachedTarget = true;
+                return;
+            }
             this.diagnostic(block.id, translate("story.preview.diagnostics.sceneJumpIgnored"));
             return;
         }
@@ -926,6 +1122,24 @@ class SnapshotWalker {
     }
 
     private visitChoice(block: Extract<StoryBlock, { kind: "nodeAction" }>, insideNvl: boolean): void {
+        if (this.timeline) {
+            this.recordFrame(block);
+            // A timeline runs past every menu: the option on the path, or else the first one the
+            // compiler keeps, so the rows after the menu are still on it.
+            const options = block.childrenIds
+                .map(childId => this.scene.blocks[childId])
+                .filter((child): child is StoryBlock => Boolean(child) && !child?.disabled);
+            const option = options.find(child => this.pathBlockIds.has(child.id)) ?? options[0];
+            this.timeline.choices.push({
+                choiceBlockId: block.id,
+                optionBlockIds: options.map(child => child.id),
+                takenOptionId: option?.id ?? null,
+            });
+            if (option) {
+                this.visitList(option.childrenIds, insideNvl);
+            }
+            return;
+        }
         if (this.pathBlockIds.has(block.id)) {
             const option = block.childrenIds
                 .map(childId => this.scene.blocks[childId])
@@ -1084,6 +1298,82 @@ class SnapshotWalker {
         }
     }
 
+    /** Keep {@link behaviourPresence} in step with the entrances and exits the path runs. */
+    private trackBehaviourPresence(block: StoryBlock): void {
+        if (this.inert > 0 || this.declaring || this.behaviours.size === 0) {
+            return;
+        }
+        const change = characterBehaviourPresenceChange(block, this.behaviourStageNames);
+        if (change?.onStage) {
+            this.behaviourPresence.add(change.characterId);
+        } else if (change) {
+            this.behaviourPresence.delete(change.characterId);
+        }
+        // In neither state once it comes on or goes off; the next line decides, as the compile does.
+        if (change) {
+            this.behaviourStates.delete(change.characterId);
+        }
+    }
+
+    /**
+     * The cast's behaviours at one line, applied the way the compiled guards run them: every character
+     * on stage moved into the state the line calls for - the speaker into speaking, the rest into not
+     * speaking - running its event wherever its state changes, others before the speaker, with a
+     * behaviour row a hand-written row overrides left out.
+     */
+    private applyLineBehaviours(block: StoryBlock): void {
+        if (this.inert > 0 || this.declaring || this.behaviours.size === 0 || speakingRowSkipsBehaviours(block)) {
+            return;
+        }
+        const speaker = speakingRowSpeaker(block);
+        if (speaker === undefined) {
+            return;
+        }
+        const written = handWrittenChannelsBeforeLine(this.scene, block.id);
+        const present = [...this.behaviourPresence];
+        const order = [...present.filter(characterId => characterId !== speaker), ...present.filter(characterId => characterId === speaker)];
+        for (const characterId of order) {
+            const desired = characterId === speaker ? "speaking" : "silent";
+            if (this.behaviourStates.get(characterId) === desired) {
+                continue;
+            }
+            this.applyBehaviourRows(block, characterId, desired === "speaking" ? "startSpeaking" : "stopSpeaking", written);
+            this.behaviourStates.set(characterId, desired);
+        }
+    }
+
+    private applyBehaviourRows(line: StoryBlock, characterId: string, event: CharacterBehaviourEvent, written: ReadonlyMap<string, string>): void {
+        const prefix = `${line.id}~${characterId}~${event}~`;
+        const diagnosticsFrom = this.diagnostics.length;
+        for (const row of this.behaviours.get(characterId)?.[event] ?? []) {
+            if (row.kind !== "action" || behaviourRowOverridden(row, written) || !this.behaviourTargetOnStage(row)) {
+                continue;
+            }
+            const synthetic = { ...row, id: `${prefix}${row.id}`, parentId: line.parentId, childrenIds: [] } as Extract<StoryBlock, { kind: "action" }>;
+            this.applyAction(synthetic, synthetic.payload);
+        }
+        // Reported against the line an author can open, as the compile reports them.
+        for (let index = diagnosticsFrom; index < this.diagnostics.length; index += 1) {
+            if (this.diagnostics[index].blockId?.startsWith(prefix)) {
+                this.diagnostics[index] = { ...this.diagnostics[index], blockId: line.id };
+            }
+        }
+    }
+
+    /**
+     * Whether what a behaviour row addresses is on the stage the path built. A row naming a portrait
+     * that is not there would otherwise be filed as a new, hidden record - an object the compile
+     * never registered.
+     */
+    private behaviourTargetOnStage(row: StoryBlock): boolean {
+        const subject = [...storyRowStageChannels(row)][0]?.split("|")[0];
+        if (!subject?.startsWith("stage:")) {
+            return true;
+        }
+        const name = subject.slice("stage:".length);
+        return [this.key("image", name), this.key("text", name), this.key("layer", name)].some(key => this.displayables.has(key));
+    }
+
     private applyAction(block: StoryBlock, payload: StoryActionPayload): void {
         if (this.inert > 0) {
             return;
@@ -1204,7 +1494,10 @@ class SnapshotWalker {
     }
 
     private applyImage(block: StoryBlock, payload: Extract<StoryActionPayload, { action: "image" }>): void {
-        const record = this.ensure("image", payload.objectName, block.id);
+        const name = payload.operation === "show" && !declaresStageObject(payload)
+            ? displayableStageRefName(this.scene, payload.target, payload.objectName).name
+            : payload.objectName;
+        const record = this.ensure("image", name, block.id);
         if (payload.autoFit !== undefined) {
             record.autoFit = payload.autoFit;
         }
@@ -1370,7 +1663,10 @@ class SnapshotWalker {
     }
 
     private applyText(block: StoryBlock, payload: Extract<StoryActionPayload, { action: "text" }>): void {
-        const record = this.ensure("text", payload.objectName, block.id);
+        const name = payload.operation === "show"
+            ? displayableStageRefName(this.scene, payload.target, payload.objectName).name
+            : payload.objectName;
+        const record = this.ensure("text", name, block.id);
         if ((payload.operation === "create" || payload.operation === "setText") && payload.text !== undefined) {
             record.text = payload.text;
         }

@@ -28,7 +28,7 @@ export function SurfaceEditorToolbarButtonGroup({
 
 /** Match standalone toolbar buttons: fixed 36×36 cells, no flex grow. */
 const SEG_BASE =
-    "flex h-9 w-9 shrink-0 items-center justify-center border-0 bg-transparent px-0 text-xs transition-colors outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-50";
+    "flex h-9 w-9 shrink-0 items-center justify-center border-0 bg-transparent px-0 text-xs transition-colors outline-none focus-visible:z-10 disabled:cursor-not-allowed disabled:opacity-50";
 
 export type SurfaceEditorToolbarSegButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     active?: boolean;
@@ -66,7 +66,7 @@ export const SurfaceEditorToolbarSegButton = forwardRef<HTMLButtonElement, Surfa
  * is how the two drifted apart in the first place.
  */
 const STANDALONE_BASE =
-    "flex h-9 w-9 shrink-0 items-center justify-center rounded-md border bg-transparent px-0 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-50";
+    "flex h-9 w-9 shrink-0 items-center justify-center rounded-md border bg-transparent px-0 text-xs transition-colors outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 export type SurfaceEditorToolbarButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
     active?: boolean;

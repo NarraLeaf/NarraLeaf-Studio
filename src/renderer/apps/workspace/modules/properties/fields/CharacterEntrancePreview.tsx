@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { StoryTransformProps } from "@shared/types/story";
 import { storyTransformPropsToNlr } from "@shared/story/transformProps";
@@ -11,9 +11,18 @@ import type { Character } from "@/lib/workspace/services/character/Character";
  * Longest edge of the picture asked for, which is plenty for a box the width of a side panel. It sets
  * how sharply she is drawn and never how big: her size comes from the artwork's own pixels.
  */
-const SPRITE_COMPOSITE_PX = 512;
+export const SPRITE_COMPOSITE_PX = 512;
 /** Screen pixels of horizontal drag per 1.0 of zoom - the sensitivity the Story Motion stage uses. */
 const ZOOM_DRAG_PX = 180;
+/**
+ * The dialogue box of a new project's starter UI, as shares of the stage (`createDialogStageTemplate`
+ * in `UIDocumentService`): 86% wide, centred, 24% tall but never under 180 design pixels, 4% off the
+ * bottom. A stand-in, not the project's own box - the point is to see whether her face clears it.
+ */
+const DIALOGUE_BOX_WIDTH = 0.86;
+const DIALOGUE_BOX_HEIGHT = 0.24;
+const DIALOGUE_BOX_MIN_PX = 180;
+const DIALOGUE_BOX_BOTTOM = 0.04;
 /** A stage a sprite is placed on is 0-1 in each axis; past that she is off the world. */
 function clampAlign(value: number): number {
     return Math.min(1, Math.max(0, value));
@@ -48,7 +57,9 @@ export function CharacterEntrancePreview(props: {
 }) {
     const { t } = useTranslation();
     const boxRef = useRef<HTMLDivElement | null>(null);
+    const cancelZoomDragRef = useRef<(() => void) | null>(null);
     const [draft, setDraft] = useState<StoryTransformProps | null>(null);
+    const characterId = props.character.profile.getId();
     const shown = draft ?? props.value;
     const stageWidth = Math.max(1, props.stageSize.width);
     const stageHeight = Math.max(1, props.stageSize.height);
@@ -58,6 +69,12 @@ export function CharacterEntrancePreview(props: {
     // picture to composite (the backend draws her at play time), and falls back to the sample figure:
     // the placement is still hers, and it is the placement this box is for.
     const sprite = useCompositedSprite(props.character, {}, SPRITE_COMPOSITE_PX);
+    const dialogueBoxHeight = Math.min(1, Math.max(DIALOGUE_BOX_HEIGHT, DIALOGUE_BOX_MIN_PX / stageHeight));
+
+    useEffect(() => {
+        setDraft(null);
+        return () => cancelZoomDragRef.current?.();
+    }, [characterId]);
 
     const nlr = useMemo(() => storyTransformPropsToNlr(shown), [shown]);
     const zoom = typeof nlr.zoom === "number" ? nlr.zoom : 1;
@@ -129,25 +146,42 @@ export function CharacterEntrancePreview(props: {
         }
         event.preventDefault();
         event.stopPropagation();
+        cancelZoomDragRef.current?.();
         const startX = event.clientX;
         const startZoom = zoom;
         let latest: StoryTransformProps | null = null;
+        const view = event.currentTarget.ownerDocument.defaultView ?? window;
+        const pointerId = event.pointerId;
         const onMove = (moveEvent: PointerEvent) => {
+            if (moveEvent.pointerId !== pointerId) return;
             latest = withProps({
                 zoom: Number(Math.max(0.05, startZoom + (moveEvent.clientX - startX) / ZOOM_DRAG_PX).toFixed(4)),
             });
             setDraft(latest);
         };
-        const onUp = () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
+        const cleanup = () => {
+            view.removeEventListener("pointermove", onMove);
+            view.removeEventListener("pointerup", onUp);
+            view.removeEventListener("pointercancel", onCancel);
+            cancelZoomDragRef.current = null;
+        };
+        const onUp = (upEvent: PointerEvent) => {
+            if (upEvent.pointerId !== pointerId) return;
+            cleanup();
             setDraft(null);
             if (latest) {
                 props.onCommit(latest);
             }
         };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
+        const onCancel = (cancelEvent: PointerEvent) => {
+            if (cancelEvent.pointerId !== pointerId) return;
+            cleanup();
+            setDraft(null);
+        };
+        cancelZoomDragRef.current = cleanup;
+        view.addEventListener("pointermove", onMove);
+        view.addEventListener("pointerup", onUp);
+        view.addEventListener("pointercancel", onCancel);
     }, [props, withProps, zoom]);
 
     return (
@@ -163,14 +197,14 @@ export function CharacterEntrancePreview(props: {
                 }
             }}
             onPointerUp={() => {
-                if (draft) {
+                if (draft && !cancelZoomDragRef.current) {
                     props.onCommit(draft);
                 }
-                setDraft(null);
+                if (!cancelZoomDragRef.current) setDraft(null);
             }}
+            onPointerCancel={() => setDraft(null)}
         >
-            {/* The floor. A character's baseline is read against it, so it is the one piece of
-                furniture this box needs - a dialogue bar would only cover the answer. */}
+            {/* The floor. A character's baseline is read against it. */}
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-edge" />
             <div className="pointer-events-none absolute" style={frameStyle}>
                 {sprite.url ? (
@@ -184,6 +218,18 @@ export function CharacterEntrancePreview(props: {
                     <SampleSubject />
                 )}
             </div>
+            {/* Where the dialogue box sits, over her as it would be in play: what a framing is
+                judged by is whether her face stays clear of it. */}
+            <div
+                className="pointer-events-none absolute rounded-md border border-edge-strong bg-surface-raised opacity-80"
+                data-testid="entrance-dialogue-box"
+                style={{
+                    left: `${(100 - DIALOGUE_BOX_WIDTH * 100) / 2}%`,
+                    width: `${DIALOGUE_BOX_WIDTH * 100}%`,
+                    bottom: `${DIALOGUE_BOX_BOTTOM * 100}%`,
+                    height: `${dialogueBoxHeight * 100}%`,
+                }}
+            />
             <div
                 className="absolute bottom-1 right-1 h-4 w-4 cursor-ew-resize rounded-md border border-edge-strong bg-primary"
                 onPointerDown={startZoomDrag}

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { PanelsTopLeft } from "lucide-react";
 import { DetachedWindow } from "@/lib/components/layout";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import {
@@ -7,7 +8,9 @@ import {
     type DetachedEditorOnClose,
 } from "@/lib/settings/detachedEditorCloseOptions";
 import { useTranslation } from "@/lib/i18n";
+import { useRegistry } from "../registry";
 import { BlueprintEntryTab } from "../modules/blueprint-lite/editors/BlueprintEntryTab";
+import { UISurfaceEditorTab } from "../modules/ui-editor/editors/UISurfaceEditorTab";
 import { useOpenBlueprintTarget } from "../modules/blueprint-lite/hooks/useOpenBlueprintTarget";
 import { blueprintTargetKeepingLayer } from "../modules/blueprint-lite/blueprintEntryTabId";
 import {
@@ -30,6 +33,7 @@ export function DetachedEditorsHost() {
     const entries = useSyncExternalStore(subscribeDetachedEditors, readDetachedEditors);
     const onCloseBehavior = useDetachedEditorOnClose();
     const openBlueprint = useOpenBlueprintTarget();
+    const { openEditorTab } = useRegistry();
     const { t } = useTranslation();
 
     // Read at close time, not at render time: the author can change the setting in the separate
@@ -46,10 +50,24 @@ export function DetachedEditorsHost() {
             if (behaviorRef.current !== "restoreTab") {
                 return;
             }
-            // Back on the layer the window had open, which the window kept in its payload.
-            openBlueprint(blueprintTargetKeepingLayer(entry.payload, entry.tabTitle));
+            if (entry.kind === "blueprint") {
+                // Back on the layer the window had open, which the window kept in its payload.
+                openBlueprint(blueprintTargetKeepingLayer(entry.payload, entry.tabTitle));
+                return;
+            }
+            // Back as the tab it was, under the name it had. The tab id is the window key, so the
+            // restored editor is the same surface the window was showing.
+            openEditorTab({
+                id: entry.tabId,
+                title: entry.tabTitle,
+                icon: <PanelsTopLeft className="w-4 h-4" />,
+                component: UISurfaceEditorTab,
+                payload: entry.payload,
+                closable: true,
+                modified: false,
+            });
         },
-        [openBlueprint, t],
+        [openBlueprint, openEditorTab, t],
     );
 
     return (
@@ -61,7 +79,11 @@ export function DetachedEditorsHost() {
                     title={entry.title}
                     onClosed={() => onWindowClosed(entry)}
                 >
-                    <BlueprintEntryTab tabId={entry.tabId} payload={entry.payload} active />
+                    {entry.kind === "blueprint" ? (
+                        <BlueprintEntryTab tabId={entry.tabId} payload={entry.payload} active />
+                    ) : (
+                        <UISurfaceEditorTab tabId={entry.tabId} payload={entry.payload} active />
+                    )}
                 </DetachedWindow>
             ))}
         </>

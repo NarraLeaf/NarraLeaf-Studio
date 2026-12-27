@@ -97,7 +97,7 @@ export const AGENT_MAIN_TOOL_HANDLERS: Readonly<Record<string, AgentMainToolHand
     build: runBuild,
 };
 
-async function agentStatus(host: AgentMainToolHost): Promise<AgentCallResult> {
+async function agentStatus(host: AgentMainToolHost, _args: Record<string, unknown>, context: AgentCallContext): Promise<AgentCallResult> {
     const policy = host.policy();
     const workspaces = await host.openWorkspaces();
     const projects = await Promise.all(workspaces.map(async handle => {
@@ -109,6 +109,7 @@ async function agentStatus(host: AgentMainToolHost): Promise<AgentCallResult> {
             responding: state !== null,
             paused: state?.paused ?? null,
             follow: state?.follow ?? null,
+            team: state?.team ?? null,
             pluginTools: host.pluginToolsOf(handle),
         };
     }));
@@ -123,15 +124,28 @@ async function agentStatus(host: AgentMainToolHost): Promise<AgentCallResult> {
             const tools = project.pluginTools.length > 0
                 ? `\n  Plugin tools here: ${project.pluginTools.join(", ")}. If your tool list lacks them, list tools again (your client may cache the list).`
                 : "";
+            const team = project.team === null
+                ? ""
+                : `\n  ${[
+                    `TEAM PROJECT (server ${project.team.state}${project.team.mayEdit ? "" : ", read-only role"}): every edit is sent to the team server and appears once the server applies it, and other members see it live.`,
+                    !project.team.mayEdit
+                        ? "Your writes are refused: the author's role here is read-only."
+                        : project.team.state === "online" ? "" : "Not connected now: edits wait on this machine until it reconnects.",
+                ].filter(Boolean).join(" ")}`;
             const trust = project.trusted
                 ? ""
                 : "\n  NOT TRUSTED by the author: you may read it, but changes, folder access outside it and imports are refused until they trust it.";
-            return `- ${project.name ?? path.basename(project.path)} (${project.path}): ${flags}${trust}${tools}`;
+            return `- ${project.name ?? path.basename(project.path)} (${project.path}): ${flags}${team}${trust}${tools}`;
         }),
         projects.length > 1 ? "More than one project is open: pass `project` (its path) to every workspace tool." : "",
-        policy.writesEnabled
-            ? "Write access: on."
-            : "Write access: OFF. Read tools work; every write is refused until the author turns on \"Allow agents to change projects\" in Studio's Settings > Agent access.",
+        // A plugin's own agent (Sidekick) asks the author before each write itself, so the Settings
+        // switch for outside agents does not describe what it can do: saying "OFF" there made the
+        // model tell the author to go flip a switch that would change nothing.
+        context.writesAskPerCall === true
+            ? "Write access: each change is put to the author in a Studio window before it runs, and runs only if they allow it."
+            : policy.writesEnabled
+                ? "Write access: on."
+                : "Write access: OFF. Read tools work; every write is refused until the author turns on \"Allow agents to change projects\" in Studio's Settings > Agent access.",
         policy.fullAccess
             ? "Full access: on. You may read files in any folder without asking, except Studio's own folders, the home folder as a whole and file-system roots."
             : policy.allowedImportRoots.length > 0

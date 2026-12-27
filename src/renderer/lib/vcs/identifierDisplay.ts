@@ -1,4 +1,5 @@
 import { assetStorageIdFromContentPath } from "@shared/utils/assetStorageId";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 /**
  * Keeping the identifiers Studio generates off the version-control surfaces.
@@ -49,13 +50,17 @@ export function containsGeneratedIdentifier(text: string): boolean {
  * the rule is kept where they are drawn: the account this installation is signed in as is drawn as
  * its name, and any other generated identifier is not drawn at all, which is how a version that
  * names nobody is drawn anyway.
+ *
+ * A version recorded before anyone had given a name is one of those. It stores Studio's own name in
+ * the author's place, and drawn as recorded it signed every version of a new project "NarraLeaf
+ * Studio".
  */
 export function revisionAuthorLabel(
     author: string | undefined,
     account?: { readonly userId: string; readonly identity: string } | null,
 ): string | null {
     const trimmed = author?.trim() ?? "";
-    if (trimmed === "") {
+    if (trimmed === "" || trimmed === UNCONFIGURED_IDENTITY) {
         return null;
     }
     if (account && trimmed === account.userId) {

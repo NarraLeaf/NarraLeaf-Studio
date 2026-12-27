@@ -17,6 +17,6 @@ describe("the word a recording name spells for narration and options", () => {
     });
 
     it("is matched in every language Studio has", () => {
-        expect(voiceSpeakerWordsInEveryLanguage("narration")).toEqual(["Narration", "旁白", "地の文"]);
+        expect(voiceSpeakerWordsInEveryLanguage("narration")).toEqual(["旁白", "Narration", "地の文"]);
     });
 });

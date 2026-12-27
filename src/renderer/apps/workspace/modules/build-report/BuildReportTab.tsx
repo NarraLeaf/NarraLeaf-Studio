@@ -17,6 +17,7 @@ import { BuildService } from "@/lib/workspace/services/core/BuildService";
 import { Services } from "@/lib/workspace/services/services";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { useWorkspace } from "../../context";
+import { TeamBuildUploadButton } from "../team/TeamBuildUploadButton";
 import { DashboardSection, StatTile } from "../dashboard/DashboardPrimitives";
 import { formatByteSize } from "../asset-overview/assetOverviewModel";
 import {
@@ -82,6 +83,9 @@ export function BuildReportTab() {
     );
 
     const [run, setRun] = useState<LastGameBuildRun | null>(null);
+    // Whether the read is still out or failed: both used to show "no finished build", which reads
+    // as the record being gone.
+    const [loadState, setLoadState] = useState<"loading" | "loaded" | "failed">("loading");
 
     /**
      * The recorded run, re-read whenever one finishes.
@@ -95,10 +99,20 @@ export function BuildReportTab() {
             return;
         }
         let current = true;
+        let generation = 0;
+        setRun(null);
+        setLoadState("loading");
         const load = () => {
+            const request = ++generation;
             void buildService.loadLastRun().then(next => {
-                if (current) {
+                if (current && request === generation) {
                     setRun(next);
+                    setLoadState("loaded");
+                }
+            }).catch(error => {
+                console.warn("[BuildReport] Could not read the last build", error);
+                if (current && request === generation) {
+                    setLoadState("failed");
                 }
             });
         };
@@ -124,7 +138,11 @@ export function BuildReportTab() {
     if (!run) {
         return (
             <div className="flex h-full min-h-0 flex-col bg-surface" data-help-topic="build">
-                <EmptyState title={t("build.report.empty")} />
+                <EmptyState
+                    title={loadState === "loading"
+                        ? t("common.loading")
+                        : loadState === "failed" ? t("build.report.loadFailed") : t("build.report.empty")}
+                />
             </div>
         );
     }
@@ -194,6 +212,7 @@ export function BuildReportTab() {
                                         <span className="shrink-0 text-2xs tabular-nums text-fg-subtle">
                                             {artifact.bytes === undefined ? t("build.size.unknown") : formatByteSize(artifact.bytes)}
                                         </span>
+                                        <TeamBuildUploadButton path={artifact.path} name={artifact.name} platforms={platforms} />
                                     </li>
                                 ))}
                             </ul>

@@ -137,7 +137,7 @@ describe("the speaker picker's cast groups as submenus", () => {
 
     it("open the column on a click on the group", () => {
         openPicker();
-        fireEvent.mouseDown(document.body.querySelector("[data-character-id=\"group:g-extras\"]")!);
+        fireEvent.click(document.body.querySelector("[data-character-id=\"group:g-extras\"]")!);
 
         expect(highlighted()).toEqual(["clerk"]);
     });
@@ -149,6 +149,19 @@ describe("the speaker picker's cast groups as submenus", () => {
         // The typed name itself trails as a bare speaker, as it always has.
         expect(listed()).toEqual(["guard", "name:gua"]);
         expect(column()).toBeNull();
+    });
+
+    it("highlight the speaker typed in full, wherever its group files it", () => {
+        const cast = [character("lead", "Annabel"), character("clerk", "Anna", "g-extras")];
+        const onChoose = vi.fn();
+        render(<CharacterSelectTrigger characters={cast} tempSpeakers={[]} characterId={undefined} speakerName={undefined} onChoose={onChoose} onCreateCharacter={vi.fn()} />);
+        fireEvent.click(screen.getByRole("button"));
+        fireEvent.change(field(), { target: { value: "An" } });
+        expect(highlighted()).toEqual(["lead"]);
+        fireEvent.change(field(), { target: { value: "Anna" } });
+        expect(highlighted()).toEqual(["clerk"]);
+        press("Enter");
+        expect(onChoose).toHaveBeenCalledWith({ characterId: "clerk" });
     });
 
     it("list members under their group's name when the preference is off", () => {

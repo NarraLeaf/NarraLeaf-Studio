@@ -28,6 +28,7 @@ import type { SaveCompatibilityConfiguration } from "@shared/types/saveCompatibi
 import type { SaveLocationConfiguration } from "@shared/utils/userDataLocation";
 import type { LanguageChangeConfiguration } from "@shared/types/localization";
 import type { SigningPlatform } from "@shared/types/signing";
+import type { PlayerProjectSettings } from "@shared/player/playerPackage";
 import type { WindowConfiguration } from "@shared/types/appWindow";
 import type { LetterboxConfiguration } from "@shared/types/letterbox";
 import type { VfxConfiguration } from "@shared/types/vfx";
@@ -171,6 +172,11 @@ export type NetworkConfiguration = {
      * migrated from - see {@link normalizeNetworkConfiguration}.
      */
     allowHttp: boolean;
+    /**
+     * Stored and carried through normalisation, and named in the version-control diff, but read by
+     * nothing that runs: no setting shows them and neither the build nor Dev Mode consults them. The
+     * network reach of a game is decided by {@link policy} and its allowlist alone.
+     */
     allowRemoteResource: boolean;
     allowRemoteScript: boolean;
     /**
@@ -357,7 +363,8 @@ export type PatchConfiguration = {
  * credential to import, rather than the build silently shipping unsigned.
  *
  * Every platform but the web export has an entry; a web export is files on a
- * server, with nothing to sign.
+ * server, with nothing to sign. The Player entry signs the `.nlgame` itself: the Player pins the
+ * publisher key and warns when an update is signed by another one.
  */
 export type SigningConfiguration = {
     /** Credential id for the Windows target (Authenticode). */
@@ -370,6 +377,8 @@ export type SigningConfiguration = {
     android?: string;
     /** Credential id for the Apple identity the .ipa is signed with. */
     ios?: string;
+    /** Credential id for the NarraLeaf Player publisher key the `.nlgame` is signed with. */
+    player?: string;
 };
 
 /**
@@ -382,6 +391,7 @@ const SIGNING_PLATFORM_KEYS: Record<SigningPlatform, true> = {
     linux: true,
     android: true,
     ios: true,
+    player: true,
 };
 
 /** The platforms a project can point at a signing credential, in display order. */
@@ -465,6 +475,8 @@ export type ProjectAppConfiguration = {
     assetCompression?: AssetCompressionConfiguration;
     /** Mobile shell behaviour; absent until configured (see the defaults). */
     mobile?: MobileConfiguration;
+    /** NarraLeaf Player export identity and launch options; absent until configured. */
+    player?: PlayerProjectSettings;
     /** What the shipped game's window does; absent until configured (see the defaults). */
     window?: WindowConfiguration;
     /** What the game shows outside its stage; absent until configured (see the defaults). */
@@ -704,7 +716,7 @@ export function lintingConfigurationForWrite(stored: unknown, patch: Partial<Lin
 }
 
 /** Platforms a stored selection may name. */
-const ALL_BUILD_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "android", "ios"];
+const ALL_BUILD_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "player", "android", "ios"];
 
 /** Keep only formats electron-builder supports for the given platform. */
 function sanitizeFormats(platform: GameBuildPlatform, value: unknown): GameBuildFormat[] {

@@ -14,6 +14,9 @@ import { HostVisibility } from "@/lib/components/layout";
 import { hasClosedTabs, reopenLastClosedTab } from "../../session/workspaceClosedTabsStore";
 import { useEditorGroupDrop } from "./useEditorGroupDrop";
 import { EditorGroupDropOverlay } from "./EditorGroupDropOverlay";
+import { EditedAsset } from "../ui/editedAsset";
+import { editorSubjectOf } from "../../modules/lint/problemsScope";
+import { TeamTabPeers } from "../../modules/team/TeamEditingPeers";
 import { tabStripRevealScrollLeft } from "./tabStripReveal";
 import { tabStripOverflow, type StripOverflow } from "./tabStripOverflow";
 import {
@@ -28,6 +31,12 @@ import { useTranslation } from "@/lib/i18n";
 import { EDITOR_TAB_BODY_ATTRIBUTE } from "../../hooks/previewTabPromotion";
 import { useShortcutLabels } from "../../hooks/useShortcutLabels";
 import { QUICK_OPEN_BINDING_ID } from "./QuickOpenPicker";
+
+/** The one asset a tab edits, or null for a tab about anything else. */
+function assetOf(tab: { id: string; payload?: unknown }): string | null {
+    const subject = editorSubjectOf(tab);
+    return subject?.kind === "asset" ? subject.assetId : null;
+}
 
 /** The tab menu's rows that a key also runs, by row id, so each row prints its chord. */
 const TAB_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
@@ -74,7 +83,8 @@ export function EditorGroup({ group }: EditorGroupProps) {
     const maxActiveEditors = useMaxActiveEditors();
     // Part of every mounted tab's key. A working-tree reload replaces the documents under these tabs,
     // so a tab whose scene/graph/asset is gone has to re-resolve rather than keep rendering what it
-    // loaded before; see useWorkspaceReloadGeneration.
+    // loaded before; see useWorkspaceReloadGeneration. A tab that reads its own subject is left out of
+    // it (`survivesReload`).
     const reloadGeneration = useWorkspaceReloadGeneration(context);
 
     // Keep-alive: keep up to `maxActiveEditors` most-recently-active tabs mounted (hidden with
@@ -426,7 +436,10 @@ export function EditorGroup({ group }: EditorGroupProps) {
     const handleEditorBodyClick = () => {
         if (!context || !group.focus) return;
         const uiService = context.services.get<UIService>(Services.UI);
-        uiService.focus.setFocus(FocusArea.Editor, group.focus);
+        const current = uiService.focus.getFocus();
+        if (current.area !== FocusArea.Editor || current.targetId !== group.focus) {
+            setActiveEditorTab(group.focus, group.id);
+        }
     };
 
     const handleCloseActiveTab = useCallback(() => {
@@ -519,6 +532,23 @@ export function EditorGroup({ group }: EditorGroupProps) {
                             focusTabStrip();
                         }}
                         onFocus={() => focusTabStrip()}
+                        // The strip took focus but answered no key. Left and Right step through the
+                        // tabs, Home and End go to either end - a tab list's keys.
+                        onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget || group.tabs.length === 0) {
+                                return;
+                            }
+                            const index = Math.max(0, group.tabs.findIndex(tab => tab.id === group.focus));
+                            let next: number | null = null;
+                            if (e.key === "ArrowRight") next = Math.min(group.tabs.length - 1, index + 1);
+                            else if (e.key === "ArrowLeft") next = Math.max(0, index - 1);
+                            else if (e.key === "Home") next = 0;
+                            else if (e.key === "End") next = group.tabs.length - 1;
+                            if (next !== null) {
+                                e.preventDefault();
+                                activateTabFromStrip(group.tabs[next].id);
+                            }
+                        }}
                         onWheel={(e) => {
                             e.preventDefault();
                             e.currentTarget.scrollLeft += e.deltaY;
@@ -597,13 +627,20 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                         )}
                                         {tab.icon && <span className="w-4 h-4 flex-shrink-0">{tab.icon}</span>}
 
-                                        {/* A preview tab wears its title in italics - the same one
-                                            mark every editor uses for "this is not settled yet",
-                                            and the only thing separating a tab that will be taken
-                                            over from one that will not. */}
-                                        <span className={`text-sm whitespace-nowrap ${tab.preview ? "italic" : ""}`}>
+                                        {/* A preview tab underlines its title with dots: the mark for "this is not
+                                            settled yet", and the only thing separating a tab that will be taken
+                                            over from one that will not. Not italics, the usual editor mark,
+                                            because Chinese and Japanese titles have no true italic and only lean. */}
+                                        {/* Capped and truncated, with the whole title on hover: a long scene
+                                            or file name used to stretch one tab across the strip. */}
+                                        <span
+                                            className={`max-w-60 truncate text-sm whitespace-nowrap ${tab.preview ? "underline decoration-dotted decoration-fg-subtle underline-offset-4" : ""}`}
+                                            data-tip={String(tab.title)}
+                                        >
                                             {String(tab.title)}
                                         </span>
+                                        {/* Who else on the team has this document open. */}
+                                        <TeamTabPeers tab={tab} />
 
                                         {/* One slot for the unsaved dot and the close button, the
                                             two things a tab says about itself after its name. They
@@ -689,7 +726,7 @@ export function EditorGroup({ group }: EditorGroupProps) {
                     const isActive = tab.id === group.focus;
                     return (
                         <div
-                            key={`${tab.id}:${reloadGeneration}`}
+                            key={tab.survivesReload ? tab.id : `${tab.id}:${reloadGeneration}`}
                             className="h-full w-full"
                             style={{ display: isActive ? undefined : "none" }}
                             aria-hidden={isActive ? undefined : true}
@@ -705,7 +742,9 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                     the body is not inside the box that just went `display: none`.
                                     This is how it learns to put itself away. */}
                                 <HostVisibility visible={isActive}>
-                                    <tab.component tabId={tab.id} payload={tab.payload} active={isActive} />
+                                    <EditedAsset assetId={assetOf(tab)}>
+                                        <tab.component tabId={tab.id} payload={tab.payload} active={isActive} />
+                                    </EditedAsset>
                                 </HostVisibility>
                             </WorkspacePanelErrorBoundary>
                         </div>

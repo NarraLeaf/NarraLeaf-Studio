@@ -100,7 +100,7 @@ export function BlueprintEditorLayout({
     // No right border: the resize seam on that edge is the line (see `EditorSidebarResizeHandle`).
     // Under a wallpaper it is clear like the editor area around it, and blurs the graph it floats
     // over so nodes and wires do not run through the member names (`nl-editor-sidebar-surface`).
-    const leftPanelClasses = `nl-editor-sidebar-surface absolute inset-y-0 left-0 z-10 flex shrink-0 flex-col bg-surface-sunken transition-transform duration-200 ease-out ${
+    const leftPanelClasses = `nl-editor-sidebar-surface absolute inset-y-0 left-0 z-10 flex shrink-0 flex-col bg-surface-sunken transition-[transform,opacity] duration-200 ease-out ${
         isLeftCollapsed ? "-translate-x-full opacity-0 pointer-events-none" : "translate-x-0 opacity-100 pointer-events-auto"
     }`;
 
@@ -139,7 +139,7 @@ export function BlueprintEditorLayout({
             >
                 <aside className={leftPanelClasses} style={{ width: panelWidth }}>
                     <div className="nl-frame-surface flex shrink-0 items-center justify-between border-b border-edge bg-surface-sunken px-2 py-1.5">
-                        <span className="text-2xs font-medium text-fg-subtle">
+                        <span className="text-2xs text-fg-muted">
                             {t("blueprint.panelLabel")}
                         </span>
                         <button

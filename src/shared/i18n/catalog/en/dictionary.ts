@@ -6,12 +6,14 @@
  */
 export const dictionary = {
     search: "Search terms",
+    termTaken: "There is already a term \"{term}\".",
     add: "Add term",
     /** The name a term added with nothing typed in the search box is created under. */
     newTerm: "New term",
     empty: "No terms",
     noMatches: "No matching terms",
     remove: "Remove term",
+    removeConfirm: "Delete the term \"{term}\"?",
     /** The row a right click on a selected word adds to the editable-text menu. */
     addSelection: "Add “{term}” to dictionary",
     field: {

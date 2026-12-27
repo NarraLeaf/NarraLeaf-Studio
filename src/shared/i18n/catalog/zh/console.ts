@@ -1,6 +1,18 @@
 import type { LocaleNamespace } from "../types";
 
 export const console = {
+    blueprintEvent: {
+        executionStarted: "开始执行",
+        executionFinished: "执行结束",
+        executionCancelled: "已取消执行",
+        nodeEnter: "进入节点",
+        nodeExit: "离开节点",
+        stateRead: "读取状态",
+        stateWrite: "写入状态",
+        bindingEvaluated: "计算绑定",
+        functionCall: "调用函数",
+        functionReturn: "函数返回",
+    },
     level: {
         error: "错误",
         warning: "警告",
@@ -10,6 +22,7 @@ export const console = {
     },
     channelsAria: "控制台通道",
     filterLevels: "筛选级别",
+    findPlaceholder: "查找日志",
     export: "导出日志",
     exportEmpty: "没有可导出的 {label} 日志",
     exportChoosingFolder: "选择要导出 {label} 日志的文件夹…",

@@ -14,6 +14,7 @@ import {
     type Connection,
     type Edge,
     type Node,
+    type NodeChange,
     type NodeTypes,
     type Viewport,
 } from "@xyflow/react";
@@ -205,6 +206,8 @@ export interface SceneFlowCanvasProps {
     minTitleRenderedPx?: number;
     /** Turns the map into an interactive reading of the story. See {@link SceneFlowEditing}. */
     editing?: SceneFlowEditing;
+    /** The keys that ask to delete the selected line, or null for none. See `useCanvasDeleteKeys`. */
+    deleteKeyCode?: string[] | null;
 }
 
 function resolvePosition(
@@ -231,6 +234,7 @@ function SceneFlowCanvasInner({
     fitPadding = 0.2,
     minTitleRenderedPx,
     editing,
+    deleteKeyCode = null,
 }: SceneFlowCanvasProps) {
     // React Flow derives document-wide ids from this (the dot-grid `<pattern>`, edge markers, handle
     // element ids) and falls back to a literal "1" when unset, so two canvases on one page collide.
@@ -241,6 +245,8 @@ function SceneFlowCanvasInner({
 
     const { fitView } = useReactFlow();
     const [nodes, setNodes, onNodesChange] = useNodesState<Node<SceneFlowNodeData | SceneFlowBranchNodeData>>([]);
+    const nodesRef = useRef(nodes);
+    nodesRef.current = nodes;
     const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
     const isDraggingRef = useRef(false);
 
@@ -479,13 +485,37 @@ function SceneFlowCanvasInner({
         isDraggingRef.current = true;
     }, []);
 
-    const handleNodeDragStop = useCallback((_: unknown, node: Node) => {
-        isDraggingRef.current = false;
-        // Arms ride along with the box they belong to; only the scene has a position worth storing.
-        if (node.type !== "scene") {
+    // Arrow keys move a selected box through React Flow without a drag, and only a drag stop stored
+    // positions: the box moved and then went back on the next rebuild. A position change that comes
+    // while no drag is under way is stored here instead.
+    const handleNodesChange = useCallback((changes: NodeChange<Node<SceneFlowNodeData | SceneFlowBranchNodeData>>[]) => {
+        onNodesChange(changes);
+        if (isDraggingRef.current) {
             return;
         }
-        onMoveScene(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) });
+        for (const change of changes) {
+            if (change.type !== "position" || change.dragging || !change.position) {
+                continue;
+            }
+            const moved = nodesRef.current.find(node => node.id === change.id);
+            if (moved?.type !== "scene") {
+                continue;
+            }
+            onMoveScene(change.id, { x: Math.round(change.position.x), y: Math.round(change.position.y) });
+        }
+    }, [onMoveScene, onNodesChange]);
+
+    const handleNodeDragStop = useCallback((_: unknown, node: Node, dragged: Node[] = [node]) => {
+        isDraggingRef.current = false;
+        // Every box that moved, not just the one under the pointer: a box-selected group dragged as
+        // one stored only the grabbed scene, and the rest snapped back on the next rebuild.
+        // Arms ride along with the box they belong to; only the scene has a position worth storing.
+        for (const moved of dragged.length > 0 ? dragged : [node]) {
+            if (moved.type !== "scene") {
+                continue;
+            }
+            onMoveScene(moved.id, { x: Math.round(moved.position.x), y: Math.round(moved.position.y) });
+        }
     }, [onMoveScene]);
 
     const handleNodeDoubleClick = useCallback((_: unknown, node: Node) => {
@@ -627,11 +657,16 @@ function SceneFlowCanvasInner({
         )}
         <ReactFlow
             ariaLabelConfig={flowAriaLabels}
+            // Below React Flow's default floor of 0.5, so a long story still fits on "Fit".
+            minZoom={0.1}
+            maxZoom={2}
             id={flowId}
             nodes={nodes}
             edges={edges}
             nodeTypes={sceneFlowNodeTypes}
-            onNodesChange={onNodesChange}
+            // Skip off-screen nodes and edges so large stories keep their DOM bounded.
+            onlyRenderVisibleElements
+            onNodesChange={handleNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeDragStart={handleNodeDragStart}
             onNodeDragStop={handleNodeDragStop}
@@ -655,8 +690,14 @@ function SceneFlowCanvasInner({
             // the context the connect gesture is careful to send the author to. Deliberately absent.
             edgesReconnectable={false}
             edgesFocusable={Boolean(editing)}
-            deleteKeyCode={editing ? ["Backspace", "Delete"] : null}
+            deleteKeyCode={editing ? deleteKeyCode : null}
             nodesDraggable
+            // The blueprint canvas's mouse: a left drag on empty canvas draws a selection box, and
+            // the middle button (or Space with the left) moves the view. Here a left drag used to
+            // pan and Shift turned it into the box - the same drag did opposite things in the two
+            // graph editors.
+            selectionOnDrag
+            panOnDrag={[1]}
             panOnScroll
             zoomOnScroll={false}
             zoomOnPinch

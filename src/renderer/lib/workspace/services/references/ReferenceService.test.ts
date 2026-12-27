@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeAssetSetAxis, type AssetSet, type AssetSetCandidate } from "@shared/types/assetSet";
+import { PUPPET_APPEARANCE_KINDS } from "@shared/utils/characterAppearanceKinds";
+import { createTestLintContext } from "@/lib/lint/testContext";
+import { ASSETS_LINT_RULES } from "@/lib/lint/rules/assets";
+import { collectAssetReferences } from "../assets/assetDeleteGuard";
+import { AssetType } from "../assets/assetTypes";
+import { CharacterProfile } from "../character/CharacterProfile";
 import { ReferenceService } from "./ReferenceService";
 import { Services, type WorkspaceContext } from "../services";
 
@@ -29,6 +36,10 @@ beforeEach(() => {
 type MountOptions = {
     stories?: Array<{ id: string; name: string }>;
     storyLoadFails?: string;
+    animations?: Array<{ id: string; name: string }>;
+    animationLoadFails?: string;
+    waitForLibrary?: Promise<void>;
+    librarySubscriptions?: { active: number };
     /** Break the incremental rescan (`onDocumentChanged`), not the initial build. */
     storyRescanFails?: boolean;
     blueprintFails?: boolean;
@@ -36,8 +47,16 @@ type MountOptions = {
     /** Node types the catalogue admits to knowing; everything else reads as unknown. */
     knownNodeTypes?: readonly string[];
     charactersFail?: boolean;
+    characters?: unknown[];
+    customCommands?: unknown[];
+    customCommandsUnreadable?: boolean;
     /** Records what the service subscribes to, so a rescan trigger can be fired at it. */
-    hooks?: { setsChanged?: () => void; storyLoads?: string[]; configChanged?: () => void };
+    hooks?: {
+        setsChanged?: () => void; storyLoads?: string[]; configChanged?: () => void;
+        storyLibraryChanged?: () => void; animationsChanged?: () => void; commandsChanged?: () => void;
+    };
+    sets?: AssetSet[];
+    assets?: AssetSetCandidate[];
     /** `.nlproj` `app.letterbox`, read through the project service; a holder so a test can change it. */
     letterbox?: { value: unknown };
     projectConfigFails?: boolean;
@@ -65,7 +84,7 @@ function mount(options: MountOptions = {}): ReferenceService {
                 switch (id) {
                     case Services.Story:
                         return {
-                            loadLibrary: async () => undefined,
+                            loadLibrary: async () => { await options.waitForLibrary; },
                             listStories: () => stories,
                             loadStory: async (storyId: string) => {
                                 storyLoads?.push(storyId);
@@ -80,11 +99,23 @@ function mount(options: MountOptions = {}): ReferenceService {
                                 }
                                 return { id: storyId, scenes: {} };
                             },
-                            listAnimationAssets: () => [],
-                            loadAnimationAsset: async () => ({ id: "a", name: "a", sequences: [] }),
+                            listAnimationAssets: () => options.animations ?? [],
+                            loadAnimationAsset: async (id: string) => {
+                                if (id === options.animationLoadFails) throw new Error("animation will not parse");
+                                return { id, name: id, sequences: [] };
+                            },
                             onDocumentChanged: noop,
-                            onLibraryChanged: noop,
-                            onAnimationsChanged: noop,
+                            onLibraryChanged: (handler: () => void) => {
+                                if (options.hooks) options.hooks.storyLibraryChanged = handler;
+                                if (options.librarySubscriptions) options.librarySubscriptions.active += 1;
+                                return () => {
+                                    if (options.librarySubscriptions) options.librarySubscriptions.active -= 1;
+                                };
+                            },
+                            onAnimationsChanged: (handler: () => void) => {
+                                if (options.hooks) options.hooks.animationsChanged = handler;
+                                return () => {};
+                            },
                         };
                     case Services.Voice:
                         return {
@@ -115,7 +146,7 @@ function mount(options: MountOptions = {}): ReferenceService {
                         };
                     case Services.BlueprintNodeCatalog:
                         return {
-                            get: (type: string) => (options.knownNodeTypes?.includes(type) ? { type } : undefined),
+                            get: (type: string) => (options.knownNodeTypes?.includes(type) ? { type, pins: [] } : undefined),
                             resolveCatalogEntry: (type: string) => ({ displayName: type, pins: [] }),
                         };
                     case Services.UIDocument:
@@ -124,7 +155,7 @@ function mount(options: MountOptions = {}): ReferenceService {
                         return { onGraphsChanged: noop };
                     case Services.AssetSets:
                         return {
-                            listSets: () => [],
+                            listSets: () => options.sets ?? [],
                             onSetsChanged: (handler: () => void) => {
                                 if (options.hooks) {
                                     options.hooks.setsChanged = handler;
@@ -135,7 +166,9 @@ function mount(options: MountOptions = {}): ReferenceService {
                     case Services.Assets:
                         return {
                             getAssets: () => ({
-                                image: Object.fromEntries((options.libraryAssetIds ?? []).map(id => [id, { id }])),
+                                image: Object.fromEntries(options.assets
+                                    ? options.assets.map(asset => [asset.id, asset])
+                                    : (options.libraryAssetIds ?? []).map(id => [id, { id }])),
                             }),
                             getEvents: () => ({ on: () => () => { } }),
                         };
@@ -163,9 +196,20 @@ function mount(options: MountOptions = {}): ReferenceService {
                                 if (options.charactersFail) {
                                     throw new Error("character store is unreadable");
                                 }
-                                return [];
+                                return options.characters ?? [];
                             },
                             subscribe: noop,
+                        };
+                    case Services.StoryCustomCommands:
+                        return {
+                            listCommands: () => options.customCommands ?? [],
+                            isUnreadable: () => options.customCommandsUnreadable === true,
+                            onCommandsChanged: (handler: () => void) => {
+                                if (options.hooks) {
+                                    options.hooks.commandsChanged = handler;
+                                }
+                                return () => { };
+                            },
                         };
                     case Services.Project:
                         return {
@@ -220,6 +264,44 @@ describe("ReferenceService and what an asset set resolves to", () => {
         await service.flushPendingRebuilds();
 
         expect(hooks.storyLoads).toEqual(["s1", "s1"]);
+    });
+
+    it("rebuilds blueprint references when a set is removed", async () => {
+        const hooks: { setsChanged?: () => void } = {};
+        const sets: AssetSet[] = [{
+            id: "set-1", name: "Picture", type: "image", filter: [], axis: makeAssetSetAxis("locale", ["en"]),
+        }];
+        const service = mount({
+            hooks, sets, assets: [{ id: "img-1", type: "image", tags: ["locale:en"] }],
+            blueprintNodes: { n1: { id: "n1", type: "blueprint.image.assetLiteral", params: { asset: "set-1" } } },
+            knownNodeTypes: ["blueprint.image.assetLiteral"],
+        });
+        await service.ensureReady();
+        expect(service.getReferences("img-1")).toHaveLength(1);
+
+        sets.length = 0;
+        hooks.setsChanged?.();
+        await service.flushPendingRebuilds();
+
+        expect(service.getReferences("img-1")).toHaveLength(0);
+        expect(service.getReferences("set-1")).toHaveLength(1);
+    });
+});
+
+describe("ReferenceService lifecycle", () => {
+    it("releases subscriptions installed by an initial build that was running during disposal", async () => {
+        let release: () => void = () => {};
+        const waitForLibrary = new Promise<void>(resolve => { release = resolve; });
+        const librarySubscriptions = { active: 0 };
+        const service = mount({ waitForLibrary, librarySubscriptions });
+        const building = service.ensureReady();
+        const closing = service.dispose(service.getContext());
+        release();
+        await building;
+        await closing;
+
+        expect(librarySubscriptions.active).toBe(0);
+        expect(service.isReady()).toBe(false);
     });
 });
 
@@ -324,6 +406,38 @@ describe("the incremental story rescan", () => {
 
         expect(service.getIndexResult()).toEqual({ complete: true, gaps: [] });
     });
+
+    it("clears an unreadable story's gap when that story is removed", async () => {
+        const stories = [{ id: "s1", name: "Main Story" }];
+        const hooks: { storyLibraryChanged?: () => void } = {};
+        const service = mount({ stories, storyLoadFails: "s1", hooks });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await service.ensureReady();
+        expect(service.getIndexResult().complete).toBe(false);
+
+        stories.length = 0;
+        hooks.storyLibraryChanged?.();
+        await service.flushPendingRebuilds();
+
+        expect(service.getIndexResult()).toEqual({ complete: true, gaps: [] });
+        warn.mockRestore();
+    });
+
+    it("clears an unreadable motion's gap when that motion is removed", async () => {
+        const animations = [{ id: "a1", name: "Motion" }];
+        const hooks: { animationsChanged?: () => void } = {};
+        const service = mount({ animations, animationLoadFails: "a1", hooks });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await service.ensureReady();
+        expect(service.getIndexResult().complete).toBe(false);
+
+        animations.length = 0;
+        hooks.animationsChanged?.();
+        await service.flushPendingRebuilds();
+
+        expect(service.getIndexResult()).toEqual({ complete: true, gaps: [] });
+        warn.mockRestore();
+    });
 });
 
 describe("nodes the catalogue does not know", () => {
@@ -361,6 +475,195 @@ describe("nodes the catalogue does not know", () => {
  * The project's default fonts are the one asset use that lives outside every document the other
  * five slices walk, so nothing else in this index can catch them going missing.
  */
+describe("assets a character and a custom command use", () => {
+    const row = (id: string, payload: unknown) => ({ id, kind: "action", parentId: null, childrenIds: [], payload });
+
+    it("counts every frame of an animated pose and the sounds a behaviour plays", async () => {
+        const profile = CharacterProfile.create("bea", "Bea");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
+            defaultPoseId: "wave",
+        });
+        profile.getBehaviours = () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }) as never;
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["chirp", "f1", "f2", "f3"]);
+        // The first frame is the pose's own picture, and is one use of it.
+        expect(service.getReferences("f1")).toHaveLength(1);
+        expect(service.getReferences("chirp")[0]).toMatchObject({ label: "Bea", target: { kind: "character", characterId: "bea" } });
+    });
+
+    it("counts what a custom command's rows use, and follows an edit to them", async () => {
+        vi.useFakeTimers();
+        try {
+            const hooks: NonNullable<MountOptions["hooks"]> = {};
+            const command = { id: "c1", name: "Shake", params: [], rows: [{ block: row("r1", { action: "audio", assetId: "thud" }), bindings: [] }] };
+            const service = mount({ customCommands: [command], hooks });
+            await service.ensureReady();
+            expect(service.getReferences("thud")).toEqual([expect.objectContaining({ kind: "story", label: "Shake" })]);
+            command.rows[0].block = row("r1", { action: "audio", assetId: "crash" });
+            hooks.commandsChanged?.();
+            await service.flushPendingRebuilds();
+            expect(service.getReferences("thud")).toEqual([]);
+            expect(service.getReferences("crash")).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("is not complete while the custom commands will not read", async () => {
+        const service = mount({ customCommandsUnreadable: true });
+        await service.ensureReady();
+        expect(service.getIndexResult()).toMatchObject({ complete: false, gaps: [{ reason: "documentUnreadable", slice: "story" }] });
+    });
+});
+
+/**
+ * A character drawn by a runtime names one library asset, its model, and nothing else in the project
+ * names it. Read as a layered character it has no layers, so the model looked unused and deletable
+ * while the build packaged it.
+ */
+describe("the model of a character drawn by a runtime", () => {
+    const hiyori = (kind: (typeof PUPPET_APPEARANCE_KINDS)[number], assetId: string | null = "model-1") => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", kind);
+        profile.appearance.setPuppetAsset(assetId);
+        return { profile };
+    };
+    const missingAndUnused = async (service: ReferenceService, libraryIds: readonly string[]) => {
+        const referencedAssetIds = service.getReferencedAssetIds();
+        const ctx = createTestLintContext({
+            assets: libraryIds.map(id => ({ id, type: AssetType.Model, name: id, ext: "", meta: {}, tags: [] })),
+            referencedAssetIds,
+            assetReferences: service.getReferencesForAll([...referencedAssetIds]),
+            assetIndex: service.getIndexResult(),
+            characters: [{ id: "c-hiyori", name: "Hiyori", assetIds: [] }],
+        });
+        const run = async (id: string) => await ASSETS_LINT_RULES.find(rule => rule.id === id)!.run(ctx, {});
+        return { unused: await run("assets/unused"), missing: await run("assets/missing") };
+    };
+
+    it.each(PUPPET_APPEARANCE_KINDS)("counts as used by a %s character, and says where", async kind => {
+        const service = mount({ characters: [hiyori(kind)] });
+        await service.ensureReady();
+        expect(service.getReferences("model-1")).toEqual([{
+            id: "char:c-hiyori:model",
+            assetId: "model-1",
+            kind: "character",
+            label: "Hiyori",
+            detail: "Model",
+            field: "appearance.model",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("is not listed among the unused assets", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        await service.ensureReady();
+        const { unused, missing } = await missingAndUnused(service, ["model-1", "model-2"]);
+        expect(unused.map(finding => finding.messageParams)).toEqual([{ asset: "model-2" }]);
+        expect(missing).toEqual([]);
+    });
+
+    it("holds back a delete, naming the character", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        const report = await collectAssetReferences(service, ["model-1"], [AssetType.Model]);
+        expect(report.checked).toBe(true);
+        expect(report.references.get("model-1")).toEqual([expect.objectContaining({ label: "Hiyori", detail: "Model" })]);
+    });
+
+    it("is reported missing at the character once its file is gone", async () => {
+        const service = mount({ characters: [hiyori("spine")] });
+        await service.ensureReady();
+        const { missing } = await missingAndUnused(service, []);
+        expect(missing).toEqual([expect.objectContaining({
+            messageParams: { location: "Model › Hiyori (appearance.model)" },
+            location: { kind: "character", characterId: "c-hiyori", characterName: "Hiyori" },
+            target: { kind: "character", characterId: "c-hiyori" },
+        })]);
+    });
+
+    it("names nothing while no model is chosen", async () => {
+        const service = mount({ characters: [hiyori("live2d", null)] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual([]);
+        expect(service.getIndexResult().complete).toBe(true);
+    });
+
+    it("leaves a set id unexpanded, since the build resolves no set there", async () => {
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Model, filter: [], axis: makeAssetSetAxis("locale", ["en"]) };
+        const service = mount({
+            characters: [hiyori("live2d", "set-1")],
+            sets: [set],
+            assets: [{ id: "model-1", type: AssetType.Model, tags: ["locale:en"] }],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual(["set-1"]);
+    });
+});
+
+describe("the dialog avatars a character was given", () => {
+    const sitesOf = (service: ReferenceService, assetId: string) =>
+        service.getReferences(assetId).map(({ id, label, detail, field, target }) => ({ id, label, detail, field, target }));
+
+    it("counts the default avatar, the only one a character drawn by a runtime has", async () => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", "live2d");
+        profile.setDefaultAvatarAssetId("face");
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect(sitesOf(service, "face")).toEqual([{
+            id: "char:c-hiyori:avatar",
+            label: "Hiyori",
+            detail: "Default dialog avatar",
+            field: "avatar",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("counts a pose's own avatar, and never shows the id of a pose that is gone", async () => {
+        const profile = CharacterProfile.create("c-aoi", "Aoi");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "p1", name: "Smile", assetId: "smile" }],
+            defaultPoseId: "p1",
+            avatars: { p1: { overrideAssetId: "smile-face" }, p2: { overrideAssetId: "old-face" }, p3: { baked: "abc" } },
+        });
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["old-face", "smile", "smile-face"]);
+        expect(sitesOf(service, "smile-face")[0].detail).toBe("Smile › Dialog avatar");
+        // Still in the document, so a build still carries it.
+        expect(sitesOf(service, "old-face")[0].detail).toBe("Dialog avatar");
+    });
+
+    it("names a layered look by its tags, and counts every file of a set chosen as an avatar", async () => {
+        const profile = CharacterProfile.create("c-mei", "Mei", "layered");
+        profile.appearance.adopt({
+            kind: "layered",
+            canvas: null,
+            axes: [
+                { id: "x1", name: "Face", tags: [{ id: "t1", name: "Happy" }], defaultTagId: "t1" },
+                { id: "x2", name: "Outfit", tags: [{ id: "t2", name: "Coat" }], defaultTagId: "t2" },
+            ],
+            layers: [],
+            snapshots: [],
+            avatars: { "t1+t2": { overrideAssetId: "set-1" } },
+        });
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Image, filter: [], axis: makeAssetSetAxis("locale", ["en", "ja"]) };
+        const service = mount({
+            characters: [{ profile }],
+            sets: [set],
+            assets: [
+                { id: "mei-en", type: AssetType.Image, tags: ["locale:en"] },
+                { id: "mei-ja", type: AssetType.Image, tags: ["locale:ja"] },
+            ],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["mei-en", "mei-ja"]);
+        expect(sitesOf(service, "mei-ja")[0].detail).toBe("Happy + Coat › Dialog avatar");
+    });
+});
+
 describe("the project design slice", () => {
     it("reports the default font stack as a reference", async () => {
         const service = mount({ projectFonts: [{ assetId: "font-a" }, { assetId: "font-b" }] });

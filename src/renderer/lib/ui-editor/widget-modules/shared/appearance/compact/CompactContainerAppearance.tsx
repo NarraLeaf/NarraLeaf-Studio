@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { useReadMixedRows } from "../appearanceSelection";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { serializeColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
 import type { ColorValue } from "@/apps/workspace/modules/properties/framework/types";
@@ -80,6 +81,7 @@ export function CompactContainerAppearance({
     resolveInspectorRectangleLike = getRectangleLikeProps,
 }: Props) {
     const { t } = useTranslation();
+    const mixed = useReadMixedRows();
     const positionInLayout = useAppearancePositionInLayout();
     const rl = resolveInspectorRectangleLike(inspectorData.element);
 
@@ -132,6 +134,7 @@ export function CompactContainerAppearance({
                 id: `border-align-${option.value}`,
                 label: t(option.labelKey),
                 onClick: () => {
+                    mixed("strokeAlign", strokeMode)?.touch();
                     patchStroke("strokeAlign", String(option.value) as RectangleLikeProps["strokeAlign"]);
                 },
             })),
@@ -144,6 +147,7 @@ export function CompactContainerAppearance({
                 id: `border-join-${option.value}`,
                 label: t(option.labelKey),
                 onClick: () => {
+                    mixed("borderJoin", strokeMode)?.touch();
                     patchStroke("borderJoin", option.value as StrokeJoin);
                 },
             })),
@@ -219,6 +223,7 @@ export function CompactContainerAppearance({
                 }
             >
                 <BorderStrokeCompactRows
+                    mixed={key => mixed(key, strokeMode)}
                     elementId={inspectorData.element.id}
                     draftResetKey={draftResetKey}
                     variant={variant}
@@ -262,6 +267,7 @@ export function CompactContainerAppearance({
                     <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed(cornerAdvanced ? "borderRadius" : ["borderRadius", "borderRadiusTL", "borderRadiusTR", "borderRadiusBL", "borderRadiusBR"], cornersMode)}
                                 committedDisplay={uniformDisplay}
                                 draftResetKey={`${draftResetKey}-br-u`}
                                 onFiniteNumber={radius => {
@@ -334,6 +340,7 @@ export function CompactContainerAppearance({
                             ).map(([key, pos]) => (
                                 <div key={key} className="flex items-center gap-1 min-w-0">
                                     <NumericDraftEnhancedInput
+                                        mixed={mixed(key, cornersMode)}
                                         committedDisplay={String(readFiniteNumber(getCorners(key), 0))}
                                         draftResetKey={`${draftResetKey}-${key}`}
                                         onFiniteNumber={v => {
@@ -401,9 +408,10 @@ export function CompactContainerAppearance({
                 {positionInLayout ? null : (
                     <div className="flex flex-wrap gap-2 min-w-0">
                         <div className="flex min-w-[6rem] flex-1 flex-col gap-1">
-                            <span className="text-xs font-medium text-fg-muted">{t("widgetAppearance.transform.xOffset")}</span>
+                            <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.xOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetX", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetX"), 0))}
                                     draftResetKey={`${draftResetKey}-tox`}
                                     onFiniteNumber={v => patchTransform("transformOffsetX", v)}
@@ -425,9 +433,10 @@ export function CompactContainerAppearance({
                             </div>
                         </div>
                         <div className="flex min-w-[6rem] flex-1 flex-col gap-1">
-                            <span className="text-xs font-medium text-fg-muted">{t("widgetAppearance.transform.yOffset")}</span>
+                            <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.yOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetY", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetY"), 0))}
                                     draftResetKey={`${draftResetKey}-toy`}
                                     onFiniteNumber={v => patchTransform("transformOffsetY", v)}
@@ -452,9 +461,10 @@ export function CompactContainerAppearance({
                 )}
 
                 <div className="mt-2 flex min-w-0 flex-col gap-1">
-                    <span className="text-xs font-medium text-fg-muted">{t("widgetAppearance.transform.zoom")}</span>
+                    <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.zoom")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformScale", transformMode)}
                             committedDisplay={formatPercentDisplay(readFiniteNumber(getTransform("transformScale"), 1))}
                             draftResetKey={`${draftResetKey}-ts`}
                             onFiniteNumber={value => {
@@ -481,9 +491,10 @@ export function CompactContainerAppearance({
                 </div>
 
                 <div className="mt-2 flex min-w-0 flex-col gap-1">
-                    <span className="text-xs font-medium text-fg-muted">{t("widgetAppearance.transform.rotation")}</span>
+                    <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.rotation")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformRotation", transformMode)}
                             committedDisplay={String(readFiniteNumber(getTransform("transformRotation"), 0))}
                             draftResetKey={`${draftResetKey}-tr`}
                             onFiniteNumber={v => patchTransform("transformRotation", v)}
@@ -505,9 +516,10 @@ export function CompactContainerAppearance({
                 </div>
 
                 <div className="mt-2 flex min-w-0 flex-col gap-1">
-                    <span className="text-xs font-medium text-fg-muted">{t("widgetAppearance.transform.opacity")}</span>
+                    <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.opacity")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformOpacity", transformMode)}
                             committedDisplay={formatPercentDisplay(
                                 readFiniteNumber(getTransform("transformOpacity"), 1)
                             )}

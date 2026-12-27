@@ -37,6 +37,7 @@ import type {
     StoryLiteralValue,
     StoryNodeActionPayload,
     StoryScene,
+    StoryTextEffect,
     StoryTextSegment,
     StoryTransformRef,
     StoryTransitionRef,
@@ -105,6 +106,10 @@ export type NarralangIssueReason =
     | "blueprintInterpolation"
     /** An inline reveal-time event run (expression switch / SE fired mid-typewriter). */
     | "inlineEvent"
+    /** An inline image or icon run. The dialect has no sentence for one yet. */
+    | "inlineImage"
+    /** An inline effect whose string parameter holds a line break, which a script line cannot carry. */
+    | "inlineEffectMultiline"
     /** A row whose command line never parsed. Re-reading it as script would change what it means. */
     | "invalidRow"
     /** A transform with custom props, a custom preset, or a keyframed Story Motion. */
@@ -279,6 +284,9 @@ function transformSlots(
     const slots: NarralangSlots = {};
     const placement = placementWordFor(ref.to?.position);
     if (placement) {
+        if (ref.clipReveal || Object.entries(ref.to ?? {}).some(([key, value]) => key !== "position" && value !== undefined)) {
+            ctx.report(blockId, "customTransform");
+        }
         slots.placement = asWord(placement);
     } else if (!isEmptyStoryTransformProps(ref.to) || ref.clipReveal) {
         const word = transitionWordForTransform(context, ref);
@@ -468,7 +476,7 @@ function textOf(
             runs.push(run.marks === undefined ? { interpolation: source } : { interpolation: source, marks: run.marks });
             continue;
         }
-        // An inline reveal event contributes nothing to the line; the scan below reports the row.
+        // An inline reveal event or image contributes nothing to the line; the scan below reports the row.
     }
     return { context, runs };
 }
@@ -489,12 +497,23 @@ function reportTextIssues(ctx: NarralangExtractContext, block: StoryBlock): void
         "prompt" in payload ? payload.prompt : undefined,
     ];
     let sawEvent = false;
+    let sawImage = false;
     let sawBlueprint = false;
+    let sawMultilineEffect = false;
     for (const segment of segments) {
         for (const run of segment?.rich ?? []) {
             if ("event" in run && !sawEvent) {
                 sawEvent = true;
                 ctx.report(block.id, "inlineEvent");
+            }
+            if ("image" in run && !sawImage) {
+                sawImage = true;
+                ctx.report(block.id, "inlineImage");
+            }
+            if ("marks" in run && run.marks?.effect && !sawMultilineEffect
+                && effectHasLineBreak(run.marks.effect)) {
+                sawMultilineEffect = true;
+                ctx.report(block.id, "inlineEffectMultiline");
             }
             if ("interpolation" in run && run.interpolation.kind === "blueprint" && !sawBlueprint) {
                 sawBlueprint = true;
@@ -502,6 +521,11 @@ function reportTextIssues(ctx: NarralangExtractContext, block: StoryBlock): void
             }
         }
     }
+}
+
+/** Whether an inline effect carries a string parameter that would split a script line. */
+function effectHasLineBreak(effect: StoryTextEffect): boolean {
+    return Object.values(effect.params ?? {}).some(value => typeof value === "string" && /[\r\n]/.test(value));
 }
 
 // --- Node actions (prose) ---------------------------------------------------------------------------
@@ -995,6 +1019,14 @@ function displayableShape(
     // same classification the command line's `t=` reader does - the dialect did not change, only what
     // it reads back from.
     const effect = displayableEffectShape(ctx, block, payload, subject);
+    if (effect) {
+        const ref = payload.transform;
+        const channels = Object.values(ref?.to ?? {}).filter(value => value !== undefined).length
+            + (ref?.clipReveal ? 1 : 0);
+        if (channels > 1) {
+            ctx.report(block.id, "customTransform");
+        }
+    }
     return effect ?? {
         form: "statement",
         verb: "displayableTransform",

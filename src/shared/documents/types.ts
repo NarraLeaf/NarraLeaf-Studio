@@ -44,8 +44,12 @@ export type DocumentKind =
     | "dlc"
     /** The words the project spells on purpose, at `editor/dictionary.json`. */
     | "dictionary"
+    /** Review threads on story rows, at `editor/story-comments.json`. Never compiled. */
+    | "story-comments"
     /** The transforms the project saved to reuse, at `editor/transform-presets.json`. */
     | "transform-presets"
+    /** The project's own story commands, at `editor/story/commands.json`. */
+    | "story-commands"
     /** What one save slot carries besides the engine's own record, at `editor/save-schema.json`. */
     | "save-schema"
     /** The asset sets the project declares, at `editor/asset-sets.json`. */
@@ -182,6 +186,23 @@ export interface DocumentSpec<T> {
      * `buildDocumentDiff` applies.
      */
     diff?(base: T, head: T, options: {limit: number}): DocumentDiff;
+
+    /**
+     * Whether two of these documents differ in nothing the author did - only in what Studio stamps
+     * for itself, such as a copy of another document's save time.
+     *
+     * **Optional, and absent means every difference counts.** A comparison leaves out a document
+     * this answers true for, and so does the list of uncommitted changes: a row for it would name a
+     * file the author never touched and open onto nothing they could recognise.
+     *
+     * Declared by the format rather than inferred from an empty {@link diff}, because the two are
+     * different claims. An empty diff can also be a field the implementation does not know about,
+     * and a file dropped for that reason is a change the author is never told of. So an
+     * implementation compares everything except the stamps it names, and answers false when in doubt.
+     *
+     * Pure and non-throwing, for the reason {@link diff} is.
+     */
+    sameToAuthor?(base: T, head: T): boolean;
 
     /**
      * Merge two versions of this document that were written from a common starting point.

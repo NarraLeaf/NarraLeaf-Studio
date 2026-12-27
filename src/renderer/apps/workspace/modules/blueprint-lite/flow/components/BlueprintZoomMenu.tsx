@@ -125,7 +125,7 @@ export function BlueprintZoomMenu() {
                     <SurfaceToolbarPopoverRow
                         key={mode}
                         label={t(FIT_MODE_LABEL_KEYS[mode])}
-                        shortcut={mode === "actual" ? "100%" : undefined}
+                        
                         onClick={() => applyMode(mode)}
                     />
                 ))}

@@ -1,8 +1,10 @@
 import { GAME_BUILD_FORMATS_BY_PLATFORM, type GameBuildPlatform } from "@shared/types/gameBuild";
+import type { StoryBlock } from "@shared/types/story";
 import { AssetType } from "../../workspace/services/assets/assetTypes";
-import type { LintAlphaProbe, LintAssetEntry } from "../context";
+import type { LintAlphaProbe, LintAssetEntry, LintContext } from "../context";
 import type { LintFinding, LintRule } from "../types";
-import { blockTarget, eachScene, liveBlocks, storyLocation } from "./story";
+import { isKnownUnused } from "./assets";
+import { blockTarget, eachScene, liveBlocks, storyLocation, type SceneCursor } from "./story";
 
 /**
  * `portability` - what breaks when the project moves to another filesystem or ships to another
@@ -35,7 +37,7 @@ import { blockTarget, eachScene, liveBlocks, storyLocation } from "./story";
  * (or a remote asset whose URL had no filename) are the case the append covers.
  *
  */
-export function assetFileName(asset: LintAssetEntry): string {
+export function assetFileName(asset: Pick<LintAssetEntry, "name" | "ext">): string {
     const name = asset.name;
     const ext = asset.ext?.trim().replace(/^\./, "");
     if (!ext) {
@@ -45,7 +47,7 @@ export function assetFileName(asset: LintAssetEntry): string {
 }
 
 /** Lower-cased extension, from the record if it has one and from the name if it does not. */
-function assetExtension(asset: LintAssetEntry): string {
+function assetExtension(asset: Pick<LintAssetEntry, "name" | "ext">): string {
     const recorded = asset.ext?.trim().replace(/^\./, "");
     if (recorded) {
         return recorded.toLowerCase();
@@ -64,6 +66,20 @@ function assetExtension(asset: LintAssetEntry): string {
  * `Object.keys` throws away.
  */
 const EVERY_BUILD_PLATFORM = Object.keys(GAME_BUILD_FORMATS_BY_PLATFORM) as readonly GameBuildPlatform[];
+
+/**
+ * How far a file falls short on the targets that cannot play it.
+ *
+ * `someSafari` is a file most players hear and some do not: older versions of Safari lack the
+ * container and current ones have it. `never` is one no player gets, whatever they run. An author
+ * told the first in the words of the second re-encodes a soundtrack believing the web build is mute.
+ */
+export type MediaFormatGap = "someSafari" | "never";
+
+type MediaFormatEntry = { platforms: readonly GameBuildPlatform[]; gap: MediaFormatGap };
+
+const OGG_AUDIO: MediaFormatEntry = { platforms: ["web", "ios"], gap: "someSafari" };
+const OGG_VIDEO: MediaFormatEntry = { platforms: EVERY_BUILD_PLATFORM, gap: "never" };
 
 /**
  * Containers a *selected* build target cannot play, per target.
@@ -103,7 +119,7 @@ const EVERY_BUILD_PLATFORM = Object.keys(GAME_BUILD_FORMATS_BY_PLATFORM) as read
  * and judging on those is a later milestone; until it lands, only containers whose answer holds for
  * every codec anyone actually ships inside them belong here.
  */
-const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, readonly GameBuildPlatform[]>> = {
+const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, MediaFormatEntry>> = {
     // Ogg *audio*, all three spellings. Not the codecs: Safari decodes both Vorbis and Opus. The
     // container is what arrived late - WebKit added "Ogg container support for both Opus and Vorbis
     // audio" in Safari 18.4 (2025-03), on macOS 15.4, iOS 18.4, iPadOS 18.4 and visionOS 2.4. That
@@ -111,21 +127,77 @@ const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, readonly GameBuildPlatform[
     // and these stay flagged for the two Safari-engine targets - only those two, since every
     // Chromium target demuxes Ogg fine.
     // <https://webkit.org/blog/16574/webkit-features-in-safari-18-4/>
-    ogg: ["web", "ios"],
-    oga: ["web", "ios"],
-    opus: ["web", "ios"],
+    ogg: OGG_AUDIO,
+    oga: OGG_AUDIO,
+    opus: OGG_AUDIO,
     // Ogg *video*: `.ogv`, plus `.ogm` and `.ogx`, three conventional names for one container. These
     // name every platform because the failure is Theora, which neither WebKit nor Chromium decodes.
     // Measured on this repo's Electron 38.8.6 / Chromium 140 against a real ffmpeg-produced sample:
     // the file loads and its Vorbis track plays, while the video track reports 0x0 and never decodes
     // a frame - a desktop build is a black screen with sound, exactly like the Safari one.
     // `canPlayType('video/ogg; codecs="theora"')` answers with the empty string there too.
-    ogv: EVERY_BUILD_PLATFORM,
-    ogm: EVERY_BUILD_PLATFORM,
-    ogx: EVERY_BUILD_PLATFORM,
+    ogv: OGG_VIDEO,
+    ogm: OGG_VIDEO,
+    ogx: OGG_VIDEO,
 };
 
 const MEDIA_ASSET_TYPES: ReadonlySet<AssetType> = new Set([AssetType.Audio, AssetType.Video]);
+
+/** A media file some platforms cannot play, and on which of them. */
+type UnplayableMedia = { asset: LintAssetEntry; platforms: GameBuildPlatform[]; gap: MediaFormatGap };
+
+/**
+ * The project's media that some of `platforms` cannot play.
+ *
+ * Only what a build would carry. A file nothing uses is left out of the package, so no player can
+ * fail to hear it, and an author told to re-encode one does work that changes no game.
+ */
+function findUnplayableMedia(
+    ctx: Pick<LintContext, "assets" | "referencedAssetIds" | "assetIndex">,
+    platforms: readonly GameBuildPlatform[],
+): UnplayableMedia[] {
+    const selected = new Set(platforms);
+    return ctx.assets.flatMap(asset => {
+        const entry = MEDIA_ASSET_TYPES.has(asset.type) ? UNPLAYABLE_EXTENSIONS[assetExtension(asset)] : undefined;
+        const affected = entry?.platforms.filter(platform => selected.has(platform)) ?? [];
+        return entry && affected.length > 0 && !isKnownUnused(ctx, asset)
+            ? [{ asset, platforms: affected, gap: entry.gap }]
+            : [];
+    });
+}
+
+/**
+ * What the project's content comes up short on, for every platform a build can target at once.
+ *
+ * The sweep judges the platforms of the most recent build, so it has nothing to say about one the
+ * author is ticking for the first time - and the build dialog is the only moment they can be told
+ * before the build is made. It reads this once and narrows it to the ticked platforms as they change.
+ */
+export type PlatformGaps = {
+    media: readonly UnplayableMedia[];
+    overlays: readonly OpaqueOverlay[];
+};
+
+export const NO_PLATFORM_GAPS: PlatformGaps = { media: [], overlays: [] };
+
+/** Read {@link PlatformGaps} off a sweep's context. A rule the project turned off finds nothing here either. */
+export async function findPlatformGaps(ctx: LintContext): Promise<PlatformGaps> {
+    const checks = (rule: LintFinding["ruleId"]) => ctx.config.severities[rule] !== "off";
+    return {
+        media: checks("portability/media-format") ? findUnplayableMedia(ctx, EVERY_BUILD_PLATFORM) : [],
+        overlays: checks("portability/vfx-alpha") ? await findOpaqueOverlays(ctx, EVERY_BUILD_PLATFORM) : [],
+    };
+}
+
+/** The part of `gaps` that a build for `platforms` runs into. */
+export function platformGapsFor(gaps: PlatformGaps, platforms: readonly GameBuildPlatform[]): PlatformGaps {
+    const narrow = <Gap extends { platforms: GameBuildPlatform[] }>(list: readonly Gap[]): Gap[] =>
+        list.flatMap(gap => {
+            const affected = gap.platforms.filter(platform => platforms.includes(platform));
+            return affected.length > 0 ? [{ ...gap, platforms: affected }] : [];
+        });
+    return { media: narrow(gaps.media), overlays: narrow(gaps.overlays) };
+}
 
 /**
  * The two targets whose engine is WebKit, and the only two that discard a WebM's alpha channel.
@@ -140,6 +212,61 @@ const MEDIA_ASSET_TYPES: ReadonlySet<AssetType> = new Set([AssetType.Audio, Asse
  * correct and the difference belongs to the engine.
  */
 const ALPHA_DISCARDING_PLATFORMS: readonly GameBuildPlatform[] = ["ios", "web"];
+
+/** An overlay row whose clip loses its transparency on some platforms, and on which of them. */
+type OpaqueOverlay = SceneCursor & { block: StoryBlock; asset: LintAssetEntry; platforms: GameBuildPlatform[] };
+
+/**
+ * The project's overlay rows that would cover the stage on some of `platforms`.
+ *
+ * `portability/vfx-alpha` says why each of the narrowings below is there.
+ */
+async function findOpaqueOverlays(
+    ctx: LintContext,
+    platforms: readonly GameBuildPlatform[],
+): Promise<OpaqueOverlay[]> {
+    const affected = ALPHA_DISCARDING_PLATFORMS.filter(platform => platforms.includes(platform));
+    if (affected.length === 0) {
+        return [];
+    }
+    const assetsById = new Map(ctx.assets.map(asset => [asset.id, asset]));
+    // One probe per clip rather than per row: an overlay reused across a chapter is one
+    // file, and the answer is a property of its bytes.
+    const probed = new Map<string, LintAlphaProbe>();
+    const overlays: OpaqueOverlay[] = [];
+
+    for (const { entry, scene } of eachScene(ctx)) {
+        for (const block of liveBlocks(scene)) {
+            if (block.kind !== "action" || block.payload.action !== "vfx") {
+                continue;
+            }
+            const payload = block.payload;
+            // Only the row that creates an overlay carries a clip and a blend mode; a later
+            // `/hide petals` cannot change how it composites and has neither field.
+            if (payload.operation !== "create" || !payload.assetId) {
+                continue;
+            }
+            if ((payload.blendMode ?? "normal") !== "normal") {
+                continue;
+            }
+            const asset = assetsById.get(payload.assetId);
+            // A row pointing at nothing is `assets/missing`'s finding. Reporting one row
+            // twice for two unrelated reasons helps nobody.
+            if (!asset || asset.type !== AssetType.Video) {
+                continue;
+            }
+            let probe = probed.get(payload.assetId);
+            if (!probe) {
+                probe = await ctx.io.probeVideoAlpha(payload.assetId);
+                probed.set(payload.assetId, probe);
+            }
+            if (probe.ok && probe.carriesAlpha) {
+                overlays.push({ entry, scene, block, asset, platforms: affected });
+            }
+        }
+    }
+    return overlays;
+}
 
 /**
  * The `{platform}` of a finding: the platforms' display names, which every locale writes the same
@@ -196,28 +323,16 @@ export const PORTABILITY_LINT_RULES: readonly LintRule[] = [
             if (ctx.buildPlatforms.length === 0) {
                 return [];
             }
-            const selected = new Set<GameBuildPlatform>(ctx.buildPlatforms);
-            const findings: LintFinding[] = [];
-            for (const asset of ctx.assets) {
-                if (!MEDIA_ASSET_TYPES.has(asset.type)) {
-                    continue;
-                }
-                const affected = (UNPLAYABLE_EXTENSIONS[assetExtension(asset)] ?? []).filter(platform =>
-                    selected.has(platform),
-                );
-                if (affected.length === 0) {
-                    continue;
-                }
-                findings.push(
-                    portabilityFinding(
-                        "portability/media-format",
-                        "lint.rule.portabilityMediaFormat.message",
-                        asset,
-                        affected,
-                    ),
-                );
-            }
-            return findings;
+            return findUnplayableMedia(ctx, ctx.buildPlatforms).map(({ asset, platforms, gap }) =>
+                portabilityFinding(
+                    "portability/media-format",
+                    gap === "someSafari"
+                        ? "lint.rule.portabilityMediaFormat.messageSomeSafari"
+                        : "lint.rule.portabilityMediaFormat.message",
+                    asset,
+                    platforms,
+                ),
+            );
         },
     },
     {
@@ -272,56 +387,17 @@ export const PORTABILITY_LINT_RULES: readonly LintRule[] = [
          * common way that happens, and it says nothing whatever about the file.
          */
         async run(ctx) {
-            const affected = ALPHA_DISCARDING_PLATFORMS.filter(platform => ctx.buildPlatforms.includes(platform));
-            if (affected.length === 0) {
-                return [];
-            }
-            const assetsById = new Map(ctx.assets.map(asset => [asset.id, asset]));
-            // One probe per clip rather than per row: an overlay reused across a chapter is one
-            // file, and the answer is a property of its bytes.
-            const probed = new Map<string, LintAlphaProbe>();
-            const findings: LintFinding[] = [];
-
-            for (const { entry, scene } of eachScene(ctx)) {
-                for (const block of liveBlocks(scene)) {
-                    if (block.kind !== "action" || block.payload.action !== "vfx") {
-                        continue;
-                    }
-                    const payload = block.payload;
-                    // Only the row that creates an overlay carries a clip and a blend mode; a later
-                    // `/hide petals` cannot change how it composites and has neither field.
-                    if (payload.operation !== "create" || !payload.assetId) {
-                        continue;
-                    }
-                    if ((payload.blendMode ?? "normal") !== "normal") {
-                        continue;
-                    }
-                    const asset = assetsById.get(payload.assetId);
-                    // A row pointing at nothing is `assets/missing`'s finding. Reporting one row
-                    // twice for two unrelated reasons helps nobody.
-                    if (!asset || asset.type !== AssetType.Video) {
-                        continue;
-                    }
-                    let probe = probed.get(payload.assetId);
-                    if (!probe) {
-                        probe = await ctx.io.probeVideoAlpha(payload.assetId);
-                        probed.set(payload.assetId, probe);
-                    }
-                    if (!probe.ok || !probe.carriesAlpha) {
-                        continue;
-                    }
-                    const params = platformParams(affected);
-                    findings.push({
-                        ruleId: "portability/vfx-alpha",
-                        messageKey: "lint.rule.portabilityVfxAlpha.message",
-                        messageParams: { asset: assetFileName(asset), ...params.messageParams },
-                        messageParamKeys: params.messageParamKeys,
-                        location: storyLocation(entry, scene, block.id),
-                        target: blockTarget(entry, scene, block.id),
-                    });
-                }
-            }
-            return findings;
+            return (await findOpaqueOverlays(ctx, ctx.buildPlatforms)).map(({ entry, scene, block, asset, platforms }) => {
+                const params = platformParams(platforms);
+                return {
+                    ruleId: "portability/vfx-alpha",
+                    messageKey: "lint.rule.portabilityVfxAlpha.message",
+                    messageParams: { asset: assetFileName(asset), ...params.messageParams },
+                    messageParamKeys: params.messageParamKeys,
+                    location: storyLocation(entry, scene, block.id),
+                    target: blockTarget(entry, scene, block.id),
+                };
+            });
         },
     },
 ];

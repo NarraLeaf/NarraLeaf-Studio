@@ -1,0 +1,73 @@
+import type { LocaleNamespace } from "../types";
+
+export const storyExpr = {
+    issue: {
+        unexpectedToken: "此處不應出現「{text}」",
+        unexpectedEnd: "運算式尚未寫完",
+        unterminatedString: "引號沒有閉合",
+        unbalancedParen: "括號沒有閉合",
+        unknownVariable: "沒有名為「{name}」的變數",
+        unknownQualifiedVariable: "{scope} 範圍中沒有「{name}」",
+        unknownScopePrefix: "「{prefix}」不是範圍，可用 scene、saved 或 persis",
+        unknownFunction: "不存在名為「{name}」的函式",
+        badArity: "{fn} 的參數個數不正確：傳入 {received} 個，應為 {expected} 個",
+        unknownVisitedTarget: "{call} 未找到名為「{name}」的物件",
+        unknownBlueprint: "沒有名為「{name}」的故事取值藍圖",
+        blueprintTakesNoArguments: "「{name}」是藍圖，藍圖呼叫不接受參數",
+        ambiguousReference: "有多個物件名為「{name}」，重新命名其中之一",
+        blueprintShadowsFunction: "「{name}」是內建函式，藍圖無法同名；重新命名藍圖，或寫成 '{name}'() 來呼叫",
+        unknownAppTagName: "沒有名為「{name}」的變體，這一條永遠不成立"
+    },
+    check: {
+        notBoolean: "條件必須是真假判斷，例如 gold >= 100",
+        typeMismatch: "該運算式的結果是 {received}，而變數存放的是 {expected}",
+        notConstant: "預設值無法引用其他變數；預設值在所有變數建立之前確定",
+        duplicateVariable: "該範圍下已存在同名變數",
+        compoundWithoutTarget: "此處沒有可供累加的變數"
+    },
+    assetType: {
+        image: "圖片",
+        audio: "音訊",
+        video: "影片"
+    },
+    reason: {
+        unknownCommand: "不存在 /{token} 指令",
+        unknownCommandNear: "不存在 /{token} 指令，最接近的是 /{suggestion}",
+        unknownParam: "/{token} 沒有名為「{key}」的參數",
+        duplicateParam: "「{key}」重複給出了兩次",
+        extraPositional: "「{value}」多出了一個參數",
+        badValue: "「{value}」不適用於此位置",
+        unterminatedQuote: "引號沒有閉合",
+        unknownAsset: "沒有名為「{value}」的{assetType}資產",
+        unknownAssetOrSet: "沒有名為「{value}」的{assetType}資產或資產集",
+        unknownCharacter: "沒有名為「{value}」的角色",
+        unknownScene: "沒有名為「{value}」的場景",
+        unknownAudioTrack: "沒有名為「{value}」的音軌",
+        unknownLabel: "本場景中沒有名為「{value}」的標籤",
+        unknownAppTag: "沒有名為「{value}」的變體",
+        unknownSurface: "沒有名為「{value}」的頁面",
+        unknownInputAction: "沒有名為「{value}」的輸入動作",
+        unknownVariable: "沒有名為「{value}」的變數",
+        unknownForm: "{characterName} 沒有名為「{value}」的外觀",
+        notPuppetCharacter: "{value} 不是由執行時繪製的角色，沒有動作或皮膚可設定",
+        puppetNoExpressions: "{value} 的模型沒有表情",
+        ambiguousName: "有多個名為「{value}」的物件，重新命名其中一個",
+        conflictingParams: "{keys} 無法寫在同一行，拆成兩行",
+        positionOutOfRange: "「{value}」不是舞台上的位置。pos=x,y 取舞台的比例而非像素：x 從左邊緣（0）到右邊緣（1），y 從底邊（0）到頂邊（1），表示物件中心所在之處；-1 到 2 之間的值可置於畫面之外",
+        offsetWithoutPosition: "{key}= 是疊加在位置上的像素偏移，須在同一行寫明 pos=x,y",
+        repeatTimesAndUntil: "重複只能按次數或按條件之一執行，無法同時指定；刪除其中一項",
+        expressionError: "{message}",
+        expressionNotBoolean: "條件必須是真假判斷，例如 gold >= 100",
+        expressionTypeMismatch: "「{variable}」存放的是{expected}，無法存入{received}",
+        duplicateVariable: "「{value}」已存在；改用其他名稱，或用 /set 修改其值",
+        reservedVariableName: "「{value}」在運算式中表示變體，改用其他名稱",
+        duplicateLayer: "本場景已有圖層「{value}」，改用其他名稱",
+        reservedLayerName: "「{value}」表示內建圖層，改用其他名稱",
+        unknownTarget: "舞台上沒有名為「{value}」的物件",
+        unsupportedTarget: "/{token} 不適用於「{value}」，它是 {kind}。使用 show / hide / play / rate",
+        unsupportedTargetLayer: "/{token} 不適用於圖層「{value}」。圖層的前後順序用 /layer z= 設定",
+        unsupportedOption: "「{value}」不適用於此處，可用：{allowed}",
+        unsupportedParam: "{key}= 不適用於 {kind}",
+        missingCore: "/{token} 還缺少 {slot}"
+    }
+} satisfies LocaleNamespace<"storyExpr">;

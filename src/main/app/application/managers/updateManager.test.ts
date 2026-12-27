@@ -11,7 +11,10 @@ import type { BaseApp } from "../baseApp";
 import { autoUpdater } from "electron-updater";
 import { spawn } from "child_process";
 import { readPreparedVersion, removeStagedCopy, UPDATE_WAIT_PID_ENV } from "./updateStaging";
-import { askGitCode, chooseUpdateSource, type UpdateOffer } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateOffer } from "./updateSource";
+import { linuxSelfUpdateBlocker } from "./updateLinuxSupport";
+import { macSelfUpdateBlocker } from "./updateMacSupport";
+import { UpdateSignatureError } from "./updateManifestSignature";
 import { UPDATE_RETRY_DELAYS_MS, UpdateManager } from "./updateManager";
 
 // electron-updater reaches for Electron's app at import time, so the whole module is a stand-in:
@@ -50,6 +53,12 @@ vi.mock("./updateSource", async importOriginal => ({
     chooseUpdateSource: vi.fn(async () => null),
     askGitCode: vi.fn(async () => null),
 }));
+
+// Whether a macOS copy is signed and writable is updateMacSupport.test.ts's business.
+vi.mock("./updateMacSupport", () => ({ macSelfUpdateBlocker: vi.fn(async () => "unsigned") }));
+
+// Whether a Linux copy is a writable AppImage is updateLinuxSupport.test.ts's business.
+vi.mock("./updateLinuxSupport", () => ({ linuxSelfUpdateBlocker: vi.fn(async () => "appimage") }));
 
 vi.mock("./releaseDirectoryProvider", () => ({
     releaseDirectoryFeed: (url: string) => ({ provider: "custom", url }),
@@ -198,6 +207,34 @@ describe("UpdateManager.initialize", () => {
         manager.dispose();
     });
 
+    it("does not send anyone to a download page for a release whose manifest is not signed", async () => {
+        vi.mocked(askGitCode).mockRejectedValueOnce(new UpdateSignatureError("missing", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+        const { app } = makeApp({ launchUpdateCheck: false });
+        const manager = new UpdateManager(app);
+        manager.initialize();
+
+        const state = await manager.check();
+
+        expect(state.status).toBe("error");
+        expect(state.error).toBe("The update from gitcode.com is not signed. It was not downloaded.");
+        expect(state.availableVersion).toBeUndefined();
+        manager.dispose();
+    });
+
+    it("reports no update when GitCode's newest release is unsigned and one this Studio is past", async () => {
+        vi.mocked(askGitCode).mockResolvedValueOnce(NOTHING_NEWER);
+        const { app } = makeApp({ launchUpdateCheck: false });
+        const manager = new UpdateManager(app);
+        manager.initialize();
+
+        const state = await manager.check();
+
+        expect(state.status).toBe("idle");
+        expect(state.error).toBeUndefined();
+        expect(vi.mocked(askGitCode).mock.calls.at(-1)?.[2]).toBe(state.currentVersion);
+        manager.dispose();
+    });
+
     it("asks nothing when the author turned the automatic check off", () => {
         const { app } = makeApp({ launchUpdateCheck: true, autoCheckSetting: false });
         const manager = new UpdateManager(app);
@@ -275,13 +312,70 @@ describe("UpdateManager on packaged Windows", () => {
             expect(manager.getState().releaseUrl).toBe(GITCODE_OFFER.releaseUrl);
         });
 
-        it("falls back to the packaged feed when no source answered, so the failure reads as it always has", async () => {
+        it("asks GitHub's latest release when no source answered, as a release directory like any other", async () => {
             const { manager } = managerFor();
 
             await manager.check();
 
-            expect(autoUpdater.setFeedURL).toHaveBeenCalledWith({ provider: "github", owner: "NarraLeaf", repo: "NarraLeaf-Studio" });
+            // Never the feed the package was built with: electron-updater's own provider would read
+            // it, and that one checks no signature.
+            expect(autoUpdater.setFeedURL).toHaveBeenCalledWith({
+                provider: "custom",
+                url: "https://github.com/NarraLeaf/NarraLeaf-Studio/releases/latest/download",
+            });
+            expect(vi.mocked(autoUpdater.setFeedURL).mock.calls.every(([feed]) => (feed as { provider: string }).provider === "custom")).toBe(true);
             expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+        });
+
+        it("fails the check, and asks the updater nothing, when the only release on offer is not signed", async () => {
+            vi.mocked(chooseUpdateSource).mockRejectedValue(new UpdateSignatureError("mismatch", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+            const { manager, info } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("error");
+            expect(state.error).toBe("The update from gitcode.com has an invalid signature. It was not downloaded.");
+            expect(state.availableVersion).toBeUndefined();
+            expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+            expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+            expect(info.some(line => line.includes("does not verify under any trusted key"))).toBe(true);
+        });
+
+        it("reports no update, and asks the updater nothing, when there is nothing newer", async () => {
+            vi.mocked(chooseUpdateSource).mockResolvedValue(NOTHING_NEWER);
+            const { manager } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("idle");
+            expect(state.error).toBeUndefined();
+            expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+            expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+        });
+
+        it("says so when the manifest the updater itself read is not signed", async () => {
+            vi.mocked(chooseUpdateSource).mockResolvedValue(GITCODE_OFFER);
+            const refusal = new UpdateSignatureError("missing", `${GITCODE_OFFER.feedUrl}/latest.yml`);
+            // The updater reports a failed check twice: its "error" event, then the rejected promise.
+            vi.mocked(autoUpdater.checkForUpdates).mockImplementationOnce(async () => {
+                updaterListener<Error>("error")(refusal);
+                throw refusal;
+            });
+            const { manager } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("error");
+            expect(state.error).toBe("The update from gitcode.com is not signed. It was not downloaded.");
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+        });
+
+        it("names a build that has no key to check with", async () => {
+            vi.mocked(chooseUpdateSource).mockRejectedValue(new UpdateSignatureError("no-keys", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+            const { manager } = managerFor();
+
+            expect((await manager.check()).error).toBe("This build has no key for verifying updates. Nothing was downloaded.");
         });
     });
 
@@ -302,6 +396,15 @@ describe("UpdateManager on packaged Windows", () => {
             expect(manager.getState().availableVersion).toBe("1.2.4");
             // "available" is never announced for a version Studio takes on its own.
             expect(seen).not.toContain("available");
+        });
+
+        it("never downloads a prerelease on the stable channel", () => {
+            const { manager } = managerFor();
+
+            updaterListener<{ version: string }>("update-available")({ version: "1.2.4-Beta" });
+
+            expect(manager.getState()).toMatchObject({ status: "idle" });
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
         });
 
         it("waits for Download when the author turned automatic downloads off", async () => {
@@ -483,6 +586,167 @@ describe("UpdateManager on packaged Windows", () => {
             expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
             expect(process.env[UPDATE_WAIT_PID_ENV]).toBe(String(process.pid));
         });
+    });
+});
+
+describe("UpdateManager on packaged macOS", () => {
+    const realPlatform = process.platform;
+    const realWaitPid = process.env[UPDATE_WAIT_PID_ENV];
+
+    beforeEach(() => {
+        Object.defineProperty(process, "platform", { value: "darwin" });
+        vi.mocked(autoUpdater.on).mockClear();
+        vi.mocked(autoUpdater.quitAndInstall).mockClear();
+        vi.mocked(spawn).mockReset();
+        delete process.env[UPDATE_WAIT_PID_ENV];
+    });
+
+    afterEach(() => {
+        Object.defineProperty(process, "platform", { value: realPlatform });
+        if (realWaitPid === undefined) {
+            delete process.env[UPDATE_WAIT_PID_ENV];
+        } else {
+            process.env[UPDATE_WAIT_PID_ENV] = realWaitPid;
+        }
+    });
+
+    async function managerFor(blocker: "unsigned" | "location" | null) {
+        vi.mocked(macSelfUpdateBlocker).mockResolvedValue(blocker);
+        const made = makeApp({ launchUpdateCheck: false, packaged: true });
+        const manager = new UpdateManager(made.app);
+        manager.initialize();
+        await flush();
+        return { manager, ...made };
+    }
+
+    it("checks only, and says why, when this copy is not signed with a certificate", async () => {
+        const { manager } = await managerFor("unsigned");
+
+        expect(manager.canSelfUpdate()).toBe(false);
+        expect(manager.getState()).toMatchObject({ canInstall: false, blockedReason: "unsigned" });
+        expect(vi.mocked(autoUpdater.on).mock.calls).toHaveLength(0);
+    });
+
+    it("checks only when it runs from somewhere it cannot replace itself", async () => {
+        const { manager } = await managerFor("location");
+
+        expect(manager.getState()).toMatchObject({ canInstall: false, blockedReason: "location" });
+    });
+
+    it("installs its own updates once signed and writable, with no unpacking step", async () => {
+        const { manager } = await managerFor(null);
+
+        expect(manager.getState()).toMatchObject({ canInstall: true });
+        expect(manager.getState().blockedReason).toBeUndefined();
+
+        updaterListener<{ version: string; downloadedFile: string }>("update-downloaded")({
+            version: "1.2.4",
+            downloadedFile: "/Users/someone/Library/Caches/narraleaf-studio-updater/pending/NarraLeaf-Studio-1.2.4-arm64.zip",
+        });
+        await flush();
+
+        expect(spawn).not.toHaveBeenCalled();
+        expect(manager.getState()).toMatchObject({ status: "ready", availableVersion: "1.2.4", fastRestart: true });
+
+        manager.installNow();
+
+        expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+        // The Windows installer's handshake; Squirrel.Mac waits for the quit on its own.
+        expect(process.env[UPDATE_WAIT_PID_ENV]).toBeUndefined();
+    });
+});
+
+describe("UpdateManager on packaged Linux", () => {
+    const realPlatform = process.platform;
+    const realAppImage = process.env.APPIMAGE;
+    const realWaitPid = process.env[UPDATE_WAIT_PID_ENV];
+
+    beforeEach(() => {
+        Object.defineProperty(process, "platform", { value: "linux" });
+        process.env.APPIMAGE = "/home/someone/NarraLeaf-Studio.AppImage";
+        delete process.env[UPDATE_WAIT_PID_ENV];
+        vi.mocked(autoUpdater.on).mockClear();
+        vi.mocked(autoUpdater.quitAndInstall).mockClear();
+        vi.mocked(autoUpdater.downloadUpdate).mockClear();
+        vi.mocked(spawn).mockReset();
+        vi.mocked(linuxSelfUpdateBlocker).mockReset().mockResolvedValue("appimage");
+    });
+
+    afterEach(() => {
+        Object.defineProperty(process, "platform", { value: realPlatform });
+        if (realAppImage === undefined) {
+            delete process.env.APPIMAGE;
+        } else {
+            process.env.APPIMAGE = realAppImage;
+        }
+        if (realWaitPid === undefined) {
+            delete process.env[UPDATE_WAIT_PID_ENV];
+        } else {
+            process.env[UPDATE_WAIT_PID_ENV] = realWaitPid;
+        }
+    });
+
+    async function managerFor(blocker: "appimage" | null) {
+        vi.mocked(linuxSelfUpdateBlocker).mockResolvedValue(blocker);
+        const made = makeApp({ launchUpdateCheck: false, packaged: true });
+        const manager = new UpdateManager(made.app);
+        manager.initialize();
+        await flush();
+        return { manager, ...made };
+    }
+
+    it("checks only, and says why, when it is not running from a writable AppImage", async () => {
+        const { manager } = await managerFor("appimage");
+
+        expect(manager.canSelfUpdate()).toBe(false);
+        expect(manager.getState()).toMatchObject({ canInstall: false, blockedReason: "appimage" });
+        expect(vi.mocked(autoUpdater.on).mock.calls).toHaveLength(0);
+    });
+
+    it("wires the updater and becomes ready once a writable AppImage update downloads", async () => {
+        const { manager } = await managerFor(null);
+
+        expect(linuxSelfUpdateBlocker).toHaveBeenCalledWith("/home/someone/NarraLeaf-Studio.AppImage");
+        expect(manager.canSelfUpdate()).toBe(true);
+        expect(manager.getState()).toMatchObject({ canInstall: true });
+        expect(vi.mocked(autoUpdater.on).mock.calls.length).toBeGreaterThan(0);
+
+        updaterListener<{ version: string; downloadedFile: string }>("update-downloaded")({
+            version: "1.2.4",
+            downloadedFile: "/home/someone/.cache/narraleaf-studio-updater/pending/NarraLeaf-Studio-1.2.4-x86_64.AppImage",
+        });
+        await flush();
+
+        expect(spawn).not.toHaveBeenCalled();
+        expect(manager.getState()).toMatchObject({ status: "ready", availableVersion: "1.2.4", fastRestart: true });
+
+        manager.installNow();
+
+        expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+        expect(process.env[UPDATE_WAIT_PID_ENV]).toBeUndefined();
+    });
+
+    it("ignores a prerelease offer from GitCode when running a stable version", async () => {
+        const realFetch = globalThis.fetch;
+        (globalThis as { fetch: unknown }).fetch = vi.fn(async () => new Response("not here", { status: 404 }));
+        try {
+            vi.mocked(askGitCode).mockResolvedValueOnce({
+                ...GITCODE_OFFER,
+                version: "2.1.0-Beta",
+                installerUrl: "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v2.1.0-Beta/NarraLeaf-Studio-2.1.0-Beta-x86_64.AppImage",
+            });
+            const made = makeApp({ launchUpdateCheck: false, packaged: true });
+            const manager = new UpdateManager(made.app);
+            manager.initialize();
+            await flush();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("idle");
+            expect(state.availableVersion).toBeUndefined();
+        } finally {
+            (globalThis as { fetch: unknown }).fetch = realFetch;
+        }
     });
 });
 

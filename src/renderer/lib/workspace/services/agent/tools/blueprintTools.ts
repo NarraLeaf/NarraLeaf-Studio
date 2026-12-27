@@ -57,6 +57,7 @@ import {
 } from "../agentCall";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
 import { AGENT_HISTORY_LABEL } from "../agentLookups";
+import { awaitLanded, writeForAgent } from "../awaitLanded";
 import { readSource } from "./storyTextTools";
 import { blueprintInputOf, capText, checkFailed, cloneJson, liveBlueprintDocument, revisionComment, uiDocumentService } from "./textFormat";
 
@@ -253,10 +254,15 @@ export const blueprintApply: AgentToolHandler = async (args, { ctx, request, fol
     const added = blueprints.filter(blueprint => !live.blueprints[blueprint.id]).map(blueprint => blueprint.name);
     const replaced = blueprints.filter(blueprint => live.blueprints[blueprint.id]).map(blueprint => blueprint.name);
 
+    let landed = true;
     if (!dryRun) {
         // Building the check's input read every story; the author may have paused meanwhile.
         assertAgentMayStillWrite({ ctx, request, follow });
-        commitBlueprints(ctx, blueprints);
+        const graph = ctx.services.get<UIGraphService>(Services.UIGraph);
+        const { result: { sent }, landed: answered } = await writeForAgent(ctx, () => graph.collectSinkWrites(() => commitBlueprints(ctx, blueprints)));
+        // In a team project the document moves when the server's effects come back: a revision read
+        // before then is the old one, and the next write carrying it would be refused as stale.
+        landed = answered && (sent.length === 0 || await awaitLanded(() => graph.sinkWritesLanded(sent), listener => graph.onGraphsChanged(listener)));
         follow.noteWrite({ kind: "blueprint", blueprintId: blueprints[0].id, name: blueprints[0].name });
     }
     const quote = (names: readonly string[]) => names.map(name => `"${name}"`).join(", ");
@@ -276,7 +282,9 @@ export const blueprintApply: AgentToolHandler = async (args, { ctx, request, fol
     const lines = [
         ...(check.diagnostics.length > 0 ? [report, ""] : []),
         dryRun ? `Would ${what || "change nothing"} (dry run: nothing written).` : `Wrote the project's blueprints: ${what || "no change"}. ${undo}`,
-        ...(!dryRun ? [`Revision: ${written.map(item => `"${item.name}" ${item.revision}`).join(", ")}.`] : []),
+        ...(dryRun ? [] : landed
+            ? [`Revision: ${written.map(item => `"${item.name}" ${item.revision}`).join(", ")}.`]
+            : ["Sent to the team server, but the blueprints did not read as written within 10 seconds: the server may be slow, or it refused the edit (Studio shows the author why). Call blueprint_show to see what landed before writing again."]),
     ];
     return answer(capText(lines.join("\n"), "Apply fewer blueprints per call."), {
         dryRun,

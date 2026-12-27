@@ -12,6 +12,7 @@ import { anchorComponentId, anchorSurfaceId } from "@shared/blueprint/ownerShape
 import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import type { UIGraphService } from "../../ui-editor/UIGraphService";
 import type { UIComponentDefinition, UIDocument, UIElement, UISurface } from "@shared/types/ui-editor/document";
+import type { LiveUIParts } from "@shared/live/uiParts";
 import { readUIComponentEditorSurfaceComponentId } from "@shared/types/ui-editor/componentInstanceKey";
 import { parseBrandLink } from "@shared/brand/brandLink";
 import { normalizeProjectFontStack } from "@shared/types/typography";
@@ -37,6 +38,7 @@ import {
 } from "../agentCall";
 import { AGENT_HISTORY_LABEL, assetsService, listAssets, resolveAsset, resolveComponent, resolveSurface, resolveSurfaceOrComponent } from "../agentLookups";
 import { applyUiPatch, readUiPatchOps, type UIPatchTarget } from "../uiPatch";
+import { awaitLanded, writeForAgent } from "../awaitLanded";
 import { countNodes } from "@/lib/blueprint-cli/core";
 import { listUiSubtree, resolveUiElementRef, uiElementPath, type UIElementPool } from "../uiElementRefs";
 import { designRectFromClientRects, drawnBounds, planScreenshot, type ClientBox, type DrawnBox, type ScreenshotRect } from "../screenshotGeometry";
@@ -99,6 +101,23 @@ export function uiContentRevision(ctx: WorkspaceContext, target: UIPatchTarget):
     return target.kind === "surface" ? uidoc.getSurfaceContentRevision(target.surfaceId) : uidoc.getComponentContentRevision(target.componentId);
 }
 
+/** Said to the agent when a team project's write has not come back within the wait. */
+export const UI_WRITE_NOT_LANDED =
+    "The edit could not be confirmed within 10 seconds. Call ui_show to see what landed before writing again.";
+
+/**
+ * Wait until the server's effects of `sent` (from `collectSinkWrites`) have landed, answering whether
+ * they did within the wait. Nothing to wait for - not a team project - is true at once. In a team
+ * project the document moves only when the effects come back, so a revision read before then is the
+ * old one, and the next write that carries it is refused as stale.
+ */
+export function awaitUiWritesLanded(ctx: WorkspaceContext, sent: readonly LiveUIParts[]): Promise<boolean> {
+    const uidoc = uiDocumentService(ctx);
+    return sent.length === 0
+        ? Promise.resolve(true)
+        : awaitLanded(() => uidoc.sinkWritesLanded(sent), listener => uidoc.onDocumentChanged(listener));
+}
+
 /** Refuse a write against a page or component that changed since the agent read it. */
 export function assertUiRevision(ctx: WorkspaceContext, target: UIPatchTarget, baseRevision: number | undefined): void {
     if (baseRevision === undefined) {
@@ -131,7 +150,17 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
     // Blueprints that hold nodes, before the patch: deleting an element takes its blueprints with it,
     // and an agent that is not told so goes looking for them afterwards.
     const blueprintsBefore = dryRun ? null : wiredBlueprints(ctx);
-    const outcome = applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun });
+    const { result: { result: outcome, sent, refused: locallyRefused }, landed: answered, refused } = await writeForAgent(
+        ctx,
+        () => uidoc.collectSinkWrites(() => applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun })),
+    );
+    if (locallyRefused) {
+        throw refuse("unavailable", `The team session refused the edit to "${name}".`, "Check UI edit access and wait for synchronization before retrying.");
+    }
+    if (refused) {
+        throw refuse("unavailable", `The team server refused the edit to "${name}".`, "Call ui_show to read the current page before retrying.");
+    }
+    const landed = answered && await awaitUiWritesLanded(ctx, sent);
     const applied = ops.length - outcome.skipped.length;
     // Said in the sentence, not only in the JSON: "Applied 25" when one of them did nothing is the
     // count an agent believes.
@@ -173,6 +202,7 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
             ...notes,
         },
         `Applied ${applied} operation(s) to "${name}" as one undo step.${skippedLine}${warningLine}`
+            + (landed ? "" : ` ${UI_WRITE_NOT_LANDED}`)
             + (deletedBlueprints.length > 0
                 ? ` The deleted elements took ${deletedBlueprints.length} blueprint(s) with them: ${deletedBlueprints.map(item => `"${item.name}"`).join(", ")}.`
                 : "")
@@ -639,9 +669,19 @@ export const brandSet: AgentToolHandler = async (args, { ctx, request, follow })
         }
     }
     if (fonts) {
-        const document = brand.getDocument();
-        brand.replaceDocument({ ...document, fonts: normalizeProjectFontStack(fontIds.map(assetId => ({ assetId }))) });
+        // Not `replaceDocument`: that writes this window's copy alone, behind a team server's back.
+        brand.setFontStack(normalizeProjectFontStack(fontIds.map(assetId => ({ assetId }))));
     }
+    // In a team project the palette moves when the server's effects come back.
+    const written = [...added, ...updated];
+    await awaitLanded(() => !brand.hasEditsInFlight(written, Boolean(fonts)), listener => {
+        const offColors = brand.onColorsChanged(listener);
+        const offFonts = brand.onFontsChanged(listener);
+        return () => {
+            offColors();
+            offFonts();
+        };
+    });
     return answerJson(
         { added, updated, ...describeBrand(brand, ctx) },
         `Palette: ${added.length} added, ${updated.length} changed${fonts ? `; font stack set to ${fontIds.length} font(s)` : ""}.`,

@@ -206,6 +206,28 @@ function assertClearsThenSteps(graph: Graph, headId: string, port: string): void
     expect(back.type).toBe(BLUEPRINT_NODE_TYPE_PAGE_BACK);
 }
 
+/**
+ * Every branch beneath a gate that reaches Clear Page, descending through any number of stacked
+ * gates. An overlay that holds more than one layer open over its content closes them one at a time
+ * and only reaches the way off the screen through the last gate's empty side.
+ */
+function routesToClear(graph: Graph, gateId: string): { gateId: string; port: "true" | "false" }[] {
+    const found: { gateId: string; port: "true" | "false" }[] = [];
+    for (const side of ["true", "false"] as const) {
+        const out = graph.edges.find(edge => edge.from.nodeId === gateId && edge.from.port === side);
+        if (!out) {
+            continue;
+        }
+        const target = graph.nodes[out.to.nodeId];
+        if (target?.type === BLUEPRINT_NODE_TYPE_PAGE_CLEAR) {
+            found.push({ gateId, port: side });
+        } else if (target?.type === BLUEPRINT_NODE_TYPE_FLOW_IF) {
+            found.push(...routesToClear(graph, target.id));
+        }
+    }
+    return found;
+}
+
 describe("every starter screen leaves a running game the same way", () => {
     it.each(SCREENS)("%s takes the overlay off when the key it answers is pressed", screenName => {
         const surface = surfaceNamed(screenName);
@@ -225,18 +247,16 @@ describe("every starter screen leaves a running game the same way", () => {
         const head = only(graph, BLUEPRINT_NODE_TYPE_EVENT_HEAD_ACTION);
         const first = next(graph, head.id, "then");
         if (first.type === BLUEPRINT_NODE_TYPE_FLOW_IF) {
-            // A screen that can hold something open over its own content closes that first, and
-            // only leaves when nothing is open - Extra's CG viewer, the one case there is. The way
-            // off the screen is then one side of that gate, and it is the same pair. Which side is
-            // "nothing is open" depends on what the gate reads, and that - with the other side
-            // closing the viewer - is asserted where the viewer is (`starterExtraScreen.test.ts`).
+            // A screen that can hold layers over its own content closes them first, and only leaves
+            // when nothing is open - Extra's CG viewer and track detail, the one case there is. The
+            // way off the screen is then one branch beneath the gates, and it is the same pair.
+            // Which side is "nothing is open" depends on what each gate reads, and that - with the
+            // other sides closing their layers - is asserted where the layers are
+            // (`starterExtraScreen.test.ts` and `starterMusicDetailPlays.test.ts`).
             expect(screenName).toBe("Extra");
-            const leaving = (["true", "false"] as const).filter(side => {
-                const out = graph.edges.find(edge => edge.from.nodeId === first.id && edge.from.port === side);
-                return out ? graph.nodes[out.to.nodeId]?.type === BLUEPRINT_NODE_TYPE_PAGE_CLEAR : false;
-            });
-            expect(leaving, "exactly one side of Extra's gate leaves the screen").toHaveLength(1);
-            assertClearsThenSteps(graph, first.id, leaving[0]!);
+            const leaving = routesToClear(graph, first.id);
+            expect(leaving, "exactly one branch beneath Extra's gates leaves the screen").toHaveLength(1);
+            assertClearsThenSteps(graph, leaving[0]!.gateId, leaving[0]!.port);
             return;
         }
         assertClearsThenSteps(graph, head.id, "then");

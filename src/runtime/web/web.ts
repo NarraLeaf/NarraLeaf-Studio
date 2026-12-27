@@ -176,6 +176,19 @@ const windowFocus = createWindowFocusTracker({
     },
 });
 
+/**
+ * Hands an allowed address to the browser.
+ *
+ * `noopener` makes `window.open` return null even when the tab opened, so its return value says
+ * nothing about the outcome; a popup blocker refusing a call that did not come from a click looks
+ * the same from here. The address having passed the resolver and been handed to the browser is the
+ * whole of what a page can confirm - the Player shell reports the same thing for the same reason.
+ */
+function openAllowedLink(url: string): { outcome: "opened"; error: null } {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return { outcome: "opened", error: null };
+}
+
 const bridge: GameRuntimePreloadBridge = {
     readPack,
     assetUrl,
@@ -317,18 +330,6 @@ const bridge: GameRuntimePreloadBridge = {
         },
     },
     /**
-     * The Open Link node, on a page.
-     *
-     * The check is made here because here is where the act happens: a static site has no process
-     * behind it, so "the same process that would perform it" is this one. It reads the same pack
-     * field the desktop shell reads and refuses the same addresses - which is why the field is not
-     * part of `pack.network`, a block a web export never carries.
-     *
-     * A popup blocker can still refuse a declared address when the call did not come from a click.
-     * That is reported as a failure rather than a refusal: the address is declared, the browser
-     * simply did not open it.
-     */
-    /**
      * Moving the player's cursor, which a page cannot do.
      *
      * Declining rather than approximating. A browser has no way to position the system pointer, and
@@ -343,6 +344,20 @@ const bridge: GameRuntimePreloadBridge = {
             error: "A web build cannot move the system cursor.",
         }),
     },
+    /**
+     * The Open Link node, on a page.
+     *
+     * The check is made here because here is where the act happens: a static site has no process
+     * behind it, so "the same process that would perform it" is this one. It reads the same pack
+     * field the desktop shell reads and refuses the same addresses - which is why the field is not
+     * part of `pack.network`, a block a web export never carries.
+     *
+     * What the browser does with an allowed address is not observable from here: `noopener` makes
+     * `window.open` return null even when the tab opened, and a popup blocker refusing a call that
+     * did not come from a click looks the same. The address having passed the resolver and been
+     * handed to the browser is therefore the whole of what this shell can report - the same answer
+     * the Player shell gives, for the same reason.
+     */
     externalLink: {
         open: async request => {
             const decision = resolveCoreExternalLink(request);
@@ -350,10 +365,7 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The browser did not open the link." };
+            return openAllowedLink(decision.url);
         },
         /**
          * A plugin's request, decided against that plugin's own declared patterns.
@@ -374,10 +386,7 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Plugin Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The browser did not open the link." };
+            return openAllowedLink(decision.url);
         },
     },
     /**

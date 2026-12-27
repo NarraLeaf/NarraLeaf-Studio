@@ -13,6 +13,7 @@ import type { LocaleNamespace } from "../types";
 export const onboarding = {
     windowTitle: "{name} へようこそ",
     progress: "進捗 {current}/{total}",
+    saveFailed: "設定を保存できませんでした。もう一度お試しください",
     steps: {
         welcome: "ようこそ",
         language: "言語",

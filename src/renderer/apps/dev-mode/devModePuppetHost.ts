@@ -6,10 +6,10 @@
  * duplicating this would have produced a Dev Mode where stage puppets draw and widget puppets do not —
  * with the two diverging silently, since only one of them is exercised by launching a story.
  *
- * A Dev Mode window has no workspace services, but it does have the project: `projectPath` plus a
- * recursive read grant on that directory, held since the window opened. So nothing here widens what the
- * preview can reach; every file becomes a single-use `app://fs/{hash}` URL, the same currency assets
- * travel in.
+ * A Dev Mode window has no workspace services, but it knows its project: `projectPath`, plus a
+ * recursive read grant on that project's `runtimes/puppet` directory and on nothing else in it, held
+ * since the window opened (`previewFileSystemAccess`). This file is what that grant is for; every file
+ * becomes a single-use `app://fs/{hash}` URL, the same currency assets travel in.
  *
  * Studio ships no renderer and is not allowed to. `<project>/runtimes/puppet/<name>/index.js`
  * is the author's own file, installed the way Ren'Py and TyranoScript have authors install the SDKs.
@@ -19,6 +19,7 @@ import { AppHost, AppProtocol } from "@shared/types/constants";
 import { getInterface } from "@/lib/app/bridge";
 import type { PuppetBackendModuleSource } from "@/lib/ui-editor/runtime/game/puppetBackendHost";
 import type { SurfacePuppetHost } from "@/lib/ui-editor/runtime/game/surfacePuppetHosts";
+import { isPuppetBackendName } from "@shared/utils/puppetRuntimes";
 
 const BACKEND_ENTRY_FILE = "index.js";
 
@@ -61,7 +62,9 @@ export async function listDevModePuppetBackendModules(
         return [];
     }
     return Promise.all(listing.data.data
-        .filter(entry => entry.type === "directory")
+        // The same rule the editor holds a backend name to, so the two agree on what a runtime is:
+        // a folder the editor will not load is not loaded here either.
+        .filter(entry => entry.type === "directory" && isPuppetBackendName(entry.fileName))
         .map(async entry => {
             const directory = `${root}/${entry.fileName}`;
             return {

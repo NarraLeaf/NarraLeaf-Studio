@@ -59,8 +59,21 @@ const KEY_GLYPHS: Record<string, string> = {
  *
  * Exported for tests (the platform flag is injected there).
  */
+/**
+ * The order macOS prints modifiers in (⌃⌥⇧⌘), whatever order a binding names them: menus show
+ * ⇧⌘P, and a shortcut column that said ⌘⇧P beside them read as a different chord.
+ */
+const MAC_MODIFIER_ORDER: readonly string[] = ["ctrl", "control", "alt", "option", "shift", "mod", "meta", "cmd", "command"];
+
 export function formatKeybinding(binding: string, isMac: boolean): string {
-    const parts = binding.toLowerCase().split("+");
+    const raw = binding.toLowerCase().split("+");
+    const parts = isMac
+        ? [
+            ...raw.filter(part => MAC_MODIFIER_ORDER.includes(part))
+                .sort((a, b) => MAC_MODIFIER_ORDER.indexOf(a) - MAC_MODIFIER_ORDER.indexOf(b)),
+            ...raw.filter(part => !MAC_MODIFIER_ORDER.includes(part)),
+        ]
+        : raw;
     const rendered = parts.map(part => {
         const modifier = isMac ? MAC_MODIFIER_SYMBOLS[part] : MODIFIER_LABELS[part];
         if (modifier) {

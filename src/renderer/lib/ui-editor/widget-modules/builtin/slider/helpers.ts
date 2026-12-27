@@ -12,11 +12,10 @@ export function getSliderProps(element: UIElement): UISliderWidgetProps {
     });
 }
 
-export function patchSliderProps(element: UIElement, partial: Partial<UISliderWidgetProps>): Record<string, unknown> {
-    const current = getSliderProps(element);
-    return {
-        ...(element.props ?? {}),
-        ...current,
-        ...partial,
-    };
+/**
+ * The patch for an edit of `partial`: those props alone, since `updateElementProps` merges. The rest
+ * of the props sent along would be written over what another edit has changed since.
+ */
+export function patchSliderProps(_element: UIElement, partial: Partial<UISliderWidgetProps>): Record<string, unknown> {
+    return { ...partial };
 }

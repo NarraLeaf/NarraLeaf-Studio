@@ -45,6 +45,7 @@ import { firstTransitionForKeys } from "@/lib/ui-editor/widget-modules/shared/ap
 import { RectangleChromeRenderer } from "@/lib/ui-editor/widget-modules/shared/chrome/RectangleChromeRenderer";
 import { BLUEPRINT_EVENTS_DISABLED_ATTR } from "@/lib/ui-editor/runtime/blueprintEventTargeting";
 import { useLocalizedWidgetText } from "@/lib/ui-editor/runtime/localization/GameLocalizationContext";
+import { getEffectiveElementSizing } from "@/lib/ui-editor/layout/autoLayout";
 import {
     designTimeDanglingKeyOf,
     designTimeKeyOf,
@@ -92,7 +93,7 @@ function commitButtonLabelEditValue(documentService: UIDocumentService, elementI
 }
 
 export function ButtonRenderer(props: WidgetRendererProps) {
-    const { element, children, surface, hostAdapter, useAppearanceInspectorPreview } = props;
+    const { element, document: uiDocument, children, surface, hostAdapter, useAppearanceInspectorPreview } = props;
     const editHost = resolveInlineTextEditHost(hostAdapter);
     const stateService = editHost?.stateService ?? null;
     const documentService = editHost?.documentService ?? null;
@@ -226,6 +227,12 @@ export function ButtonRenderer(props: WidgetRendererProps) {
     const rt = hostAdapter.blueprintRuntime;
     const canDispatchClick = Boolean(rt && !interactionDisabled);
     const resolvedCursor = resolveButtonCursor(v.cursor, interactionDisabled, canDispatchClick);
+    // A button's chrome normally fills its wrapper as an absolute box. Under Hug the wrapper has no
+    // authored size for that box to fill, so the chrome has to return to normal flow and let the
+    // label and padding give fit-content something real to measure.
+    const hugsContent =
+        getEffectiveElementSizing(uiDocument, element, "width") === "hug"
+        || getEffectiveElementSizing(uiDocument, element, "height") === "hug";
     const dispatchClick =
         canDispatchClick && !isEditing
             ? () => {
@@ -399,7 +406,9 @@ export function ButtonRenderer(props: WidgetRendererProps) {
             surfaceId: surface.id,
         });
         el.focus();
-        el.select();
+        // The caret at the end of the text, not the whole text selected: the first key typed used
+        // to replace everything.
+        el.setSelectionRange(el.value.length, el.value.length);
     }, [isEditing]);
 
     const handleTextareaChange = useCallback((e: ChangeEvent<HTMLTextAreaElement>) => {
@@ -413,14 +422,19 @@ export function ButtonRenderer(props: WidgetRendererProps) {
             if (isImeKeyEvent(e)) {
                 return;
             }
-            if (e.key === "Escape") {
+            // Escape and Cmd/Ctrl+Enter both finish editing and keep what was typed, as in a design
+            // tool. Escape used to throw the typing away, so a habit carried over from Figma lost
+            // work. Undo takes an edit back.
+            if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
                 e.preventDefault();
-                skipBlurCommitRef.current = true;
+                // Not on to the canvas, whose Escape would then also move the selection up a level.
+                e.stopPropagation();
                 debugUIDoubleClick("ButtonRenderer escape close", {
                     elementId: element.id,
                     surfaceId: surface.id,
                 });
-                stateService?.setInteractionOverride(null);
+                // Leaving the field is the commit path a click elsewhere takes (`handleTextareaBlur`).
+                e.currentTarget.blur();
             }
         },
         [element.id, stateService, surface.id],
@@ -457,7 +471,6 @@ export function ButtonRenderer(props: WidgetRendererProps) {
                             return;
                         }
                         el.focus();
-                        el.select();
                     });
                 }
                 return;
@@ -575,8 +588,7 @@ export function ButtonRenderer(props: WidgetRendererProps) {
             appearanceTransitions={appearanceTransitions}
             rootOpacityFactor={interactionDisabled ? 0.45 : 1}
             extraRootStyle={{
-                position: "absolute",
-                inset: 0,
+                ...(hugsContent ? { position: "relative", inset: "auto" } : { position: "absolute", inset: 0 }),
                 cursor: resolvedCursor,
             }}
             extraRootProps={{

@@ -268,12 +268,12 @@ function devModeStatusLevel(status: string): ConsoleLogLevel {
 function formatBlueprintDebugEvent(event: BlueprintDebugEvent): string {
     switch (event.type) {
         case "execution.started":
-            return `execution started - bp:${event.blueprintId.slice(0, 8)} - ${event.executionId.slice(0, 8)}`;
+            return `${translate("console.blueprintEvent.executionStarted")} - bp:${event.blueprintId.slice(0, 8)} - ${event.executionId.slice(0, 8)}`;
         case "execution.finished":
-            return `execution finished - bp:${event.blueprintId.slice(0, 8)} - ${event.executionId.slice(0, 8)}`;
+            return `${translate("console.blueprintEvent.executionFinished")} - bp:${event.blueprintId.slice(0, 8)} - ${event.executionId.slice(0, 8)}`;
         case "execution.cancelled":
             return [
-                event.reason || "execution cancelled",
+                event.reason || translate("console.blueprintEvent.executionCancelled"),
                 event.blueprintId ? `bp:${event.blueprintId.slice(0, 8)}` : null,
                 event.eventId ? `event:${event.eventId}` : null,
                 event.nodeId ? `node:${event.nodeId.slice(0, 10)}` : null,
@@ -286,19 +286,19 @@ function formatBlueprintDebugEvent(event: BlueprintDebugEvent): string {
                 event.nodeId ? `node:${event.nodeId.slice(0, 10)}` : null,
             ].filter(Boolean).join(" - ");
         case "node.enter":
-            return `node enter - ${event.nodeId.slice(0, 12)}`;
+            return `${translate("console.blueprintEvent.nodeEnter")} - ${event.nodeId.slice(0, 12)}`;
         case "node.exit":
-            return `node exit - ${event.nodeId.slice(0, 12)}`;
+            return `${translate("console.blueprintEvent.nodeExit")} - ${event.nodeId.slice(0, 12)}`;
         case "state.read":
-            return `state read - ${event.scope} - ${event.key}`;
+            return `${translate("console.blueprintEvent.stateRead")} - ${event.scope} - ${event.key}`;
         case "state.write":
-            return `state write - ${event.scope} - ${event.key}`;
+            return `${translate("console.blueprintEvent.stateWrite")} - ${event.scope} - ${event.key}`;
         case "binding.evaluated":
-            return `binding evaluated - ${event.bindingId.slice(0, 10)}`;
+            return `${translate("console.blueprintEvent.bindingEvaluated")} - ${event.bindingId.slice(0, 10)}`;
         case "function.call":
-            return `function call - ${event.functionId}`;
+            return `${translate("console.blueprintEvent.functionCall")} - ${event.functionId}`;
         case "function.return":
-            return `function return - ${event.functionId}`;
+            return `${translate("console.blueprintEvent.functionReturn")} - ${event.functionId}`;
         case "devtools.log":
             return event.message;
         default:

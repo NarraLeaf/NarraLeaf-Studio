@@ -28,20 +28,23 @@ import type {
     StoryVariableValueType,
 } from "@shared/types/story";
 import { formatStoryLiteral } from "@shared/types/story";
-import type { TranslationKey } from "@shared/i18n";
-import type { StoryExpressionScope } from "@shared/utils/storyExpressionParser";
+import type { TranslationKey, Translator } from "@shared/i18n";
+import type { StoryExpressionIssue, StoryExpressionScope } from "@shared/utils/storyExpressionParser";
 import { createStoryExpressionScope, parseStoryExpression } from "@shared/utils/storyExpressionParser";
 import { Input, Select, Switch, type SelectOption } from "@/lib/components/elements";
+import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
 import { useWorkspace } from "@/apps/workspace/context";
 import { useTranslation } from "@/lib/i18n";
 import { formatBlueprintValueTypeLabel } from "@/lib/ui-editor/blueprint-nodes/structTypeLabels";
 import { Services } from "@/lib/workspace/services/services";
 import { AppTagService } from "@/lib/workspace/services/appTag/AppTagService";
 import { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import { useOpenBlueprintTarget } from "@/apps/workspace/modules/blueprint-lite/hooks/useOpenBlueprintTarget";
 import { StoryActionBlueprintPreviewCard } from "./StoryActionBlueprintPreviewCard";
 import type { BlueprintOpenOptions } from "@/apps/workspace/modules/blueprint-lite/hooks/useOpenBlueprintTarget";
 import { choiceOptionRefs, valueBlueprintRefs } from "./storyCommandContext";
+import { expressionReason } from "./storyCommandReason";
 import {
     collectStoryVariableOptions,
     type PersistentVariableOption,
@@ -335,9 +338,21 @@ export function ConditionEditor(props: {
         return allOperatorOptions.filter(option => listed.includes(option.value as ConditionOperator));
     }, [allOperatorOptions, resolvedValueType, variableValue.operator]);
 
-    const setKind = (nextKind: ConditionKind) => {
+    const setKind = async (nextKind: ConditionKind) => {
         if (nextKind === kind) {
             return;
+        }
+        // Leaving the graph tier deletes the graph, and the graph lives in the blueprint store, out of
+        // reach of this scene's undo. One slip in the dropdown used to throw away an authored graph,
+        // so a graph with anything in it asks first; an untouched one goes quietly.
+        if (blueprintId && blueprintService && storyBlueprintHasContent(blueprintService, blueprintId)) {
+            const ui = context?.services.get<UIService>(Services.UI);
+            const confirmed = ui
+                ? await ui.showConfirm(t("storyInspector.condition.discardGraph"), t("storyInspector.condition.discardGraphDetail"))
+                : false;
+            if (!confirmed) {
+                return;
+            }
         }
         if (nextKind === "blueprint") {
             // Do NOT create the blueprint here — creating mutates the document and re-renders the row,
@@ -416,7 +431,7 @@ export function ConditionEditor(props: {
             <Select
                 options={kindOptions}
                 value={kind}
-                onChange={value => setKind(value as ConditionKind)}
+                onChange={value => void setKind(value as ConditionKind)}
                 size="sm"
                 fullWidth
                 portalMenu
@@ -483,6 +498,11 @@ export function ConditionEditor(props: {
  * non-boolean through silently: a condition that is not a comparison is almost always unfinished, the
  * same rule `/if` applies, so it says so.
  */
+function issueText(issue: StoryExpressionIssue, t: Translator["t"]): string {
+    const reason = expressionReason(issue);
+    return t(reason.key, reason.params);
+}
+
 function ConditionExpressionField(props: {
     source: string;
     scope: StoryExpressionScope;
@@ -494,7 +514,7 @@ function ConditionExpressionField(props: {
     const problem = props.source.trim() === ""
         ? null
         : parsed.issues[0]
-            ? t(`storyExpr.issue.${parsed.issues[0].code}` as TranslationKey)
+            ? issueText(parsed.issues[0], t)
             : null;
 
     return (
@@ -564,16 +584,19 @@ function ConditionValueField(props: {
         );
     }
     if (props.valueType === "number") {
+        // A draft field like every other number in the inspector. The native number input this
+        // replaces wrote 0 the moment it was emptied and would not hold a lone "-", so a value could
+        // be neither cleared to retype nor started negative.
         return (
-            <Input
-                type="number"
+            <NumericDraftEnhancedInput
                 size="sm"
-                fullWidth
-                value={typeof props.value === "number" ? String(props.value) : ""}
-                onChange={event => {
-                    const next = Number(event.target.value);
-                    props.onChange(Number.isFinite(next) ? next : 0);
-                }}
+                type="text"
+                inputMode="decimal"
+                committedDisplay={typeof props.value === "number" ? String(props.value) : ""}
+                placeholder="0"
+                onFiniteNumber={props.onChange}
+                onEmpty={() => props.onChange(0)}
+                popoverWhenNarrow={false}
             />
         );
     }
@@ -586,4 +609,29 @@ function ConditionValueField(props: {
             onChange={event => props.onChange(event.target.value)}
         />
     );
+}
+
+/**
+ * Whether a condition's graph holds more than the call head it was created with. The head is the
+ * one node every new story blueprint starts from; anything past it - another node, an edge, a
+ * function - is something the author built.
+ */
+function storyBlueprintHasContent(service: LocalBlueprintService, blueprintId: string): boolean {
+    const realId = service.getStoryActionBlueprintId(blueprintId);
+    const blueprint = realId ? service.getBlueprintDocument().blueprints[realId] : undefined;
+    if (!blueprint) {
+        return false;
+    }
+    if (Object.keys(blueprint.graphs.functions ?? {}).length > 0) {
+        return true;
+    }
+    let nodes = 0;
+    for (const layer of Object.values(blueprint.graphs.events ?? {})) {
+        const graph = layer.graph;
+        nodes += Object.keys(graph?.nodes ?? {}).length;
+        if ((graph?.edges?.length ?? 0) > 0) {
+            return true;
+        }
+    }
+    return nodes > 1;
 }

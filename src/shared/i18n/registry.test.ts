@@ -125,13 +125,18 @@ describe("the language a machine that never chose one is shown", () => {
         ]);
     }
 
-    it("finds a Traditional Chinese pack whichever way the machine and the pack spell it", () => {
-        contribute("zh-Hant");
+    it("keeps the built-in Traditional Chinese catalog ahead of any Traditional pack", () => {
+        const onWarn = vi.fn();
+        setLocaleContributions(
+            [{ pluginId: "acme.zh-TW", code: "zh-TW", messages: { [BUILTIN_KEY]: "pack" } }],
+            { onWarn },
+        );
         expect(resolvePreferredLocale(["zh-TW", "en-US"])).toBe("zh-Hant");
         expect(resolvePreferredLocale(["zh-HK"])).toBe("zh-Hant");
-        contribute("zh-TW");
-        expect(resolvePreferredLocale(["zh-Hant-TW"])).toBe("zh-TW");
-        expect(resolvePreferredLocale(["zh-Hant"])).toBe("zh-TW");
+        expect(resolvePreferredLocale(["zh-Hant-TW"])).toBe("zh-Hant");
+        expect(resolvePreferredLocale(["zh-Hant"])).toBe("zh-Hant");
+        expect(createTranslator("zh-Hant").t(BUILTIN_KEY)).not.toBe("pack");
+        expect(onWarn).not.toHaveBeenCalled();
     });
 
     it("keeps the built-in language for a reader it serves, pack or no pack", () => {
@@ -146,8 +151,13 @@ describe("the language a machine that never chose one is shown", () => {
         expect(resolvePreferredLocale(["ko-KR"])).toBe("ko-x-formal");
     });
 
-    it("still shows Chinese to a Traditional reader when no Traditional pack is installed", () => {
-        expect(resolvePreferredLocale(["zh-TW"])).toBe("zh");
+    it("shows built-in Traditional Chinese to a Traditional reader without any pack", () => {
+        expect(resolvePreferredLocale(["zh-TW"])).toBe("zh-Hant");
+        expect(resolvePreferredLocale(["zh-HK"])).toBe("zh-Hant");
+        expect(resolvePreferredLocale(["zh-Hant-TW"])).toBe("zh-Hant");
+        expect(resolvePreferredLocale(["zh-Hans"])).toBe("zh");
+        expect(resolvePreferredLocale(["zh-CN"])).toBe("zh");
+        expect(resolvePreferredLocale(["zh"])).toBe("zh");
     });
 
     it("says when no catalogue serves a language, where the default would otherwise answer", () => {

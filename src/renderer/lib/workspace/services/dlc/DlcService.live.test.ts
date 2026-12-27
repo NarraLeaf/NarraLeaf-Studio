@@ -64,7 +64,7 @@ async function createHarness(): Promise<{ service: DlcService; files: Map<string
     return { service, files, history };
 }
 
-/** A sink that takes everything and remembers it - what `LiveSession` installs, minus the room. */
+/** A sink that takes everything and remembers it - what a Team project installs, minus the server. */
 function sink(): { ops: LiveDlcOp[]; handle(op: LiveDlcOp): boolean } {
     const ops: LiveDlcOp[] = [];
     return {
@@ -90,6 +90,19 @@ describe("DlcService inside a live session", () => {
         expect(taken.ops.map(op => op.op)).toEqual(["update-dlc", "update-dlc", "delete-dlc"]);
         expect(service.resolve(created.id)?.name).toBe("Side Story");
         expect(files.get(DOCUMENT)).toBeUndefined();
+    });
+
+    it("builds a second edit on the record still on its way, so the server keeps both", async () => {
+        const { service } = await createHarness();
+        const created = service.create({ name: "Side Story" });
+        const taken = sink();
+        service.setOperationSink(taken);
+
+        service.rename(created.id, "Side Chapter");
+        service.setAttachTo(created.id, "demo");
+
+        const second = taken.ops[1];
+        expect(second.op === "update-dlc" && second.dlc).toMatchObject({ name: "Side Chapter", attachTo: "demo" });
     });
 
     it("states a change of id as one operation, because changing the filename is one gesture", async () => {

@@ -9,6 +9,7 @@ import {
     LogOut,
     Info,
     FileArchive,
+    GraduationCap,
 } from "lucide-react";
 import { ModuleAction, ModuleActionGroup } from "../types";
 import { Workspace } from "@/lib/workspace/workspace";
@@ -24,6 +25,7 @@ import { openBuildDialog } from "./BuildDialog";
 import { translate, translateN } from "@/lib/i18n";
 import { describePackageExportFailure } from "@/lib/workspace/project/packageExportFailure";
 import { exportLogArchive } from "./exportLogArchive";
+import { startTutorialFromWorkspace } from "@/lib/tutorial/session";
 
 /**
  * Global toolbar actions
@@ -253,6 +255,24 @@ export const helpActionGroup: ModuleActionGroup = {
             order: 0,
         },
         {
+            // The tour walks through creating a separate project in the wizard, so it writes
+            // nothing to the open one - it stays usable in a frozen workspace along with the
+            // rest of this group.
+            id: "narraleaf-studio:open-tutorial",
+            label: "Open Tutorial",
+            labelKey: "actions.help.tutorial.label",
+            icon: <GraduationCap className="w-4 h-4" />,
+            tooltip: "Walk through the basics step by step",
+            tooltipKey: "actions.help.tutorial.tooltip",
+            onClick: (workspace: Workspace) => {
+                void startTutorialFromWorkspace().catch(error => {
+                    const message = error instanceof Error ? error.message : String(error);
+                    workspace.getContext().services.get<UIService>(Services.UI).showError(message);
+                });
+            },
+            order: 1,
+        },
+        {
             // Writes nothing to the project, so it stays usable in a frozen workspace along with
             // the rest of this group - which is when an author is most likely to need it.
             id: "narraleaf-studio:export-logs",
@@ -264,7 +284,7 @@ export const helpActionGroup: ModuleActionGroup = {
             onClick: (workspace: Workspace) => {
                 void exportLogArchive(workspace.getContext());
             },
-            order: 1,
+            order: 2,
         },
         Separator,
         {
@@ -277,7 +297,7 @@ export const helpActionGroup: ModuleActionGroup = {
             onClick: (workspace: Workspace) => {
                 openAboutTab(workspace.getContext());
             },
-            order: 2,
+            order: 3,
         },
     ],
 };

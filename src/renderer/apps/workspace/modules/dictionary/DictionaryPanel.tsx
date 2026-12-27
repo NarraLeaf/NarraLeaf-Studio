@@ -32,6 +32,7 @@ import { useWorkspace } from "@/apps/workspace/context";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { dictionaryFreezeScope } from "./dictionaryFreeze";
 import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { DictionaryService } from "@/lib/workspace/services/dictionary/DictionaryService";
 import {
     DEFAULT_DICTIONARY_OPTIONS,
@@ -69,7 +70,8 @@ function textToVariants(text: string): string[] {
 
 function EntryEditor(props: {
     entry: ProjectDictionaryEntry;
-    onCommit: (patch: { term?: string; reading?: string | null; variants?: string[]; note?: string | null }) => void;
+    /** `false` when the dictionary refused the patch; the editor then puts the term box back. */
+    onCommit: (patch: { term?: string; reading?: string | null; variants?: string[]; note?: string | null }) => boolean;
     onRemove: () => void;
 }) {
     const { t } = useTranslation();
@@ -89,13 +91,24 @@ function EntryEditor(props: {
         setNote(entry.note ?? "");
     }, [entry.term, entry.reading, entry.variants, entry.note]);
 
+    // Set by Escape so the blur that follows does not commit what was typed.
+    const skipCommitRef = useRef(false);
     const commitTerm = () => {
+        if (skipCommitRef.current) {
+            skipCommitRef.current = false;
+            setTerm(entry.term);
+            return;
+        }
         const next = term.trim();
         if (!next || next === entry.term) {
             setTerm(entry.term);
             return;
         }
-        props.onCommit({ term: next });
+        if (!props.onCommit({ term: next })) {
+            // Refused (another entry already has that term): the box goes back to the name the entry
+            // still has, instead of showing a rename that did not happen.
+            setTerm(entry.term);
+        }
     };
 
     return (
@@ -117,6 +130,10 @@ function EntryEditor(props: {
                         return;
                     }
                     if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                        // Escape takes the edit back, as it does in the other inline name boxes.
+                        skipCommitRef.current = true;
                         event.currentTarget.blur();
                     }
                 }}
@@ -457,6 +474,7 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                 {visible.length === 0 ? (
                     <EmptyState
                         size="sm"
+                        className="h-full"
                         icon={<BookMarked className="h-5 w-5" />}
                         title={entries.length === 0 ? t("dictionary.empty") : t("dictionary.noMatches")}
                     />
@@ -493,7 +511,13 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                                     entry={entry}
                                     onCommit={patch => {
                                         if (!service?.updateEntry(entry.term, patch)) {
-                                            return;
+                                            if (patch.term !== undefined && service?.hasTerm(patch.term.trim())) {
+                                                context?.services.get<UIService>(Services.UI).showNotification(
+                                                    t("dictionary.termTaken", { term: patch.term.trim() }),
+                                                    "warning",
+                                                );
+                                            }
+                                            return false;
                                         }
                                         // A rename moves the entry's identity, and the row is keyed
                                         // by it - without this the editor folds shut on the
@@ -501,11 +525,22 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                                         if (patch.term) {
                                             setOpenTerm(patch.term);
                                         }
+                                        return true;
                                     }}
-                                    onRemove={() => {
+                                    onRemove={() => void (async () => {
+                                        // Asked first: the bin sits under the fields being edited, and the
+                                        // reading and variants go with the term.
+                                        const ui = context?.services.get<UIService>(Services.UI);
+                                        if (ui && !(await ui.showDestructiveConfirm(
+                                            t("dictionary.removeConfirm", { term: entry.term }),
+                                            undefined,
+                                            t("common.delete"),
+                                        ))) {
+                                            return;
+                                        }
                                         service?.removeTerm(entry.term);
                                         setOpenTerm(null);
-                                    }}
+                                    })()}
                                 />
                             ) : null}
                         </div>

@@ -70,7 +70,7 @@ export function ReviewStep({ projectData, template, publishTo = null }: ReviewSt
     ];
 
     return (
-        <div className="h-full overflow-y-auto p-5">
+        <div className="h-full overflow-y-auto p-5" data-tour="wizard-review">
             <div className="max-w-xl overflow-hidden rounded-md border border-edge">
                 {rows.map((row, index) => (
                     <div

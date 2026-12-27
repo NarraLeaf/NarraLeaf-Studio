@@ -1,11 +1,11 @@
 import { constants as bufferConstants } from "buffer";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isPackedPayload, packBuffer, wrapPackKey } from "@narraleaf/bindings";
+import { isPackedPayload, packBuffer, privateBindingsAvailable, wrapPackKey } from "@narraleaf/bindings";
 import { parseBinaryManifest } from "./axml";
 import { parseArscPackageNames } from "./arsc";
 import { verifyApkV2 } from "./apkSigningV2";
@@ -122,10 +122,27 @@ async function makeJob(overrides: Partial<GameBuildWorkerMobileJob> = {}): Promi
     };
 }
 
+const privateBindings = privateBindingsAvailable();
 const logs: string[] = [];
 const log = (level: string, message: string) => void logs.push(`${level}: ${message}`);
 
-describe("runMobileRepack against the real shell templates", () => {
+/**
+ * The system's `unzip`, or null on a Windows machine that has none.
+ *
+ * Windows alone may go without: a PowerShell session does not have Git's tools on its PATH, so the
+ * copy that comes with the Git in use is looked for beside it. Everywhere else, CI included, a missing
+ * `unzip` fails the test that asks for it.
+ */
+function findUnzip(): string | null {
+    if (process.platform !== "win32") {
+        return "unzip";
+    }
+    const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout?.trim();
+    const candidates = ["unzip", ...(git ? [path.resolve(git, "../../../usr/bin/unzip.exe")] : [])];
+    return candidates.find(candidate => spawnSync(candidate, ["-v"]).status === 0) ?? null;
+}
+
+describe.skipIf(!privateBindings)("runMobileRepack against the real shell templates", () => {
     it("produces an installable APK carrying the game and the target identity", async () => {
         const job = await makeJob();
         const outputDir = await tempDir("nls-out-");
@@ -264,9 +281,13 @@ describe("runMobileRepack against the real shell templates", () => {
         await expect(fs.access(path.join(outputDir, "MyGame-1.2.3-android.apk"))).rejects.toThrow();
     });
 
-    it("an external unzip confirms the payload is in the container and shell-config is plain", async () => {
+    it("an external unzip confirms the payload is in the container and shell-config is plain", async ctx => {
         // The judge is the system `unzip`, not Studio's own zip parser or its container detector: a
         // bug that made both the writer and the reader agree on plaintext would still be caught.
+        const unzip = findUnzip();
+        if (!unzip) {
+            return ctx.skip("no unzip on PATH or beside Git: the external check did not run");
+        }
         const marker = Buffer.alloc(4096, 7); // the bgm.ogg bytes makeSiteDir writes
         const { wwwRoot, shellConfigPath } = (await readManifest()).android;
         const job = await makeJob();
@@ -275,7 +296,7 @@ describe("runMobileRepack against the real shell templates", () => {
         const apkPath = path.join(outputDir, "MyGame-1.2.3-android.apk");
 
         const unzipEntry = (entry: string): Buffer =>
-            execFileSync("unzip", ["-p", apkPath, entry], { maxBuffer: 64 * 1024 * 1024 });
+            execFileSync(unzip, ["-p", apkPath, entry], { maxBuffer: 64 * 1024 * 1024 });
 
         const bgm = unzipEntry(`${wwwRoot}assets/bgm.ogg`);
         expect(bgm.length).toBeGreaterThan(0);
@@ -393,6 +414,24 @@ describe("runMobileRepack against the real shell templates", () => {
         expect(MAX_PAYLOAD_BYTES).toBeLessThan(bufferConstants.MAX_LENGTH);
     });
 
+    it("preserves an existing file beside the IPA when signing fails", async () => {
+        const job = await makeJob();
+        delete job.android;
+        const outputDir = await tempDir("nls-out-");
+        const existingPath = path.join(outputDir, `${job.ios!.outputName}.unsigned`);
+        await fs.writeFile(existingPath, "existing author file");
+        job.ios!.signing = {
+            p12File: path.join(outputDir, "missing.p12"),
+            p12Password: "",
+            provisioningProfileFile: path.join(outputDir, "missing.mobileprovision"),
+            toolPath: path.join(outputDir, "missing-zsign"),
+        };
+
+        await expect(runMobileRepack(job, outputDir, log, MTIME)).rejects.toThrow(/provisioning profile/i);
+        expect(await fs.readFile(existingPath, "utf8")).toBe("existing author file");
+        expect((await fs.readdir(outputDir)).sort()).toEqual([`${job.ios!.outputName}.unsigned`]);
+    });
+
     it("refuses an icon slot the template does not have", async () => {
         // The manifest and the template disagreeing must fail, not silently
         // ship the placeholder icon the author tried to replace.
@@ -412,7 +451,7 @@ describe("runMobileRepack against the real shell templates", () => {
  * keytool's own SHA-256 of the certificate, recorded when the fixture keystore
  * was made, so a signature by anything else cannot pass.
  */
-describe("runMobileRepack with an author's release keystore", () => {
+describe.skipIf(!privateBindings)("runMobileRepack with an author's release keystore", () => {
     /** The SHA-256 of the certificate the APK's v2 signature actually carries. */
     function signerFingerprint(apk: Buffer): string {
         const result = verifyApkV2(apk);

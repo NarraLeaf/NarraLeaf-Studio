@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
+import { useDevModeReadOnly } from "../devModeReadOnly";
 import type { DevModeBundle } from "@shared/types/devMode";
 import type { StoryBlock, StoryBlockId, StoryDocument, StoryLiteralValue, StoryScene, StorySceneId, StoryVariableValueType } from "@shared/types/story";
 import type { VariableRegistryEntry } from "@shared/types/variables/registry";
@@ -11,7 +12,15 @@ import { Switch } from "@/lib/components/elements";
 import type { ScopeStoreBridge } from "@/lib/ui-editor/blueprint-runtime/ScopeStoreBridge";
 import type { GameAppStoryRuntimeBridge } from "@/lib/ui-editor/runtime/app/GameAppHost";
 import { buildSceneFlowGraph } from "@/apps/workspace/modules/story-flow/sceneFlowModel";
-import { SceneFlowCanvas } from "@/apps/workspace/modules/story-flow/SceneFlowCanvas";
+/**
+ * The scene graph, loaded when this panel first draws it rather than with the window.
+ *
+ * It is the story-flow editor's canvas, and with it come React Flow and the editor's flow modules -
+ * the largest piece of editor code the Dev Mode window was still loading at start-up, for a panel
+ * that is closed until someone opens it.
+ */
+const SceneFlowCanvas = lazy(() => import("@/apps/workspace/modules/story-flow/SceneFlowCanvas")
+    .then(module => ({ default: module.SceneFlowCanvas })));
 import {
     branchDeltaFor,
     collectBlueprintVariableWrites,
@@ -346,6 +355,7 @@ function useStoryRunTrail(
 }
 
 export function StoryRuntimeDebugPanel(props: StoryRuntimeDebugPanelProps): ReactNode {
+    const readOnly = useDevModeReadOnly();
     const { storyRuntime, scopeBridge, bundle, projectPath, className, chrome } = props;
     const { t } = useTranslation();
     const [tab, setTab] = useState<StoryRuntimeTabId>("variables");
@@ -436,6 +446,7 @@ export function StoryRuntimeDebugPanel(props: StoryRuntimeDebugPanelProps): Reac
                             portalMenu
                             options={snapshotOptions}
                             value={context?.snapshotId ?? ""}
+                            disabled={readOnly}
                             onChange={value => onSelectSnapshot(String(value))}
                         />
                     ) : null}
@@ -610,7 +621,7 @@ function VariablesTab(props: {
                 return (
                     <div key={scope}>
                         {/* The scope's name as a declaration row and the scene flow's variable picker give it. */}
-                        <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{t(`story.badge.declare.${scope}`)}</h3>
+                        <h3 className="mb-1 text-2xs text-fg-muted">{t(`story.badge.declare.${scope}`)}</h3>
                         <ul className="space-y-1">
                             {scopeRows.map(row => (
                                 <li key={`${scope}:${row.variable.id}`} className="flex items-center gap-2">
@@ -642,11 +653,13 @@ function VariableValueEditor(props: {
     onCommit: (value: StoryLiteralValue) => void;
 }): ReactNode {
     const { valueType, value, live, scenes, onCommit } = props;
+    const readOnly = useDevModeReadOnly();
 
     if (valueType === "boolean") {
         return (
             <Switch
                 size="sm"
+                disabled={readOnly}
                 checked={value === true}
                 className={live ? undefined : "opacity-60"}
                 onCheckedChange={onCommit}
@@ -666,6 +679,7 @@ function VariableTextEditor(props: {
     onCommit: (value: StoryLiteralValue) => void;
 }): ReactNode {
     const { valueType, value, live, scenes, onCommit } = props;
+    const readOnly = useDevModeReadOnly();
     const initial = useMemo(() => formatStoryVariableValue(valueType, value, scenes), [valueType, value, scenes]);
     const [draft, setDraft] = useState(initial);
     const [invalid, setInvalid] = useState(false);
@@ -679,7 +693,19 @@ function VariableTextEditor(props: {
         }
     }, [initial]);
 
+    useEffect(() => {
+        if (readOnly) {
+            setDraft(initial);
+            setInvalid(false);
+        }
+    }, [readOnly, initial]);
+
     const commit = useCallback(() => {
+        if (readOnly) {
+            setDraft(initial);
+            setInvalid(false);
+            return;
+        }
         // Leaving the field untouched writes nothing: the cell may be showing a scene's name for a
         // stored scene reference, and writing that text back would replace the reference.
         if (draft === initial) {
@@ -693,12 +719,13 @@ function VariableTextEditor(props: {
         }
         setInvalid(false);
         onCommit(parsed.value);
-    }, [draft, initial, onCommit, valueType]);
+    }, [draft, initial, onCommit, readOnly, valueType]);
 
     return (
         <input
             type="text"
             value={draft}
+            readOnly={readOnly}
             spellCheck={false}
             className={`min-w-0 flex-1 rounded-md border bg-surface-sunken px-1.5 py-0.5 text-2xs outline-none focus-visible:border-edge-strong ${
                 invalid ? "border-danger/60 text-danger" : "border-edge text-fg-muted"
@@ -804,13 +831,13 @@ function ExecutionContextTab(props: {
     return (
         <div className="min-h-0 flex-1 space-y-3 overflow-auto p-2">
             <div>
-                <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{t("devMode.runtime.contextScene")}</h3>
+                <h3 className="mb-1 text-2xs text-fg-muted">{t("devMode.runtime.contextScene")}</h3>
                 <p className="truncate text-fg" data-tip={view.sceneName}>{view.sceneName}</p>
             </div>
 
             {view.chain.length > 0 || view.orphanRound ? (
                 <div>
-                    <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{t("devMode.runtime.contextInside")}</h3>
+                    <h3 className="mb-1 text-2xs text-fg-muted">{t("devMode.runtime.contextInside")}</h3>
                     <ul className="space-y-0.5">
                         {view.chain.map((rung, index) => (
                             <li key={rung.blockId} className="flex items-baseline gap-1.5" style={{ paddingLeft: index * 10 }}>
@@ -829,7 +856,7 @@ function ExecutionContextTab(props: {
 
             {view.branches.length > 0 ? (
                 <div>
-                    <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{t("devMode.runtime.contextRunning")}</h3>
+                    <h3 className="mb-1 text-2xs text-fg-muted">{t("devMode.runtime.contextRunning")}</h3>
                     <ul className="space-y-0.5">
                         {view.branches.map(branch => (
                             <li key={branch.index} className="flex items-baseline gap-1.5">
@@ -931,6 +958,7 @@ function TimelineTab(props: {
     /** Names the workspace a row is opened in. Absent = no project behind this window, so no button. */
     projectPath: string | null;
 }): ReactNode {
+    const readOnly = useDevModeReadOnly();
     const { storyRuntime, document, sceneId: entrySceneId, bundle, projectPath } = props;
     const { t } = useTranslation();
     const currentRowRef = useRef<HTMLLIElement>(null);
@@ -963,12 +991,16 @@ function TimelineTab(props: {
      * row. Row order is deliberately not consulted: with `/label` + `/goto` it is not the execution
      * order, and "has it played" is the question that actually decides which mechanism applies.
      */
+    // A jump or "open in Studio" that did not happen, said over the list: the click otherwise looked
+    // like it had been ignored.
+    const [rowActionFailed, setRowActionFailed] = useState<"jump" | "open" | null>(null);
     const jumpToRow = useCallback(
         async (row: StoryTimelineRow) => {
             const context = storyRuntime.getStoryContext();
             if (!context) {
                 return;
             }
+            setRowActionFailed(null);
             const token = storyRuntime.getPlayedBlockTokens()[row.blockId];
             if (token && storyRuntime.restoreToHistoryToken(token)) {
                 return;
@@ -984,6 +1016,7 @@ function TimelineTab(props: {
                 // A superseded or failed relaunch leaves the play head where it was; say so in the
                 // console rather than looking like a click that did nothing.
                 console.warn("[DevMode] timeline jump failed", error);
+                setRowActionFailed("jump");
             }
         },
         [runningSceneId, entrySceneId, storyRuntime],
@@ -1011,6 +1044,9 @@ function TimelineTab(props: {
             });
             if (!result.success) {
                 console.warn("[DevMode] open row in Studio failed", result.error);
+                setRowActionFailed("open");
+            } else {
+                setRowActionFailed(null);
             }
         },
         [projectPath, runningSceneId, storyRuntime],
@@ -1029,6 +1065,11 @@ function TimelineTab(props: {
         // what tells a value from prose; this one shows the script, and a page of dialogue set in a
         // console face reads as a log OF the game rather than as the game.
         <div className="min-h-0 flex-1 overflow-auto py-1 font-sans">
+            {rowActionFailed && (
+                <p className="px-2 py-1 text-2xs text-danger" role="alert">
+                    {t(rowActionFailed === "jump" ? "devMode.runtime.jumpFailed" : "devMode.runtime.openRowFailed")}
+                </p>
+            )}
             <ul>
                 {rows.map(row => {
                     const isCurrent = row.blockId === currentBlockId;
@@ -1050,7 +1091,7 @@ function TimelineTab(props: {
                                     : "border-transparent text-fg-muted hover:bg-fill-subtle",
                                 row.disabled ? "opacity-45" : "",
                             )}
-                            onClick={row.disabled ? undefined : () => void jumpToRow(row)}
+                            onClick={row.disabled || readOnly ? undefined : () => void jumpToRow(row)}
                         >
                             {/* Every column is centred inside the same single-line box and the row
                                 grows below it (`items-start`), so a wrapped line would keep its first
@@ -1173,6 +1214,7 @@ function SceneTab(props: {
     trail: StoryRunTrail;
     bundle: DevModeBundle;
 }): ReactNode {
+    const readOnly = useDevModeReadOnly();
     const { storyRuntime, scopeBridge, document, entrySceneId, trail, bundle } = props;
     const registry = useBundleVariableRegistry(bundle);
     // Flat, both scopes: every API below keys an entry by the scope it declares, and a counter an
@@ -1328,11 +1370,14 @@ function SceneTab(props: {
 
     const openScene = useCallback(
         (sceneId: StorySceneId) => {
+            if (readOnly) {
+                return;
+            }
             void storyRuntime.relaunch({ sceneId }).catch(() => {
                 // superseded / failed relaunch — swallow (debug affordance)
             });
         },
-        [storyRuntime],
+        [readOnly, storyRuntime],
     );
 
     return (
@@ -1365,6 +1410,7 @@ function SceneTab(props: {
             ) : null}
 
             <div className="min-h-0 flex-1">
+                <Suspense fallback={null}>
                 <SceneFlowCanvas
                     graph={graph}
                     positionOverrides={{}}
@@ -1382,6 +1428,7 @@ function SceneTab(props: {
                     minTitleRenderedPx={SCENE_GRAPH_MIN_TITLE_PX}
                     fitPadding={0.06}
                 />
+                </Suspense>
             </div>
         </div>
     );

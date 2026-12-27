@@ -1,7 +1,10 @@
 import { getInterface } from "@/lib/app/bridge";
+import { readTeamProject, type TeamProjectFacts } from "@/lib/app/teamProjects";
 import { translate } from "@/lib/i18n";
 import { findProjectConfigFileName } from "@shared/utils/nlproj";
+import { normalizeProjectPath } from "@shared/utils/recentProject";
 import type { RecentlyOpenedProject } from "@shared/types/state/appStateTypes";
+import { clearTutorialSession, readTutorialSession, setTutorialSession } from "@/lib/tutorial/session";
 import type { WindowAppType, WindowProps } from "@shared/types/window";
 
 /**
@@ -27,88 +30,108 @@ import type { WindowAppType, WindowProps } from "@shared/types/window";
  * path in the launcher - the destination is chosen through the native picker on the wizard's
  * own page, and `storageManager` refuses a folder that was never picked, so a hand-rolled one
  * would be one that cannot write anywhere.
- *
- * `openWith` is what the window that comes out of it is opened for beyond the project itself.
- * Today that is one thing - a live session to join - and it is passed through here rather than
- * acted on afterwards because the launcher retires the moment the workspace opens: there is no
- * "afterwards" in this window to do anything in.
  */
 export async function createProjectFromWizard(
     props: WindowProps[WindowAppType.ProjectWizard] = {},
-    openWith: Omit<WindowProps[WindowAppType.Workspace], "projectPath"> = {},
 ): Promise<string | null> {
+    const tutorialRunId = props.tutorialRunId;
     const result = await getInterface().app.launchProjectWizard(props);
     if (!result.success) {
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return result.error ?? "";
     }
     if (!result.data?.created) {
-        // User cancelled the wizard.
+        // User cancelled the wizard; a tutorial started from the launcher does not leave a stale
+        // wizard session behind for the next ordinary project.
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return null;
     }
 
-    await getInterface().workspace.launch(
-        { projectPath: result.data.projectPath, ...openWith },
-        true, // Close launcher window after opening workspace
-    );
-    return null;
+    const projectPath = result.data.projectPath;
+    if (tutorialRunId) {
+        // Read again after the wizard closes: the author may have exited the tour there while still
+        // choosing to finish creating the project, in which case the workspace must open normally.
+        const tutorial = await readTutorialSession();
+        if (tutorial?.id === tutorialRunId && (tutorial.phase === "launcher" || tutorial.phase === "wizard")) {
+            // The workspace reads this session as soon as it mounts, so move it on before launching.
+            await setTutorialSession({
+                ...tutorial,
+                phase: "workspace",
+                projectPath,
+                startedAt: tutorial.startedAt ?? Date.now(),
+            });
+        }
+    }
+
+    const error = await launchProject({ projectPath });
+    if (error !== null && tutorialRunId) {
+        await clearTutorialSession(tutorialRunId);
+    }
+    return error;
 }
+
+/** Open a workspace and return the host's failure, if it could not be opened. */
+export async function launchProject(props: WindowProps[WindowAppType.Workspace]): Promise<string | null> {
+    try {
+        const result = await getInterface().workspace.launch(props, true);
+        return result.success ? null : (result.error ?? "");
+    } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+    }
+}
+
+/** What the Team gate names about a project and its server. */
+export type ProjectFolderTarget = Pick<RecentlyOpenedProject, "name" | "path">;
+
+export type ProjectFolderTeamGate = {
+    project: ProjectFolderTarget;
+    team: TeamProjectFacts;
+};
+
+export type OpenProjectFromFolderResult =
+    | { status: "opened" }
+    | { status: "cancelled" }
+    | ({ status: "team-gate" } & ProjectFolderTeamGate)
+    | { status: "error"; message: string };
 
 /**
- * Go and be in somebody else's live session.
+ * Pick a folder and open it, unless it is a team project this machine has signed out of.
  *
- * ⚠ **The launcher cannot join on the workspace's behalf, and this is where that fact lives.**
- * A room's membership is recorded per instance, and a launcher window is a different instance
- * from the workspace it opens - so a launcher that joined would put *itself* in the room and
- * leave the editor outside it. What it can do is the half a workspace cannot: work out which
- * room is meant, get the project if this machine has never had it, and hand the intent over.
- *
- * That is also why every way into a room is here rather than in the workspace. Joining one
- * often begins with cloning, cloning needs a window with no project open, and a control that
- * worked only for the people who already had the project would be the wrong half of a feature.
- *
- * Answers an error message to show, or null - which covers both a window on its way up and a
- * clone the author closed without finishing, neither of which leaves anything to say.
+ * The recent list gate lives in the tab because the row is already remembered; a folder picked
+ * by hand is not, so it is read and checked here before anything opens. When it is a disconnected
+ * team project it is remembered first - the launcher's convert and delete actions, and the same
+ * list row afterwards, work on remembered projects - and the caller shows the gate instead of
+ * launching a workspace that cannot work.
  */
-export async function joinLiveSession(input: {
-    /** Which room, in the form the workspace will use: an id, or the four digits. */
-    joinLive: NonNullable<WindowProps[WindowAppType.Workspace]["joinLive"]>;
-    /** Where this machine keeps that project, or null when it has never had it. */
-    localPath: string | null;
-    /** The repository to clone, for a machine that has not got it. Null when it is not known. */
-    remote: string | null;
-    /** What to say when there is no copy here and no address to fetch one from. */
-    unreachable: string;
-}): Promise<string | null> {
-    if (input.localPath !== null) {
-        await getInterface().workspace.launch(
-            { projectPath: input.localPath, joinLive: input.joinLive },
-            true,
-        );
-        return null;
-    }
-    if (input.remote === null) {
-        // A room on a project this server did not list. Nothing here can fetch it, and the
-        // sentence has to say that rather than opening a wizard with no address in it.
-        return input.unreachable;
-    }
-    return createProjectFromWizard({ remoteUrl: input.remote }, { joinLive: input.joinLive });
-}
-
-export async function openProjectFromFolder(): Promise<string | null> {
+export async function openProjectFromFolder(): Promise<OpenProjectFromFolderResult> {
     const result = await getInterface().selectFolder();
     if (!result.success) {
-        return result.error ?? "";
+        return { status: "error", message: result.error ?? "" };
     }
-    if (!result.data.path) {
+    const selectedPath = result.data.path;
+    if (!selectedPath) {
         // User cancelled the folder picker.
-        return null;
+        return { status: "cancelled" };
     }
 
-    await getInterface().workspace.launch(
-        { projectPath: result.data.path },
-        true,
-    );
-    return null;
+    const repository = result.data.repository;
+    if (repository?.remoteOrigin) {
+        const team = await readTeamProject(repository);
+        if (team && !team.connected) {
+            const remembered = await getInterface().app.addRecentProject(repository.name, repository.path).catch(() => null);
+            if (!remembered?.success) {
+                return { status: "error", message: remembered?.error ?? "" };
+            }
+            return {
+                status: "team-gate",
+                project: { name: repository.name, path: repository.path },
+                team,
+            };
+        }
+    }
+
+    const error = await launchProject({ projectPath: selectedPath });
+    return error === null ? { status: "opened" } : { status: "error", message: error };
 }
 
 export type RelocateProjectResult =
@@ -123,9 +146,8 @@ export type RelocateProjectResult =
  * is the recovery path for a project that already went missing once, so the one thing it must not
  * do is trade a known path for a wrong one and leave the user with neither.
  *
- * The old entry is then removed rather than edited, because opening the project re-adds it at its
- * new path anyway (see WorkspaceContext) - and removing has to happen first, since launching
- * retires the launcher window and anything queued after it may never run.
+ * Record the new path before removing the old one. Both happen before launching, which can retire
+ * the launcher window; a launch failure leaves the validated path in the recent list.
  */
 export async function relocateRecentProject(project: RecentlyOpenedProject): Promise<RelocateProjectResult> {
     const picked = await getInterface().selectFolder();
@@ -145,7 +167,16 @@ export async function relocateRecentProject(project: RecentlyOpenedProject): Pro
         return { status: "error", message: translate("launcher.projects.missing.errorNotAProject") };
     }
 
-    await getInterface().app.removeRecentProject(project.path);
-    await getInterface().workspace.launch({ projectPath: newPath }, true);
+    if (normalizeProjectPath(newPath) !== normalizeProjectPath(project.path)) {
+        const added = await getInterface().app.addRecentProject(project.name, newPath);
+        if (!added.success) {
+            return { status: "error", message: added.error || translate("launcher.projects.errorOpenFolder") };
+        }
+        await getInterface().app.removeRecentProject(project.path);
+    }
+    const error = await launchProject({ projectPath: newPath });
+    if (error !== null) {
+        return { status: "error", message: error || translate("launcher.projects.errorOpenFolder") };
+    }
     return { status: "relocated" };
 }

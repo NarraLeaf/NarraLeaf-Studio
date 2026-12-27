@@ -1,55 +1,30 @@
+import { resolveBuildTargets, isDesktopTarget, isMobileTarget, type GameBuildMobileTarget } from "./buildTargets";
+export { isDesktopTarget, isMobileTarget, type GameBuildMobileTarget } from "./buildTargets";
 import { refuseDistrustedOperation } from "../../utils/projectTrustGate";
 import { projectHeldElsewhereRefusal } from "../../utils/projectSessionGate";
 import crypto from "crypto";
 import os from "os";
 import { existsSync } from "fs";
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+import { readFile as readStudioFile } from "fs/promises";
 import path from "path";
-import { safeStorage, shell, utilityProcess, type UtilityProcess } from "electron";
-import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, wrapPackKey } from "@narraleaf/bindings";
+import { app as electronApp, safeStorage, shell, utilityProcess, type UtilityProcess } from "electron";
+import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, requirePrivateBindings, wrapPackKey } from "@narraleaf/bindings";
 import { App } from "@/app/app";
 import { CacheNamespace, UserDataNamespace } from "@shared/types/constants";
 import { electronBuilderCacheRoot } from "../storage/cacheInventory";
 import type { DevModeConsoleLogPayload } from "@shared/types/devMode";
 import type { GameRuntimeLaunchEntry } from "@shared/types/gameRuntime";
-import {
-    assetCompressionDidSomething,
-    currentGameBuildPlatform,
-    deriveAndroidVersionCode,
-    deriveGameAppId,
-    deriveIosBundleVersion,
-    GAME_BUILD_FORMATS_BY_PLATFORM,
-    gameBuildArtifactBaseName,
-    hostBuildLimitsSentence,
-    hostCanBuildFormat,
-    hostCanBuildTarget,
-    hostPackagesWithoutPlatformTools,
-    iosAppDirectoryName,
-    isDesktopBuildPlatform,
-    isMobileBuildPlatform,
-    mobileExportFileName,
-    normalizeAndroidPackageName,
-    normalizeGameBuildArch,
-    normalizeIosBundleId,
-    webExportDirName,
-    webExportZipName,
-    type AssetCompressionReport,
-    type AssetCompressionTrackReport,
-    type BuildPreflightFinding,
-    type GameBuildArch,
-    type GameBuildDesktopPlatform,
-    type GameBuildFormat,
-    type GameBuildMobilePlatform,
-    type GameBuildPlatform,
-    type GameBuildRequest,
-    type GameBuildStateSnapshot,
-    type GameBuildTarget,
-    type GamePatchExportRequest,
-    type GameBuildRunKind,
-    type LastGameBuildRun,
-    type ShippedAssetReport,
-} from "@shared/types/gameBuild";
+import { assetCompressionDidSomething, currentGameBuildPlatform, deriveAndroidVersionCode, deriveGameAppId, deriveIosBundleVersion, gameBuildArtifactBaseName, hostBuildLimitsSentence, hostCanBuildFormat, hostCanBuildTarget, hostPackagesWithoutPlatformTools, iosAppDirectoryName, isDesktopBuildPlatform, mobileExportFileName, normalizeAndroidPackageName, normalizeGameBuildArch, normalizeIosBundleId, webExportDirName, webExportZipName, type AssetCompressionReport, type AssetCompressionTrackReport, type BuildPreflightFinding, type GameBuildArch, type GameBuildDesktopPlatform, type GameBuildFormat, type GameBuildMobilePlatform, type GameBuildPlatform, type GameBuildRequest, type GameBuildStateSnapshot, type GameBuildTarget, type GamePatchExportRequest, type GameBuildRunKind, type LastGameBuildRun, type ShippedAssetReport } from "@shared/types/gameBuild";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
+import {
+    buildPlayerIndexHtml,
+    buildPlayerManifest,
+    derivePlayerGameId,
+    derivePlayerPublisher,
+    playerExportFileName,
+    readPlayerProjectSettings,
+} from "@shared/player/playerPackage";
 import {
     readAssetCompressionConfiguration,
     resolveAudioCompression,
@@ -57,15 +32,7 @@ import {
     resolveVideoCompression,
     type AssetCompressionConfiguration,
 } from "@shared/types/assetCompression";
-import {
-    SIGNING_CREDENTIAL_MATERIAL_FIELDS,
-    SIGNING_CREDENTIAL_PLATFORM,
-    SIGNING_CREDENTIAL_SECRET_FIELDS,
-    signingNotarizes,
-    type ResolvedAppleNotarization,
-    type ResolvedSigningMaterial,
-    type SigningPlatform,
-} from "@shared/types/signing";
+import { SIGNING_CREDENTIAL_PLATFORM, SIGNING_CREDENTIAL_SECRET_FIELDS, signingNotarizes, type ResolvedAppleNotarization, type ResolvedSigningMaterial, type SigningPlatform } from "@shared/types/signing";
 import { resolveGameRuntimeInitialBackgroundColor } from "@shared/utils/gameRuntimeEntrySurface";
 import { Fs } from "@shared/utils/fs";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
@@ -90,10 +57,14 @@ import {
     signingExpiryCode,
     signingPlatformForTarget,
     signingReachesNetwork,
+    unprotectedTargetCodes,
     type ProjectSigningIds,
 } from "./preflight";
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
+import { layerDescriptor } from "./layerDescriptor";
 import { readLastGameBuildRun, writeLastGameBuildRun } from "./lastRunRecord";
+import { TrustedBuildOutputs, type TrustedBuildOutput } from "./trustedBuildOutput";
+import { planFolderReveal } from "../../utils/folderReveal";
 import { optimizeProjectImages } from "./optimizeAssetImages";
 import { findResizableImages } from "@shared/build/imageResizeEligibility";
 import { assembleDevModeBundleFromProjectPath } from "../devMode/pipeline/bundleAssembler";
@@ -117,6 +88,12 @@ import {
 import { codecArchiveDir } from "../../../../buildWorker/codecBinary";
 import { perTargetUnpackPattern } from "../../../../buildWorker/perTargetPayload";
 import { ensureZigToolchain } from "../../../../buildWorker/zigToolchain";
+import {
+    describeElectronReleaseSource,
+    electronReleasesForTarget,
+    planElectronRelease,
+    type ElectronReleaseSource,
+} from "../../../../buildWorker/electronReleaseSource";
 import type { MobileShellConfigV1 } from "@/buildWorker/mobile/mobileShellManifest";
 import type { ShippedContentAuditReport } from "@/buildWorker/compileWorkerProtocol";
 
@@ -137,6 +114,7 @@ import { PATCH_DIRECTORY_NAME, resolvePatchDeliveryPath } from "@shared/utils/pa
 import { dlcForAppTag, findDlc, type ProjectDlc } from "@shared/types/dlc";
 import { readProjectDlcFromDir } from "../../utils/dlcFile";
 import { openPayload, patchCarriesEntry } from "./patchPayload";
+import { describeSealedPatch, describeUnreadSaveStory } from "./patchReport";
 import { readBuildPayloadInWorker } from "./readBuildPayloadInWorker";
 import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { getMainLocale, getMainTranslator } from "../../i18n";
@@ -162,12 +140,14 @@ import { getWorkspaceFreeze, workspaceFrozenMessage } from "../../utils/workspac
 import { certificateContainer, certificateExpiry, inspectCertificateFile } from "../security/certificateInspect";
 import { SigningVault, type SecretSealer } from "../security/signingVault";
 import {
+    PLAYER_RUNTIME_FILE,
     type GameRuntimeArtifactCompileResult,
     type GameRuntimePluginSource,
     type OptimizedAssetFile,
 } from "../preview/compiler/gameRuntimeArtifactCompiler";
 import { compileGameRuntimeArtifactInWorker } from "../preview/compiler/compileGameRuntimeArtifactInWorker";
 import { buildWebIndexHtml, WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME } from "../preview/compiler/webShell";
+import { resolvePlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
@@ -179,6 +159,7 @@ import type {
     GameBuildWorkerMacSigning,
     GameBuildWorkerMobileJob,
     GameBuildWorkerOutboundMessage,
+    GameBuildWorkerPlayerJob,
     GameBuildWorkerWindowsSigning,
 } from "@/buildWorker/protocol";
 import { currentDownloadRewrites } from "../downloadRewrites";
@@ -211,6 +192,8 @@ type BuildSession = {
      */
     appTagId?: string;
     appTagName: string;
+    /** The checkpoint this run recorded, once it has; every snapshot after it carries it. */
+    recordedRevision?: string;
     /**
      * What the compile carried out of the asset library, held until the run finishes so the
      * published snapshot can carry it.
@@ -303,8 +286,9 @@ export function resolveElectronDistDirForApp(
  * it holds - so handing it the host's Electron for any other arch packages the host's binaries
  * under the target's name: a "Windows arm64" build that is an x64 program, an Intel-Mac build that
  * cannot start on an Intel Mac, a universal build whose two halves are the same arm64 app. Every
- * other target leaves `electronDist` unset, and electron-builder downloads (and caches) the release
- * for exactly that platform and arch. `universal` is never a host arch, so it always downloads.
+ * other target leaves `electronDist` unset, and the packaging worker downloads (and caches) the
+ * release for exactly that platform and arch, checked against the sha256 Studio carries for it
+ * (buildWorker/electronRelease.ts). `universal` is never a host arch, so it always downloads.
  */
 export function hostElectronServesTarget(
     target: { platform: GameBuildDesktopPlatform; arch: GameBuildArch },
@@ -312,6 +296,59 @@ export function hostElectronServesTarget(
     hostArch: string = process.arch,
 ): boolean {
     return target.platform === hostPlatform && target.arch === hostArch;
+}
+
+/** What a build is about to download for the targets the host's Electron cannot serve. */
+export type ElectronDownloadPlan = {
+    /** `<platform> <arch>` of every target whose runtime is downloaded. */
+    targets: string[];
+    /** The folder address the archives are served from. */
+    address: string;
+    /** What chose that address. */
+    source: ElectronReleaseSource;
+};
+
+/**
+ * The Electron downloads a selection of desktop targets needs, or null when the host's own Electron
+ * serves all of them.
+ *
+ * Throws what `planElectronRelease` throws - a mirror that is not https, an archive this Studio
+ * carries no checksum for - so a build that cannot get its runtime is refused before it compiles
+ * anything. The worker plans each archive again when it fetches it, from the same setting and the
+ * same environment, and that plan is the one that decides; this one is the early answer.
+ */
+export function planElectronDownloads(
+    desktopTargets: ReadonlyArray<{ platform: GameBuildDesktopPlatform; arch?: GameBuildArch }>,
+    hostPlatform: GameBuildDesktopPlatform,
+    mirror: string | undefined,
+    options: {
+        electronVersion?: string;
+        hostArch?: string;
+        env?: NodeJS.ProcessEnv;
+        checksums?: Readonly<Record<string, string>>;
+    } = {},
+): ElectronDownloadPlan | null {
+    const version = options.electronVersion ?? process.versions.electron;
+    const downloading = desktopTargets
+        .map(target => ({ platform: target.platform, arch: normalizeGameBuildArch(target.platform, target.arch) }))
+        .filter(target => !hostElectronServesTarget(target, hostPlatform, options.hostArch));
+    const plans = downloading.flatMap(target => electronReleasesForTarget(target.platform, target.arch)
+        .map(release => planElectronRelease({
+            version,
+            platform: release.platform,
+            arch: release.arch,
+            ...(mirror ? { mirror } : {}),
+            ...(options.env ? { env: options.env } : {}),
+            ...(options.checksums ? { checksums: options.checksums } : {}),
+        })));
+    if (plans.length === 0) {
+        return null;
+    }
+    return {
+        targets: downloading.map(target => `${target.platform} ${target.arch}`),
+        address: plans[0].url.slice(0, plans[0].url.lastIndexOf("/") + 1),
+        source: plans[0].source,
+    };
 }
 
 // Moved to @shared/types/gameBuild so the build dialog derives the displayed
@@ -427,6 +464,7 @@ export function signingSecretsResolved(material: ResolvedSigningMaterial): boole
         case "windows-azure":
         case "macos-keychain":
         case "linux-gpg":
+        case "player-ed25519":
             return true;
     }
 }
@@ -591,6 +629,12 @@ export class GameBuildManager {
     private commandLineSigning = new Map<SigningPlatform, CommandLineSigningCredential>();
     /** Build settings `--build-setting` gave this launch, read ahead of the profile's. */
     private commandLineSettings: Record<string, string> = {};
+    /**
+     * Where each project's last run wrote, in this process's own keeping; see `trustedBuildOutput.ts`.
+     * It asks for the data directory when a run first finishes, which a test double that finishes
+     * none has no reason to provide.
+     */
+    private readonly lastOutputs = new TrustedBuildOutputs(() => this.app.getUserDataDir());
 
     constructor(private readonly app: App) {}
 
@@ -673,13 +717,12 @@ export class GameBuildManager {
         const variant = resolveAppTag(appTagDocument.tags, request.appTagId);
         const overrides = variant.overrides;
         const hostPlatform = currentGameBuildPlatform();
-        const targets = normalizeTargets(request.targets);
+        const { targets, desktopTargets, mobileTargets } = resolveBuildTargets(request.targets);
         const findings: BuildPreflightFinding[] = [];
 
         if (targets.length === 0) {
             findings.push({ code: "no-targets", severity: "error", section: "targets" });
         }
-        const desktopTargets = targets.filter(isDesktopTarget);
         for (const target of desktopTargets) {
             if (!hostCanBuildTarget(hostPlatform, target.platform)) {
                 findings.push({
@@ -713,7 +756,6 @@ export class GameBuildManager {
             });
         }
 
-        const mobileTargets = targets.filter(isMobileTarget);
         // Every identity check below judges what this build will actually carry, which is the
         // selected variant's value where it states one. Checking the project's value instead would
         // clear a build whose variant sets an unusable version, and flag one whose variant fixes it.
@@ -756,6 +798,12 @@ export class GameBuildManager {
                 section: "identity",
                 detail: { appId: deriveGameAppId(undefined, derivedFrom) },
             });
+        }
+        if (targets.some(target => target.platform === "player") && !derivePlayerPublisher({
+            publisherId: readPlayerProjectSettings(projectConfig?.app).publisherId,
+            author: typeof projectConfig?.metadata?.author === "string" ? projectConfig.metadata.author : "",
+        })) {
+            findings.push({ code: "player-publisher-missing", severity: "warning", section: "identity" });
         }
         const appId = deriveGameAppId(identifier, derivedFrom);
         // Both mobile platforms normalize the app id, by opposite rules - the
@@ -931,11 +979,10 @@ export class GameBuildManager {
             variant,
             appTagDocument.pluginConfig ?? {},
         ));
-        if (targets.some(target => target.platform === "web") && this.encryptAssetsEnabled(projectConfig)) {
-            findings.push({ code: "web-unprotected", severity: "warning", section: "content" });
-        }
-        if (mobileTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
-            findings.push({ code: "mobile-unprotected", severity: "warning", section: "content" });
+        if (this.encryptAssetsEnabled(projectConfig)) {
+            for (const code of unprotectedTargetCodes(targets.map(target => target.platform))) {
+                findings.push({ code, severity: "warning", section: "content" });
+            }
         }
         // Read through the same reader the build applies the key with, so the dialog and the build
         // cannot disagree about whether there is one. Desktop targets only: the web export and the
@@ -1200,6 +1247,7 @@ export class GameBuildManager {
         entry: GameRuntimeLaunchEntry,
         request: GamePatchExportRequest,
     ): Promise<void> {
+        requirePrivateBindings("Patch and DLC export");
         const projectPath = session.projectPath;
         this.emit(session, { level: "info", source: "Build", message: "patch export started" });
 
@@ -1426,7 +1474,7 @@ export class GameBuildManager {
                 : `deliver it by zipping the ${folder} folder; a player extracts it into the game's own folder`,
         });
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, [outputFile]);
         }
     }
 
@@ -1694,14 +1742,14 @@ export class GameBuildManager {
                     + `those saves will load, and what they remembered about these is dropped without a word (${describe(diff.loadsWithHazard)})`,
             });
         }
-        if (diff.incomplete) {
+        for (const unread of diff.unread) {
             this.emit(session, {
                 level: "warning",
                 source: "Build",
-                message: "a story could not be compiled while checking saves, so the two counts above are partial",
+                message: describeUnreadSaveStory(unread),
             });
         }
-        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && !diff.incomplete) {
+        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && diff.unread.length === 0) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
@@ -1848,19 +1896,8 @@ export class GameBuildManager {
                 projectMaterial: distribution.key,
                 titleId: distribution.titleId,
             }, await this.titleCompileOptions(codecScratchDir, "Exporting a patch"));
-            // Zero is the default the reader already applies, so it is left unsaid rather than
-            // written out; a negative layer is a patch the author means to sit under the others.
-            const order = Number.isInteger(request.order) ? Math.trunc(request.order as number) : 0;
-            const descriptor = {
-                // A DLC's own name when the dialog offers none: the author already wrote one on the
-                // record, and it is what the game's log and the player's folder both want.
-                ...(request.name?.trim() || dlc ? { name: request.name?.trim() || dlc?.name } : {}),
-                ...(order !== 0 ? { order } : {}),
-                // The edition, taken from the tag this file was actually sealed under rather than
-                // from the record a second time - the two are the same by construction above, and
-                // stating the resolved one is what makes that checkable from the file alone.
-                ...(dlc ? { dlc: { id: dlc.id, attachTo: appTagId } } : {}),
-            };
+            // A negative order is a patch the author means to sit under the others.
+            const descriptor = layerDescriptor({ name: request.name, order: request.order, dlc, appTagId });
             await writer.add(OVERLAY_DESCRIPTOR_ENTRY, Buffer.from(JSON.stringify(descriptor), "utf-8"));
 
             /*
@@ -1872,12 +1909,17 @@ export class GameBuildManager {
              * gets the whole pack, exactly as it always did.
              */
             const composesDeltas = (baselinePack?.addOns?.packDeltaVersion ?? 0) >= PACK_DELTA_VERSION;
+            // Counted for the last line beside the files, because a patch that rewrites a line of
+            // dialogue carries only these and one that swaps a picture carries only files. Null for
+            // a patch that carries its content as a file like any other.
+            let contentChanges: number | null = null;
             if (baselinePack && composesDeltas) {
                 const delta = diffPack(baselinePack, payload.pack);
                 await writer.add(
                     GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY,
                     Buffer.from(JSON.stringify(delta), "utf-8"),
                 );
+                contentChanges = delta.ops.length;
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -1896,7 +1938,6 @@ export class GameBuildManager {
 
             let carried = 0;
             let skipped = 0;
-            let bytes = 0;
             for (const name of payload.names) {
                 if (name === OVERLAY_DESCRIPTOR_ENTRY || name === GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY) {
                     // A payload cannot carry either name, but a future one that did
@@ -1918,9 +1959,9 @@ export class GameBuildManager {
                 }
                 await writer.add(name, data);
                 carried++;
-                bytes += data.byteLength;
             }
             await writer.finalize();
+            const { size: bytes } = await fs.stat(outputFile);
 
             // Entries the baseline had and this compile does not are left where
             // they are: a patch adds and shadows, it never removes. Harmless -
@@ -1936,9 +1977,8 @@ export class GameBuildManager {
                         message: `${dropped} entr${dropped === 1 ? "y" : "ies"} the build no longer uses stay in the installed copy; a patch adds, it does not remove`,
                     });
                 }
-                return `${carried} changed, ${skipped} unchanged, ${formatBytes(bytes)}`;
             }
-            return `${carried} entr${carried === 1 ? "y" : "ies"}, ${formatBytes(bytes)}`;
+            return describeSealedPatch({ contentChanges, carried, skipped: baseline ? skipped : null, bytes });
         } finally {
             await payload.close().catch(() => undefined);
         }
@@ -1971,6 +2011,8 @@ export class GameBuildManager {
         try {
             const result = await this.app.getVcsManager().checkpoint(session.projectPath, "build");
             if (result) {
+                session.recordedRevision = result.revision;
+                session.snapshot = this.stampRun(session, session.snapshot);
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -2015,30 +2057,18 @@ export class GameBuildManager {
         const projectConfig = await readProjectConfigFromDir(projectPath).catch(() => null);
         const debuggable = this.reportDebuggableBuild(session, this.encryptAssetsEnabled(projectConfig));
         const hostPlatform = currentGameBuildPlatform();
-        const targets = normalizeTargets(request.targets);
+        const { targets, desktopTargets, mobileTargets, webTarget, webFormats, playerTarget, playerFormats, unknownTargets } = resolveBuildTargets(request.targets);
         if (targets.length === 0) {
             throw new Error("No build targets selected");
         }
-        const desktopTargets = targets.filter(isDesktopTarget);
-        const mobileTargets = targets.filter(isMobileTarget);
-        // A platform outside the union (malformed non-UI payload) must also
-        // fail loudly: with the explicit partitions above it would otherwise
-        // fall into none of them and the build would "succeed" with zero
-        // artifacts - worse than the TypeError the old desktop fall-through
-        // produced.
-        const unknownTargets = targets.filter(target =>
-            !isDesktopBuildPlatform(target.platform)
-            && !isMobileBuildPlatform(target.platform)
-            && target.platform !== "web");
         if (unknownTargets.length > 0) {
             throw new Error(`Unknown build platform(s): ${unknownTargets.map(t => String(t.platform)).join(", ")}`);
         }
-        const webTarget = targets.find(target => target.platform === "web");
-        const webFormats = webTarget
-            ? webTarget.formats.filter(format => GAME_BUILD_FORMATS_BY_PLATFORM.web.includes(format))
-            : [];
         if (webTarget && webFormats.length === 0) {
             throw new Error("The web target has no usable format (expected zip or dir)");
+        }
+        if (playerTarget && playerFormats.length === 0) {
+            throw new Error("The player target has no usable format (expected nlgame)");
         }
         // Defense in depth: the dialog already hides unbuildable platforms, but a
         // stored selection carried across hosts (or any non-UI caller) could still
@@ -2049,6 +2079,20 @@ export class GameBuildManager {
             .map(format => `${target.platform} ${format}`));
         if (unbuildable.length > 0) {
             throw new Error(`Cannot build ${unbuildable.join(", ")} on this machine. ${hostBuildLimitsSentence(hostPlatform)}`);
+        }
+        // Read once, here, and planned before the compile: a mirror that is refused, or an archive
+        // this Studio carries no checksum for, fails the build either way, and after several minutes
+        // of packing assets is a worse time to learn it.
+        const electronMirror = this.readElectronMirror();
+        const electronDownloads = planElectronDownloads(desktopTargets, hostPlatform, electronMirror);
+        if (mobileTargets.length > 0) {
+            requirePrivateBindings("Android and iOS packaging");
+        }
+        if (desktopTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
+            requirePrivateBindings("Asset protection");
+        }
+        if (desktopTargets.length > 0 && readDistributionKey(projectConfig?.app)) {
+            requirePrivateBindings("Patchable distribution builds");
         }
         const appTag = await this.resolveBuildVariant(session, projectPath, request);
         this.noteRunVariant(session, appTag);
@@ -2083,7 +2127,7 @@ export class GameBuildManager {
             runtimeDistDir: path.join(this.app.getDistDir(), "runtime"),
             plugins: pluginSelection.selected,
             desktop: desktopTargets.length > 0,
-            web: Boolean(webTarget) || mobileTargets.length > 0,
+            web: Boolean(webTarget) || Boolean(playerTarget) || mobileTargets.length > 0,
         });
         // Only a desktop package seals its payload. The web export cannot (its files are served
         // over HTTP by nature), and the mobile packages keep that same site in a container whose
@@ -2106,11 +2150,11 @@ export class GameBuildManager {
         if (distribution && desktopTargets.length > 0) {
             this.emit(session, { level: "info", source: "Build", message: "distribution key applied; this build can accept patches" });
         }
-        if (webTarget && this.encryptAssetsEnabled(projectConfig)) {
+        if ((webTarget || playerTarget) && this.encryptAssetsEnabled(projectConfig)) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: "asset protection does not apply to the web export; its files ship unprotected",
+                message: "asset protection does not apply to the web export or a Player game package; their files ship unprotected",
             });
         }
         if (mobileTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
@@ -2221,7 +2265,7 @@ export class GameBuildManager {
         // shells serve. A narrowed package that nothing checked is the dangerous half of trimming
         // whichever package it is, so this one is audited on its own terms.
         let webContentAudit: ShippedContentAuditReport | null = null;
-        if (webTarget || mobileTargets.length > 0) {
+        if (webTarget || playerTarget || mobileTargets.length > 0) {
             webArtifact = await compileGameRuntimeArtifactInWorker(this.app, {
                 projectPath,
                 entry,
@@ -2245,7 +2289,7 @@ export class GameBuildManager {
                 // what a platform-scoped plugin field has to agree across.
                 platforms: [
                     ...new Set([
-                        ...(webTarget ? ["web" as const] : []),
+                        ...(webTarget || playerTarget ? ["web" as const] : []),
                         ...mobileTargets.map(target => target.platform),
                     ]),
                 ],
@@ -2263,9 +2307,9 @@ export class GameBuildManager {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: `${webTarget ? "web export" : "game site"} compiled (${webArtifact.copiedAssetCount} asset(s))`,
+                message: `${webTarget ? "web export" : playerTarget ? "Player package site" : "game site"} compiled (${webArtifact.copiedAssetCount} asset(s))`,
             });
-            this.reportShippedContentAudit(session, webContentAudit, webTarget ? "web export" : "game site");
+            this.reportShippedContentAudit(session, webContentAudit, webTarget ? "web export" : playerTarget ? "Player package" : "game site");
             this.ensureNotCancelled(session);
         }
         // From one compile only: both read the same project under the same variant, so the second
@@ -2305,6 +2349,71 @@ export class GameBuildManager {
         if (thirdPartyNotices.web && webArtifact) {
             await fs.copyFile(thirdPartyNotices.web, path.join(webArtifact.appDir, THIRD_PARTY_NOTICES_FILENAME));
         }
+        /**
+         * The Player package, described here rather than in the worker: identity, publisher and
+         * the author's quick-start choice are all things this process already resolved for the
+         * rest of the build. The worker only overlays the manifest and the player entry document.
+         */
+        let playerJob: GameBuildWorkerPlayerJob | null = null;
+        if (playerTarget && webArtifact) {
+            const settings = readPlayerProjectSettings(projectConfig?.app);
+            const author = typeof projectConfig?.metadata?.author === "string"
+                ? projectConfig.metadata.author
+                : "";
+            const gameId = derivePlayerGameId({
+                publisherId: settings.publisherId,
+                identifier: identity.identifier,
+                author,
+                projectName: projectConfig?.name ?? identity.productName,
+            });
+            const favicon = await fs.access(path.join(webArtifact.appDir, WEB_FAVICON_FILENAME))
+                .then(() => true)
+                .catch(() => false);
+            /**
+             * Tile artwork is project content, not a game asset, so it goes into this package
+             * alone, read from where the project keeps it. The paths in the manifest are package-relative
+             * and are what the launcher draws; a missing or unreadable file leaves that tile to the
+             * launcher's generated fallback rather than failing an otherwise complete export.
+             */
+            const icons: { tile?: string; wide?: string; large?: string } = favicon
+                ? { tile: WEB_FAVICON_FILENAME }
+                : {};
+            const tiles = await resolvePlayerTileImages({
+                projectRoot: projectPath,
+                ...(settings.tiles ? { tiles: settings.tiles } : {}),
+            });
+            for (const warning of tiles.warnings) {
+                this.emit(session, { level: "warning", source: "Build", message: warning });
+            }
+            Object.assign(icons, tiles.icons);
+            const manifest = buildPlayerManifest({
+                gameId,
+                title: identity.productName,
+                author,
+                version: identity.version,
+                allowQuickStart: settings.allowQuickStart,
+                ...(Object.keys(icons).length > 0 ? { icons } : {}),
+            });
+            const indexHtml = buildPlayerIndexHtml(
+                await fs.readFile(path.join(webArtifact.appDir, "index.html"), "utf-8"),
+            );
+            const playerSigning = signing.player?.kind === "player-ed25519" ? signing.player : null;
+            playerJob = {
+                sourceDir: webArtifact.appDir,
+                fileName: playerExportFileName(identity.artifactBaseName, identity.version),
+                manifest,
+                indexHtml,
+                // Studio's own file, which an installed Studio keeps inside its archive.
+                playerScript: await readStudioFile(path.join(runtimeDistDir, PLAYER_RUNTIME_FILE), "utf-8"),
+                ...(Object.keys(tiles.files).length > 0 ? { extraFiles: tiles.files } : {}),
+                ...(playerSigning ? { signingKeyFile: playerSigning.keyFile } : {}),
+            };
+            this.emit(session, {
+                level: "info",
+                source: "Build",
+                message: `Player package identity: ${gameId}`,
+            });
+        }
         this.ensureNotCancelled(session);
 
         this.emit(session, { level: "info", source: "Build", message: "packaging..." });
@@ -2314,7 +2423,6 @@ export class GameBuildManager {
         const outputDir = request.outputDir?.trim()
             ? path.resolve(request.outputDir.trim())
             : path.join(projectPath, DEFAULT_OUTPUT_DIR_NAME);
-        const electronMirror = this.readElectronMirror();
         const binariesMirror = this.readStringSetting("build.electronBuilderBinariesMirror");
         if (binariesMirror) {
             this.emit(session, {
@@ -2324,22 +2432,16 @@ export class GameBuildManager {
             });
         }
         // The host's own Electron serves only a target that matches it in platform *and* arch
-        // (hostElectronServesTarget); every other desktop target downloads its own.
-        const downloadingTargets = desktopTargets
-            .map(target => ({ platform: target.platform, arch: normalizeGameBuildArch(target.platform, target.arch) }))
-            .filter(target => !hostElectronServesTarget(target, hostPlatform))
-            .map(target => `${target.platform} ${target.arch}`);
-        if (electronMirror && downloadingTargets.length > 0) {
+        // (hostElectronServesTarget); every other desktop target downloads its own. Where from is
+        // said here for the build as a whole, and again by the worker for each archive it fetches.
+        if (electronDownloads) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: `cross-building for ${downloadingTargets.join(", ")}; using Electron mirror ${electronMirror}`,
-            });
-        } else if (downloadingTargets.length > 0) {
-            this.emit(session, {
-                level: "info",
-                source: "Build",
-                message: `cross-building for ${downloadingTargets.join(", ")}; downloading Electron on first use (cached afterwards)`,
+                message: `cross-building for ${electronDownloads.targets.join(", ")}; Electron ${process.versions.electron} `
+                    + `is downloaded on first use (cached afterwards) from ${electronDownloads.address} `
+                    + `(${describeElectronReleaseSource(electronDownloads.source)}) and checked against the sha256 `
+                    + "this Studio carries for it",
             });
         }
         const workerConfig: GameBuildWorkerConfig = {
@@ -2393,6 +2495,7 @@ export class GameBuildManager {
                     zipName: webExportZipName(identity.artifactBaseName, identity.version),
                 },
             } : {}),
+            ...(playerJob ? { player: playerJob } : {}),
             ...(mobileTargets.length > 0 && webArtifact ? {
                 mobile: await this.buildMobileJob(session, {
                     projectPath,
@@ -2461,7 +2564,7 @@ export class GameBuildManager {
         // Absent (older stored selections, non-UI callers) keeps the pre-setting
         // behaviour of always revealing.
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, artifacts);
         }
     }
 
@@ -2470,35 +2573,76 @@ export class GameBuildManager {
      *
      * The session is gone by the time an author opens yesterday's report, and the record is what
      * outlives it.
+     *
+     * ⚠ **For showing, never for acting on.** The file sits inside the project, where the project's
+     * own window may write and where a file arriving from a server can land, so every path in it is
+     * something a person reads and nothing more. A path that is opened or uploaded comes from
+     * {@link lastBuildOutput}.
      */
     public readLastRun(projectPath: string): Promise<LastGameBuildRun | null> {
         return readLastGameBuildRun(path.resolve(projectPath));
     }
 
     /**
-     * Show the last run's output folder in the desktop's file manager.
+     * Where this project's last run wrote and what it produced, as this pipeline itself recorded it.
      *
-     * The folder comes from the record this pipeline wrote, and the caller names only the project.
-     * A window therefore cannot ask for an arbitrary directory to be opened - the only paths that
-     * reach the shell here are ones a build of this project chose for itself, which is the same
-     * folder the build already reveals when it finishes.
-     *
-     * False when there is no run, or the run wrote nowhere: a report with no folder to show is a
-     * button that does nothing rather than an error to report.
+     * Kept in Studio's own data rather than read out of the project, so it is the one account of a
+     * build that nothing but the pipeline could have written. Null for a project with no run on
+     * record - one never built, or last built by a Studio from before this record was kept - and
+     * every caller treats that the way it treats "no build yet".
      */
-    public async revealLastOutput(projectPath: string): Promise<boolean> {
-        const run = await this.readLastRun(projectPath);
-        const outputDir = run?.state.outputDir?.trim();
-        if (!outputDir) {
-            return false;
-        }
-        this.revealOutput(outputDir);
-        return true;
+    public lastBuildOutput(projectPath: string): Promise<TrustedBuildOutput | null> {
+        return this.lastOutputs.recall(projectPath);
     }
 
-    private revealOutput(outputDir: string): void {
-        // Best-effort: surfacing the output folder must never fail a build.
-        void shell.openPath(outputDir).catch(() => undefined);
+    /**
+     * Show the last run's output folder in the desktop's file manager.
+     *
+     * The caller names only the project, and the folder comes from {@link lastBuildOutput} - not
+     * from the record beside the project, which anything able to write into the project folder can
+     * rewrite. The only paths that reach the shell here are ones a build this process ran chose
+     * for itself, which is the same folder the build already reveals when it finishes.
+     *
+     * False when there is no run, the run wrote nowhere, or what it wrote is no longer a folder
+     * that may be shown: a report with no folder to show is a button that does nothing rather than
+     * an error to report.
+     */
+    public async revealLastOutput(projectPath: string): Promise<boolean> {
+        const output = await this.lastBuildOutput(projectPath);
+        const outputDir = output?.outputDir?.trim();
+        if (!output || !outputDir) {
+            return false;
+        }
+        return this.revealOutput(outputDir, output.artifacts);
+    }
+
+    /**
+     * Ask the desktop to show a build's output folder, and say whether it was asked.
+     *
+     * ⚠ **Never in a form the desktop might run.** The desktop *runs* a file it is told to open -
+     * an executable, a script, a shortcut - and on macOS it runs a folder that is an application
+     * bundle too. The folder is one the project's stored build settings chose, so what is asked of
+     * the desktop is worked out in `folderReveal.ts`: what the run produced is shown selected in the
+     * folder, which starts nothing anywhere, and the folder itself is opened only where there is
+     * nothing to select, only off macOS, and only as the real directory it is.
+     *
+     * Best effort beyond that: surfacing the output folder must never fail a build.
+     */
+    private async revealOutput(outputDir: string, artifacts: readonly string[]): Promise<boolean> {
+        const reveal = await planFolderReveal(outputDir, process.platform, artifacts);
+        if (reveal === null) {
+            return false;
+        }
+        try {
+            if (reveal.how === "select") {
+                shell.showItemInFolder(reveal.path);
+            } else {
+                void shell.openPath(reveal.path).catch(() => undefined);
+            }
+        } catch {
+            // Nothing was shown, and that is all there is to say about it.
+        }
+        return true;
     }
 
     /**
@@ -2787,6 +2931,11 @@ export class GameBuildManager {
             // cannot be installed at all, so this is a prerequisite the author
             // must act on, not a limitation they can ignore.
             findings.push({ code: "unsigned-ios", severity: "warning", section: "signing" });
+        }
+        if (targets.some(target => target.platform === "player") && !configured("player")) {
+            // Installs fine; what it gives up is the Player's key pinning, which is the only thing
+            // that tells a player an "update" came from someone else.
+            findings.push({ code: "unsigned-player", severity: "warning", section: "signing" });
         }
 
         const slots = new Set(
@@ -3415,7 +3564,7 @@ export class GameBuildManager {
 
     private async runWorker(session: BuildSession, config: GameBuildWorkerConfig): Promise<string[]> {
         // The build.electronMirror setting drives only the large Electron dist
-        // download (via electronDownload.mirror in the config). The separate
+        // download, which the worker makes itself (buildWorker/electronRelease.ts). The separate
         // NSIS/AppImage/7za toolchain download reads ELECTRON_BUILDER_BINARIES_MIRROR,
         // whose URL layout differs - so it is NOT synthesized from the same
         // string. It has a setting of its own, build.electronBuilderBinariesMirror,
@@ -3435,11 +3584,12 @@ export class GameBuildManager {
                 serviceName: "narraleaf-game-build",
                 stdio: "pipe",
                 // ELECTRON_BUILDER_CACHE is the only way to move the toolchain downloads:
-                // winCodeSign, NSIS, AppImage and a cross-platform target's Electron are fetched
-                // inside app-builder.exe, which reads that variable and nothing Studio can pass
-                // it. Left unset they land in `%LOCALAPPDATA%/electron-builder/Cache` and the
-                // platform equivalents - several hundred megabytes Studio downloaded, in a
-                // directory that names neither Studio nor the project it was for.
+                // winCodeSign, NSIS and AppImage are fetched inside app-builder.exe, which reads
+                // that variable and nothing Studio can pass it. Left unset they land in
+                // `%LOCALAPPDATA%/electron-builder/Cache` and the platform equivalents - several
+                // hundred megabytes Studio downloaded, in a directory that names neither Studio nor
+                // the project it was for. (A cross-platform target's Electron is not among them: the
+                // worker fetches that through `@electron/get`, into that library's own cache.)
                 //
                 // `electronBuilderCacheRoot` returns the author's own value when they have
                 // exported one, so this assignment cannot override a host that has deliberately
@@ -3710,6 +3860,7 @@ export class GameBuildManager {
                 runtimeDistDir: input.runtimeDistDir,
                 shell,
                 plugins: input.plugins,
+                studioVersion: electronApp.getVersion(),
             });
             const target = path.join(dir, fileName);
             await fs.mkdir(dir, { recursive: true });
@@ -4087,12 +4238,30 @@ export class GameBuildManager {
      * window in which the finished run reads as "there is no report".
      */
     private async finishSession(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
-        const stamped = this.stampRunVariant(session, snapshot);
+        const stamped = this.stampRun(session, snapshot);
         if (stamped.status === "done") {
             await this.discardCodecScratch(session);
         }
-        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, stamped));
+        await this.recordRun(session, stamped);
         session.snapshot = stamped;
+    }
+
+    /**
+     * Write a run down twice: the report beside the project, and what it produced in this
+     * process's own keeping.
+     *
+     * The second is what "show the output folder" and "upload this build" go by - see
+     * `trustedBuildOutput.ts` for why the first cannot be. Every terminal snapshot comes through
+     * here, so a run that failed replaces the output of the one before it with nothing, which is
+     * what the report beside the project says as well.
+     */
+    private async recordRun(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
+        const remembered = this.lastOutputs.remember(session.projectPath, {
+            outputDir: snapshot.outputDir?.trim() || null,
+            artifacts: snapshot.artifacts ?? [],
+        });
+        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, snapshot));
+        await remembered;
     }
 
     /** Remember where one of this run's compiles produced its codec images; see `codecScratch`. */
@@ -4155,15 +4324,19 @@ export class GameBuildManager {
     }
 
     /**
-     * Carry the run's variant onto the snapshot it finishes with.
+     * Carry onto a snapshot what the run learned about itself: its variant and its checkpoint.
      *
-     * Done here rather than at each of the places that assemble a terminal snapshot: the variant is
-     * resolved once per run and recorded on the session, and every terminal snapshot goes through
-     * this or {@link failSession}. A run that never got as far as resolving one says nothing, which
-     * is the truthful answer for a build that failed on its first gate.
+     * Done here rather than at each of the places that assemble a terminal snapshot: each is settled
+     * once per run and recorded on the session, and every terminal snapshot goes through this or
+     * {@link failSession}. A run that never got as far as either says nothing, which is the truthful
+     * answer for a build that failed on its first gate.
      */
-    private stampRunVariant(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
-        return session.appTagName ? { ...snapshot, variant: session.appTagName } : snapshot;
+    private stampRun(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
+        return {
+            ...snapshot,
+            ...(session.appTagName ? { variant: session.appTagName } : {}),
+            ...(session.recordedRevision ? { recordedRevision: session.recordedRevision } : {}),
+        };
     }
 
     private runRecord(session: BuildSession, snapshot: GameBuildStateSnapshot): LastGameBuildRun {
@@ -4208,7 +4381,7 @@ export class GameBuildManager {
         if (session.snapshot.status === "done") {
             return;
         }
-        session.snapshot = this.stampRunVariant(session, {
+        session.snapshot = this.stampRun(session, {
             status: "error",
             // A run that stopped counts nothing. A fraction left over from the step it stopped in
             // would go on describing a pass that ended when the build did.
@@ -4228,7 +4401,7 @@ export class GameBuildManager {
         // Not awaited, unlike the finished path: this is reached from synchronous callers - the
         // cancel handler answers with the snapshot it just set - and a failed run is not one anybody
         // is about to open a report for in the same instant.
-        void writeLastGameBuildRun(session.projectPath, this.runRecord(session, session.snapshot));
+        void this.recordRun(session, session.snapshot);
     }
 
     /**
@@ -4265,7 +4438,11 @@ export class GameBuildManager {
         }
     }
 
-    /** Optional Electron download mirror for cross builds; "" / unset = official source. */
+    /**
+     * Optional Electron download mirror for cross builds; "" / unset leaves it to the environment's
+     * mirror, and without one to the official source. Refused unless it is https: see
+     * `planElectronRelease`.
+     */
     private readElectronMirror(): string | undefined {
         return this.readStringSetting("build.electronMirror");
     }
@@ -4320,22 +4497,6 @@ function isActiveStatus(status: GameBuildStateSnapshot["status"]): boolean {
     return status === "preparing" || status === "compiling" || status === "packaging";
 }
 
-type GameBuildDesktopTarget = GameBuildTarget & { platform: GameBuildDesktopPlatform };
-
-export function isDesktopTarget(target: GameBuildTarget): target is GameBuildDesktopTarget {
-    // Must be the shared exhaustive test, not `platform !== "web"`: this is a
-    // type predicate, whose body TypeScript never checks - the old form
-    // silently routed mobile targets into the electron-builder path when the
-    // platform union grew.
-    return isDesktopBuildPlatform(target.platform);
-}
-
-export type GameBuildMobileTarget = GameBuildTarget & { platform: GameBuildMobilePlatform };
-
-export function isMobileTarget(target: GameBuildTarget): target is GameBuildMobileTarget {
-    return isMobileBuildPlatform(target.platform);
-}
-
 /**
  * What the repack writes for the Android target, keyed by format. A selection
  * rather than two jobs: both packages come out of one pass over one payload,
@@ -4376,19 +4537,6 @@ export function androidLacksPlayPackage(targets: GameBuildTarget[]): boolean {
         return false;
     }
     return android.formats.includes("apk") && !android.formats.includes("aab");
-}
-
-function normalizeTargets(targets: GameBuildTarget[] | undefined): GameBuildTarget[] {
-    if (!Array.isArray(targets)) {
-        return [];
-    }
-    return targets
-        .map(target => ({
-            platform: target.platform,
-            formats: [...new Set(target.formats)],
-            ...(target.arch ? { arch: target.arch } : {}),
-        }))
-        .filter(target => target.formats.length > 0);
 }
 
 /**
@@ -4456,7 +4604,7 @@ const SAVE_ANCHOR_PLACES_SHOWN = 4;
 type SaveAnchorDiff = {
     refusesToLoad: { anchor: string; where: string }[];
     loadsWithHazard: { anchor: string; where: string }[];
-    incomplete: boolean;
+    unread: { story: string; message: string; build: "previous" | "new" }[];
 };
 
 /**

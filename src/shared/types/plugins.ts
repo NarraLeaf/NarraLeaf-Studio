@@ -78,6 +78,18 @@ export type PluginSidecarTargetContribution = {
     sha256: Record<string, string>;
 };
 
+/** Resolve a sidecar target, including a universal macOS binary for thin builds. */
+export function sidecarTargetForPlatform(
+    targets: Record<PluginBinaryPlatformKey, PluginSidecarTargetContribution>,
+    platformKey: PluginBinaryPlatformKey,
+): PluginSidecarTargetContribution | undefined {
+    return targets[platformKey] ?? (
+        (platformKey === "macos-arm64" || platformKey === "macos-x64")
+            ? targets["macos-universal"]
+            : undefined
+    );
+}
+
 /**
  * One native child process the plugin ships inside the author's game.
  *
@@ -578,6 +590,11 @@ export type WorkspacePluginDescriptor = {
     plugin: PluginIdentity;
     manifest: NormalizedPluginManifestV2;
     entryUrl: string;
+    /**
+     * The document of the frame this plugin's Studio entry runs in, when it runs in one. Absent
+     * for a plugin that is imported into the workspace page itself.
+     */
+    frameUrl?: string;
 };
 
 /**

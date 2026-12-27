@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from "react";
 import { PanelComponentProps } from "../types";
 import { useWorkspace } from "../../context";
 import { Services } from "@/lib/workspace/services/services";
@@ -33,9 +33,19 @@ import { SectionStack, StackSection } from "../../components/ui/SectionStack";
 import { useRailSections } from "./panel/useRailSections";
 import { UI_RAIL_FILL_SECTION, UI_RAIL_SECTIONS, type UIRailSection } from "./panel/railSections";
 import { UITemplateStoreModal } from "./panel/templates/UITemplateStoreModal";
+import { DesignImportModal } from "./panel/design-import/DesignImportModal";
+import { projectDesignSize } from "./panel/design-import/applyDesignImport";
+import {
+    DESIGN_IMPORT_EXTENSIONS,
+    DesignSourceError,
+    openDesignSource,
+    type DesignSource,
+} from "./panel/design-import/designSources";
+import { appPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import type { FileSystemService } from "@/lib/workspace/services/core/FileSystem";
 import { useStarterTitlePage } from "./panel/templates/useStarterTitlePage";
 import { SurfaceFilters } from "./panel/SurfaceFilters";
-import { SurfaceList, type SurfaceListGlobalBlueprintCard, type SurfaceListStarterTile } from "./panel/SurfaceList";
+import { SurfaceList, type SurfaceListGlobalBlueprintCard, type SurfaceListPageOverviewCard, type SurfaceListStarterTile } from "./panel/SurfaceList";
 import { reorderSurfacesForDrop, type SurfaceDropGap } from "./panel/surfaceReorder";
 import {
     useOpenBlueprintTarget,
@@ -44,6 +54,13 @@ import {
 import { ComponentLibraryPanel } from "./panel/ComponentLibraryPanel";
 import { InputActionLibraryPanel } from "./input/InputActionLibraryPanel";
 import { getComponentEditorSurfaceId, getComponentTabId } from "./editors/componentEditorAdapter";
+import { showUiSurfaceEditorTab } from "./openUiSurfaceEditorTab";
+import { UI_SURFACE_EDITOR_WINDOWS_OFFERED, useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import {
+    isEditorDetached,
+    releaseDetachedEditor,
+    updateDetachedEditorTitle,
+} from "@/apps/workspace/detached/detachedEditors";
 import { createBlueprintEntryEditorTab } from "../blueprint-lite/openBlueprintEditorTab";
 import type { BlueprintEntryTabPayload } from "../blueprint-lite/blueprintEntryTabId";
 import { useBlueprintDocumentRevision } from "../blueprint-lite/hooks/useBlueprintDocumentRevision";
@@ -66,8 +83,10 @@ import { getEditorSurfaceAreaBackgroundColor } from "@/lib/ui-editor/runtime/sur
 import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPaletteRevision";
 import { copyUiSurface, pasteUiSurface } from "@/lib/ui-editor/commands/uiSurfaceCommands";
 import { useUiSurfaceClipboardPresence } from "@/lib/ui-editor/commands/useUiSurfaceClipboardSync";
-import { interfaceDocumentFreezeScope } from "./uiLiveSession";
+import { interfaceDocumentFreezeScope } from "./uiFreezeScope";
 import { openBlueprintWallTab } from "../blueprint-wall/openBlueprintWallTab";
+import { openPageOverviewTab } from "../page-overview/openPageOverviewTab";
+import { PageOverviewThumbnail } from "../page-overview/PageOverviewThumbnail";
 
 const SURFACE_TAB_PREFIX = "ui-editor:surface:";
 const BLUEPRINT_ENTRY_TAB_PREFIX = "blueprint-entry:";
@@ -141,10 +160,11 @@ export function createComponentEditorTab(component: UIComponentDefinition) {
 }
 
 export function UISurfacesPanel({ panelId }: PanelComponentProps) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const { context } = useWorkspace();
     const { editorLayout, openEditorTab, closeEditorTabs } = useRegistry();
     const openBlueprintTarget = useOpenBlueprintTarget();
+    const detachSurfaceEditor = useDetachUiSurfaceEditor();
     const [surfaces, setSurfaces] = useState<UISurface[]>([]);
     const [entrySurfaceId, setEntrySurfaceId] = useState<string | null>(null);
     const [kind, setKind] = useState<UISurfaceKind>("appSurface");
@@ -152,6 +172,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     const [menuItems, setMenuItems] = useState<ContextMenuDef>([]);
     const [hasEnsuredAppSurface, setHasEnsuredAppSurface] = useState(false);
     const [templateStoreOpen, setTemplateStoreOpen] = useState(false);
+    const [designSource, setDesignSource] = useState<DesignSource | null>(null);
     const blueprintRevision = useBlueprintDocumentRevision();
     const starterTitlePage = useStarterTitlePage();
     const rail = useRailSections();
@@ -257,7 +278,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     );
 
     const handleOpenSurface = useCallback((surface: UISurface) => {
-        openEditorTab(createSurfaceEditorTab(surface));
+        showUiSurfaceEditorTab(createSurfaceEditorTab(surface), openEditorTab);
     }, [openEditorTab]);
 
     // Through `useOpenBlueprintTarget` rather than `openEditorTab` directly, so this entry behaves
@@ -293,7 +314,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     }, [context, panelId]);
 
     const handleOpenComponent = useCallback((component: UIComponentDefinition) => {
-        openEditorTab(createComponentEditorTab(component));
+        showUiSurfaceEditorTab(createComponentEditorTab(component), openEditorTab);
         // The same bargain a page card makes: opening it also makes it the panel's subject. For a
         // component that subject is where its params are declared - its root is the outline's root
         // and so not selectable, leaving nothing inside it to hang them on.
@@ -383,18 +404,30 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         }
         const document = documentService.getDocument();
         const label = getSurfaceDisplayLabel(surface, document, t);
-        const root = document.elements[surface.rootElementId];
-        const hasChildren = Boolean(root && root.childrenIds.length > 0);
-        const confirmed = await uiService.showConfirm(
-            t("uiEditor.panel.deleteConfirm", { label }),
-            hasChildren ? t("uiEditor.panel.deleteDetail", { label }) : undefined
+        // Names the page: "Delete page?" over a grid of pages leaves the author checking which card
+        // the menu came from. Cancel is the default, so an Enter pressed out of habit keeps it.
+        const confirmed = await uiService.showDestructiveConfirm(
+            t("uiEditor.panel.deleteConfirm", { label, name: surface.name }),
+            t("uiEditor.panel.deleteDetail"),
+            t("common.delete"),
         );
         // `frozenRef`, not `freeze`: the freeze may have landed while the confirmation was open.
         if (!confirmed || frozenRef.current) {
             return;
         }
         const tabsToClose = collectSurfaceOwnedEditorTabs(editorLayout, surface.id);
-        documentService.deleteSurface(surface.id);
+        // The library step, not `deleteSurface`: that one mutates without recording, so Ctrl+Z
+        // after deleting a page found nothing to take back.
+        documentService.deleteSurfaces([surface.id], {
+            key: "uiEditor.history.deleteSurface",
+            params: { name: surface.name },
+        });
+        // A window holding the deleted surface goes with it. Releasing, not restoring: closing that
+        // window must not put back a tab for something that no longer exists.
+        const detachedTabId = getSurfaceTabId(surface.id);
+        if (isEditorDetached(detachedTabId)) {
+            releaseDetachedEditor(detachedTabId);
+        }
         for (const { groupId, tabIds } of tabsToClose) {
             closeEditorTabs(tabIds, groupId);
         }
@@ -423,6 +456,9 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
             return;
         }
         const tabId = getSurfaceTabId(surface.id);
+        // An editor in a window of its own has no tab to rename; the window and the tab it goes
+        // back to take the new name from here instead.
+        updateDetachedEditorTitle(tabId, updatedSurface.name);
         const groupId = findEditorGroupIdByTabId(editorLayout, tabId);
         if (groupId) {
             uiService.getStore().openEditorTabInGroup(createSurfaceEditorTab(updatedSurface), groupId, false);
@@ -455,6 +491,37 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         handleSurfaceClick(pasted);
     }, [documentService, handleSurfaceClick]);
 
+    const handleImportDesign = useCallback(async () => {
+        if (!context) {
+            return;
+        }
+        const selection = await appPrivilegedFacade.fs.selectFile(
+            DESIGN_IMPORT_EXTENSIONS,
+            true,
+            t("uiEditor.designImport.pickerTitle"),
+        );
+        if (!selection.success || !selection.data.ok || selection.data.data.length === 0) {
+            return;
+        }
+        const filesystem = context.services.get<FileSystemService>(Services.FileSystem);
+        try {
+            const source = await openDesignSource(
+                selection.data.data,
+                filesystem,
+                documentService ? projectDesignSize(documentService) : { ...DEFAULT_UI_SURFACE_SIZE },
+            );
+            // The design arrives as pages, so the list shows pages while the dialog is open and after.
+            setKind("appSurface");
+            setDesignSource(source);
+        } catch (error) {
+            console.warn("[design import] could not open the design", error);
+            uiService?.showNotification(
+                error instanceof DesignSourceError ? error.message : t("uiEditor.designImport.error.read"),
+                "warning",
+            );
+        }
+    }, [context, documentService, t, uiService]);
+
     const handleDuplicateSurface = useCallback((surface: UISurface) => {
         if (!documentService || surface.kind !== "appSurface") {
             return;
@@ -470,6 +537,33 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         handleOpenSurface(duplicated);
     }, [documentService, handleOpenSurface, uiService, t]);
 
+    // The cards were focusable but answered no key: Enter did not open one, and Delete, F2 and
+    // Cmd+D - the keys the motion library and the asset panel take - did nothing.
+    const handleSurfaceKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>, surface: UISurface) => {
+        if (event.target !== event.currentTarget || event.nativeEvent.isComposing) {
+            return;
+        }
+        const mod = event.metaKey || event.ctrlKey;
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            handleSurfaceClick(surface);
+            return;
+        }
+        if (freeze.frozen) {
+            return;
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+            event.preventDefault();
+            void handleDeleteSurface(surface);
+        } else if (event.key === "F2") {
+            event.preventDefault();
+            void handleRenameSurface(surface);
+        } else if (mod && event.key.toLowerCase() === "d") {
+            event.preventDefault();
+            handleDuplicateSurface(surface);
+        }
+    }, [freeze.frozen, handleDeleteSurface, handleDuplicateSurface, handleRenameSurface, handleSurfaceClick]);
+
     const handleOpenMenu = useCallback(
         (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => {
             event.preventDefault();
@@ -483,6 +577,22 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                     label: t("uiEditor.panel.openSurface", { label }),
                     onClick: () => handleOpenSurface(surface),
                 },
+                ...(UI_SURFACE_EDITOR_WINDOWS_OFFERED
+                    ? [{
+                        // Where the card's editor is already in a window, this brings that window
+                        // forward instead of opening a second view onto the surface.
+                        id: "open-surface-window",
+                        label: t("uiEditor.editor.detach"),
+                        onClick: () => detachSurfaceEditor({ surfaceId: surface.id, title: surface.name }),
+                    }]
+                    : []),
+                ...(surface.kind === "appSurface" && context
+                    ? [{
+                        id: "page-overview",
+                        label: t("uiEditor.pageOverview.openForPage", { label }),
+                        onClick: () => openPageOverviewTab(context, surface.id),
+                    }]
+                    : []),
                 {
                     id: "rename-surface",
                     label: t("uiEditor.panel.renameSurface", { label }),
@@ -544,7 +654,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
             ));
             showMenu(event);
         },
-        [freeze, showMenu, hideMenu, uiService, documentService, handleOpenSurface, handleRenameSurface, handleCopySurface, handleDuplicateSurface, handleDeleteSurface, t],
+        [freeze, showMenu, hideMenu, uiService, documentService, context, handleOpenSurface, handleRenameSurface, handleCopySurface, handleDuplicateSurface, handleDeleteSurface, detachSurfaceEditor, t],
     );
 
     const promptCreateSurface = useCallback(
@@ -702,6 +812,20 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         };
     }, [globalBlueprintId, globalBlueprintPreviewModel, handleOpenGlobalBlueprint, kind, t]);
 
+    // First in the Pages list, so the view of every page sits before the pages themselves.
+    const appPageCount = (documentService?.getDocument().surfaces ?? []).filter(surface => surface.kind === "appSurface").length;
+    const pageOverviewCard = useMemo<SurfaceListPageOverviewCard | undefined>(() => {
+        if (kind !== "appSurface" || !context || appPageCount === 0) {
+            return undefined;
+        }
+        return {
+            title: t("uiEditor.pageOverview.title"),
+            meta: tn("uiEditor.pageOverview.cardMeta", appPageCount),
+            preview: <PageOverviewThumbnail />,
+            onClick: () => openPageOverviewTab(context),
+        };
+    }, [appPageCount, context, kind, t, tn]);
+
     // A project that has no interface yet is offered a title page that already starts and continues
     // the game, under the page it was created with. Only on the Pages side: a title page is a page.
     const starterTile = useMemo<SurfaceListStarterTile | undefined>(() => {
@@ -729,7 +853,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         // the next begins is never in doubt: the interfaces, the component library and the input
         // actions. The panel itself never scrolls - every section scrolls its own list - and the
         // interface list takes up the slack, being what the rail is for. See `SectionStack`.
-        <>
+        <div className="flex h-full min-h-0 flex-col" data-tour="workspace-ui-surfaces-panel">
             <SectionStack
                 sections={UI_RAIL_SECTIONS}
                 fillId={UI_RAIL_FILL_SECTION}
@@ -766,17 +890,21 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                         onOpenTemplateStore={() => setTemplateStoreOpen(true)}
                         templateLabel={t("uiEditor.templateStore.open")}
                         templateDisabled={!documentService}
+                        onImportDesign={() => void handleImportDesign()}
+                        importDesignLabel={t("uiEditor.designImport.open")}
                         onPaste={canPasteSurface ? () => void handlePasteSurface() : undefined}
                         pasteLabel={t("uiEditor.panel.pasteSurface")}
                     />
                     <SurfaceList
                         surfaces={filteredSurfaces}
                         entrySurfaceId={entrySurfaceId}
+                        pageOverviewCard={pageOverviewCard}
                         globalBlueprintCard={globalBlueprintCard}
                         renderSurfacePreview={renderSurfacePreview}
                         getSurfaceContentRevision={getSurfaceContentRevision}
                         onSurfaceClick={handleSurfaceClick}
                         onOpenMenu={handleOpenMenu}
+                        onSurfaceKeyDown={handleSurfaceKeyDown}
                         onReorder={documentService && !freeze.frozen ? handleReorderSurfaces : undefined}
                         starterTile={starterTile}
                     />
@@ -802,6 +930,13 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                 visible={menuState.visible}
                 onClose={hideMenu}
             />
+            <DesignImportModal
+                source={designSource}
+                onClose={() => setDesignSource(null)}
+                documentService={documentService}
+                // As a pasted interface is opened: the import is a step on the project's stack.
+                onApplied={handleSurfaceClick}
+            />
             <UITemplateStoreModal
                 isOpen={templateStoreOpen}
                 onClose={() => setTemplateStoreOpen(false)}
@@ -814,6 +949,6 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                 onApplied={handleSurfaceClick}
                 onNotify={(message, level) => uiService?.showNotification(message, level)}
             />
-        </>
+        </div>
     );
 }

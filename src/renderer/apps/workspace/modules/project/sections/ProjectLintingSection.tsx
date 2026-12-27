@@ -32,6 +32,7 @@ import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     LINT_CATEGORY_ORDER,
     LINT_RULES_BY_CATEGORY,
@@ -157,7 +158,7 @@ export function ProjectLintingSection({ projectService, uiService, config, onCon
     const { t, has } = useTranslation();
     // `LintRow` is a plain frame with no freeze awareness of its own, so every control on this page
     // is guarded from here.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(() => normalizeLintingConfiguration(config.app?.linting), [config.app?.linting]);
     // The severity and option maps are sent whole, built from what the rows show - which includes
     // a change still on its way - so two rules changed back to back both stay in the map.

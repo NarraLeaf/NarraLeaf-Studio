@@ -23,16 +23,16 @@ export const dialogs = {
     },
     createGroup: {
         title: "创建分组",
-        prompt: "输入 {type} 分组的名称",
+        prompt: "输入{type}分组的名称",
         promptIn: "输入「{parent}」中分组的名称",
         placeholder: "输入分组名称…",
         empty: "分组名称不能为空",
     },
     rename: {
-        title: "重命名 {type}",
-        prompt: "输入新的 {type} 名称",
+        title: "重命名{type}",
+        prompt: "输入新的{type}名称",
         placeholder: "输入新名称…",
-        empty: "{type} 名称不能为空",
+        empty: "{type}名称不能为空",
         sameName: "新名称不能与当前名称相同",
     },
     password: {
@@ -44,8 +44,6 @@ export const dialogs = {
     },
     service: {
         alertTitle: "提示",
-        selectTitle: "选择一项",
-        inputTitle: "输入",
     },
     noun: {
         item: "项目",
@@ -63,7 +61,7 @@ export const dialogs = {
         asset: "资产",
         page: "页面",
         entryPage: "入口页面",
-        gameUi: "游戏 UI",
+        gameUi: "游戏界面",
         image: "图片",
         audio: "音频",
         video: "视频",

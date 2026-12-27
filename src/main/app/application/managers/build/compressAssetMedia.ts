@@ -16,7 +16,7 @@ import { probeDurationUs, type ProbeReport } from "@shared/utils/mediaSupport";
 import { probeMediaReport, type ProbeRunner } from "../media/mediaProbe";
 import { compressionArgs, startMediaEncode, type MediaTranscodeOptions } from "../media/mediaTranscode";
 import { resolveFfmpegBinary, type FfmpegResolveOptions, type FfmpegResolverApp } from "../media/ffmpegTool";
-import { createKeyedTurns, forEachInLanes, resolveBuildLanes } from "../../../../buildWorker/buildLanes";
+import { createKeyedTurns, forEachInLanes, memoryBoundLaneCeiling, resolveBuildLanes } from "../../../../buildWorker/buildLanes";
 
 /**
  * Re-encode the project's sound and video once, before anything is compiled, and
@@ -186,7 +186,12 @@ export async function compressProjectMedia(
     // What the switches decide is whether anything is probed or encoded.
     const compressing = assetTrackEnabled(input.config, "audio") || assetTrackEnabled(input.config, "video");
 
-    const lanes = Math.max(1, Math.floor(input.lanes ?? resolveBuildLanes("NLS_BUILD_MEDIA_LANES", MEDIA_LANE_CEILING)));
+    const lanes = Math.max(1, Math.floor(
+        input.lanes ?? resolveBuildLanes(
+            "NLS_BUILD_MEDIA_LANES",
+            memoryBoundLaneCeiling(MEDIA_LANE_CEILING, 1024 * 1024 * 1024),
+        ),
+    ));
     // The lookup rather than its answer, so lanes reaching their first encode together share one
     // search - and one warning when there is nothing to find.
     let binary: Promise<string | null> | null = null;

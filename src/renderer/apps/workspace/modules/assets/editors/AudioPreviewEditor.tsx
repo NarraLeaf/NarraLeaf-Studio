@@ -27,7 +27,7 @@ import { Services } from "@/lib/workspace/services/services";
 import { AssetsService } from "@/lib/workspace/services/core/AssetsService";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
-import { assetLibraryFreezeScope } from "../assetLiveSession";
+import { assetLibraryFreezeScope } from "../assetFreezeScopes";
 import { useHistoryScope, useKeybindings, whenEditorFocused, type KeybindingDefinition } from "@/apps/workspace/hooks";
 import { audioLoopHistoryScope } from "@/lib/workspace/services/history/historyScopes";
 import { controlButtonClass } from "@/lib/ui-editor/widget-modules/shared/chrome/constants";
@@ -59,6 +59,7 @@ import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftE
 import { cn } from "@/lib/utils/cn";
 import { ASSET_UNDECODABLE } from "@/lib/workspace/services/assets/assetReadFailure";
 import { useAssetReadNotice, type AssetReadFailure } from "./useAssetReadNotice";
+import { useFollowedAsset } from "./useFollowedAsset";
 
 interface AudioPreviewPayload {
     asset: Asset<AssetType.Audio>;
@@ -79,6 +80,15 @@ const ICON_BUTTON_CLASS = controlButtonClass();
 /** Arrow-key nudge, in seconds; shift takes the coarse step. */
 const NUDGE_SECONDS = 0.1;
 const NUDGE_SECONDS_COARSE = 1;
+
+/**
+ * How long a hidden preview tab keeps its decoded samples before letting them go.
+ *
+ * Kept-alive tabs stay mounted for the session; without a bound every audio clip opened would keep
+ * its decoded PCM and measured levels in renderer memory. The grace period leaves a quick switch
+ * back instant while reclaiming tabs the author has moved on from.
+ */
+const HIDDEN_RELEASE_GRACE_MS = 45_000;
 
 function formatTime(seconds: number): string {
     if (!Number.isFinite(seconds) || seconds < 0) {
@@ -159,7 +169,7 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
     // frozen. The markers and the gain are the only things here written back to the asset record,
     // so they are the only things the freeze refuses.
     const freeze = useFreezeGuard(assetLibraryFreezeScope());
-    const asset = payload?.asset;
+    const asset = useFollowedAsset(payload?.asset);
 
     const [metadata, setMetadata] = useState<AssetData<AssetType.Audio>["metadata"] | null>(null);
     const [loading, setLoading] = useState(true);
@@ -183,6 +193,13 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
     const [seamAmplitude, setSeamAmplitude] = useState(1);
     /** Measured in the background after the clip decodes; `null` until then. */
     const [levels, setLevels] = useState<ClipLevels | null>(null);
+    /**
+     * True once a hidden tab has stayed hidden past the grace period. While released the decoded PCM
+     * and measured levels are dropped; showing the tab again loads and decodes them again.
+     */
+    const [released, setReleased] = useState(false);
+    /** The asset whose view window was already fitted; a reload after a release keeps the author's view. */
+    const fittedAssetKeyRef = useRef<string | null>(null);
 
     // What this editor authors: the markers and the gain, committed together. Undo for it is a scope
     // in `HistoryService` like every other editor's, rather than a `{past, present, future}` reducer
@@ -221,7 +238,7 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
     // ---- loading -----------------------------------------------------------
 
     useEffect(() => {
-        if (!context || !asset) {
+        if (!context || !asset || released) {
             return;
         }
         let mounted = true;
@@ -249,8 +266,12 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
                         return;
                     }
                     const loaded = fromAudioBuffer(decoded);
+                    const assetKey = `${asset.id}:${asset.hash}`;
+                    if (fittedAssetKeyRef.current !== assetKey) {
+                        fittedAssetKeyRef.current = assetKey;
+                        setView(fitAll(clipLength(loaded)));
+                    }
                     setClip(loaded);
-                    setView(fitAll(clipLength(loaded)));
                 } catch (decodeError) {
                     if (mounted) {
                         console.warn(`[assets] could not decode ${asset.id}`, decodeError);
@@ -273,7 +294,7 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
         return () => {
             mounted = false;
         };
-    }, [context, asset?.id, asset?.hash]);
+    }, [context, asset?.id, asset?.hash, released]);
 
     // A newly decoded clip has its own length; keep the view and selection inside it.
     useEffect(() => {
@@ -570,6 +591,28 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
             stop();
         }
     }, [active, stop]);
+
+    // A hidden tab keeps its decoded clip only for the grace period, so a quick switch back is free.
+    // Showing it again clears the release state and rebuilds what was let go.
+    useEffect(() => {
+        if (active) {
+            setReleased(false);
+            return;
+        }
+        const timer = window.setTimeout(() => setReleased(true), HIDDEN_RELEASE_GRACE_MS);
+        return () => window.clearTimeout(timer);
+    }, [active]);
+
+    // Let the decoded PCM and measured levels go while released; the loading effect above reads and
+    // decodes the clip again when the tab becomes active. View, selection and playhead are kept.
+    useEffect(() => {
+        if (!released) {
+            return;
+        }
+        setClip(null);
+        setLevels(null);
+        setLoading(true);
+    }, [released]);
 
     const wheelRef = useRef<HTMLDivElement>(null);
     useEffect(() => {

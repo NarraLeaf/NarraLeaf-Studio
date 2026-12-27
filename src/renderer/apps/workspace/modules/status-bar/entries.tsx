@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Bell, BookText, CircleDot, GitBranch, History, Keyboard, Loader2, Monitor, Moon, ShieldAlert, Sun, TriangleAlert } from "lucide-react";
+import { BookText, CircleDot, GitBranch, History, Bell, Keyboard, Loader2, Monitor, Moon, ShieldAlert, Sun, TriangleAlert } from "lucide-react";
 import { useWorkspace } from "../../context";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -17,9 +17,13 @@ import { openDashboardTab } from "../dashboard";
 import { NOTIFICATIONS_PANEL_ID } from "../notifications";
 import { StatusEntry } from "./StatusEntry";
 import { useActiveRunMode } from "./useActiveRunMode";
+import { useDevModeAgentHeld } from "../agent/useDevModeAgentHeld";
+import { DevModeService } from "@/lib/workspace/services/core/DevModeService";
 import { useProjectDistrusted } from "../../hooks/useProjectDistrusted";
 import { useShortcutLabels } from "../../hooks/useShortcutLabels";
 import { useStudioTasks } from "./useStudioTasks";
+import { useTeamNotifications } from "../team/TeamNotifications";
+import { useTeamDocuments } from "../team/TeamHistoryRail";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { openVersionRail } from "../../components/layout/versionRailController";
 import { versionFace } from "../../components/layout/versionRailModel";
@@ -53,21 +57,33 @@ export function RunStatusEntry() {
     const { t } = useTranslation();
     const { context } = useWorkspace();
     const active = useActiveRunMode();
+    const agentHeld = useDevModeAgentHeld(context);
 
     if (!active) {
         return null;
     }
 
+    // An agent's play-test holds Dev Mode: the phase says so, and the cell shows the window, which
+    // opens hidden for the agent and is the one thing the author cannot otherwise find.
+    const heldByAgent = active.kind === "devMode" && agentHeld;
     const openConsole = () => {
         context?.services.get<UIService>(Services.UI).panels.show("narraleaf-studio:console");
     };
+    const revealDevMode = () => {
+        void context?.services.get<DevModeService>(Services.DevMode).reveal();
+    };
 
     return (
-        <StatusEntry emphasis onClick={openConsole} tooltip={t("workspace.shell.statusBar.openConsole")}>
+        <StatusEntry
+            emphasis
+            onClick={heldByAgent ? revealDevMode : openConsole}
+            tooltip={t(heldByAgent ? "workspace.agent.devMode.tooltip" : "workspace.shell.statusBar.openConsole")}
+            dataAttributes={heldByAgent ? { "data-agent-devmode": "held" } : undefined}
+        >
             {active.busy && <Loader2 className="h-3 w-3 animate-spin" />}
             <span className="font-medium">{t(active.labelKey)}</span>
             <span aria-hidden className="opacity-50">|</span>
-            <span>{t(active.phaseKey)}</span>
+            <span>{heldByAgent ? t("workspace.agent.devMode.status") : t(active.phaseKey)}</span>
         </StatusEntry>
     );
 }
@@ -375,14 +391,19 @@ export function ThemeEntry() {
     );
 }
 
+/**
+ * The status-bar entry for notifications: opens the right-dock panel holding what the team sent this
+ * account and what this workspace raised itself, and counts the unread of both.
+ */
 export function NotificationsEntry() {
     const { t } = useTranslation();
     const { context } = useWorkspace();
     const uiService = context ? context.services.get<UIService>(Services.UI) : null;
-    const unread = useSyncExternalStore(
+    const raised = useSyncExternalStore(
         listener => uiService?.notifications.onHistoryChanged(listener) ?? (() => {}),
         () => uiService?.notifications.getUnreadCount() ?? 0,
     );
+    const unread = raised + (useTeamNotifications()?.unread ?? 0);
 
     return (
         <StatusEntry
@@ -415,7 +436,7 @@ export function NotificationsEntry() {
  * wide whatever the cap says. It only becomes real on a branch, and it is there to stop a long
  * branch name from pushing the cells beside this one off the bar.
  *
- * Silent in exactly two states: no version control on this host (it was never shipped for this
+ * Silent for a team project, whose history is its server's. Otherwise in exactly two states: no version control on this host (it was never shipped for this
  * OS/arch, so a cell would be reporting on a feature that does not exist) and while the first probe
  * is still out. It speaks up for a project with no repository, because "not under version control"
  * is a thing the author needs to be able to notice.
@@ -427,8 +448,11 @@ export function VersionEntry() {
     // at mount and nothing until a revision is recorded. Neither of them scans - see
     // useVersionSurface.
     const { state, branch } = useVersionSurface();
+    // A project its Team server keeps the history of has no local versions to name: the number here
+    // was the last one recorded before that, and pressing it opened a rail that is not there.
+    const followed = useTeamDocuments().view !== null;
 
-    if (state.kind === "unavailable" || state.kind === "probing") {
+    if (followed || state.kind === "unavailable" || state.kind === "probing") {
         return null;
     }
     const onRevision = state.kind === "revision";

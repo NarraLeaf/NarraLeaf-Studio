@@ -65,6 +65,7 @@ export const project = {
         crash: "クラッシュ",
         letterbox: "黒帯",
         mobile: "モバイル",
+        player: "NarraLeaf Player",
     },
     compressionMode: {
         auto: "自動",
@@ -449,7 +450,7 @@ export const project = {
         networkPolicyDetail: {
             off: "HTTP と HTTPS の要求はすべて拒否される",
             allowlist: "下の許可一覧にあるアドレスだけを要求できる。ほかの要求は拒否される",
-            any: "ゲームは HTTP または HTTPS で任意のアドレスを要求できる",
+            any: "ゲームは HTTP または HTTPS でインターネット上の任意のアドレスを要求できる。ローカルネットワークのアドレスは引き続き拒否される。必要なら許可リストに載せる",
         },
         networkPolicyWebHint: "Web 書き出しは HTTP で配信されるため「ネットワークを使わない」は適用できない。許可一覧は適用される",
         networkAllowlist: {
@@ -465,7 +466,7 @@ export const project = {
         },
         encryptAssetsTitle: "アセットを暗号化",
         encryptAssetsDescription: "デスクトップ向けのパッケージとプレビューのビルドで、アセット、プラグインのコード、ストーリーのバンドルを暗号化する。開発モードには影響しない",
-        encryptAssetsWebHint: "Web、Android、iOS のビルドは常にアセットの保護なしで配布される",
+        encryptAssetsWebHint: "Web、Player、Android、iOS のビルドは常にアセットの保護なしで配布される",
         // 署名の群をまとめた 1 行。署名できるプラットフォームには、この端末でビルドできるかに
         // 関わらず行が並ぶ。証明書はそれを使うビルドの何日も前に用意するもので、その準備こそが
         // これがビルドのダイアログではなくパネルにある理由。
@@ -501,6 +502,21 @@ export const project = {
         // ラベルが 2 行になる。
         orientationTitle: "画面の向き",
         orientationDescription: "モバイル向けのビルドが起動時に固定する向き",
+        playerDescription: "NarraLeaf Player がインストールする .nlgame ファイル用。ほかのビルドでは使わない",
+        publisherTitle: "発行者 ID",
+        publisherDescription: "ゲーム ID の前半。空欄なら作者名から作る。公開後に変えると別のゲームとして扱われ、それまでのセーブは使えない",
+        publisherMissing: "発行者 ID も作者名もないと、NarraLeaf Player では同じ識別子を持つ他の人のゲームと互いに上書きされる",
+        publisherPlaceholder: "my-studio",
+        playerGameIdPreview: "ゲーム ID: {gameId}",
+        playerWideTileTitle: "ワイドタイル",
+        playerWideTileDescription: "NarraLeaf Player では 2:1 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerLargeTileTitle: "ラージタイル",
+        playerLargeTileDescription: "NarraLeaf Player では 4:3 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerTileChoose: "画像を選ぶ",
+        playerTileReplace: "画像を差し替える",
+        playerTileRemove: "タイル画像を削除",
+        quickStartTitle: "クイックスタート",
+        quickStartDescription: "NarraLeaf Player がタイトル画面を飛ばし、「ゲーム開始」の位置から始められるようにする",
         orientation: {
             landscape: "横向き",
             portrait: "縦向き",
@@ -616,8 +632,5 @@ export const project = {
                 other: "テキストエフェクト {count} 種",
             },
         },
-    },
-    live: {
-        entryClaimed: "{name} がこの項目を編集している",
     },
 } satisfies LocaleNamespace<"project">;

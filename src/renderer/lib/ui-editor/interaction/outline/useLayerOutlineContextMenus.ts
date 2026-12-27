@@ -11,6 +11,7 @@ import {
     shouldApplyCanvasContextRetarget,
 } from "@/lib/ui-editor/context-menu/resolveCanvasContextSelection";
 import { hasUiEditorClipboard } from "@/lib/ui-editor/commands/uiEditorClipboard";
+import { canAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import { canGroupSelection, getContainersToUngroup } from "@/lib/ui-editor/commands/uiEditorSelection";
 import {
     defaultLayoutPatchForOutlineInsert,
@@ -102,6 +103,7 @@ export function useLayerOutlineContextMenus(params: {
             const insertParentId = resolveNearestInsertParentInSurface(doc, surfaceId, element.id);
             const insertBlockedReason = describeInsertRefusal(doc, element);
             const canGroup = canGroupSelection(doc, surfaceId, menuSel);
+            const canAutoLayout = canAutoLayoutSelection(doc, surfaceId, menuSel);
             const canUngroup = getContainersToUngroup(doc, surfaceId, menuSel).length > 0;
 
             const insertChildInOutline = (type: string) => {
@@ -150,6 +152,7 @@ export function useLayerOutlineContextMenus(params: {
                 insertBlockedReason,
                 rootSwap: resolveComponentRootSwapMenuEntry({ document: doc, surfaceId, menuSelection: menuSel, documentService, stateService }),
                 canGroup,
+                canAutoLayout,
                 canUngroup,
                 allowAddToComponentLibrary: allowAddSelectionToComponentLibrary,
                 actions,
@@ -196,6 +199,7 @@ export function useLayerOutlineContextMenus(params: {
             const doc = documentService.getDocument();
             const surface = doc.surfaces.find(candidate => candidate.id === surfaceId);
             const canGroup = canGroupSelection(doc, surfaceId, menuSel);
+            const canAutoLayout = canAutoLayoutSelection(doc, surfaceId, menuSel);
             const canUngroup = getContainersToUngroup(doc, surfaceId, menuSel).length > 0;
             const insertBlockedReason = describeSurfaceInsertRefusal(doc, surfaceId);
 
@@ -245,6 +249,7 @@ export function useLayerOutlineContextMenus(params: {
                 insertParentIdForRow: null,
                 insertBlockedReason,
                 canGroup,
+                canAutoLayout,
                 canUngroup,
                 allowAddToComponentLibrary: allowAddSelectionToComponentLibrary,
                 actions,

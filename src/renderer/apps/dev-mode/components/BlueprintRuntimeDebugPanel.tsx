@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useDevModeReadOnly } from "../devModeReadOnly";
 import { Check, ChevronDown, ChevronRight, Frame } from "lucide-react";
 import {
     getBlueprintDebugEventLogLevel,
@@ -25,8 +26,7 @@ import type { ScopeStoreBridge } from "@/lib/ui-editor/blueprint-runtime/ScopeSt
 import type { WidgetRuntimeStateStore } from "@/lib/ui-editor/runtime/appearance/WidgetRuntimeStateStore";
 import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
 import { useFloatingLayer } from "@/lib/components/layout";
-import { SAFE_AREA_PRESETS } from "@/lib/ui-editor/preview/surfacePreviewFrames";
-import { SAFE_AREA_FAMILY_LABELS } from "@/apps/workspace/modules/ui-editor/editors/SurfacePreviewFramesMenu";
+import { SAFE_AREA_FAMILY_LABELS, SAFE_AREA_PRESETS } from "@/lib/ui-editor/preview/surfacePreviewFrames";
 import { blueprintWidgetElementId, listDevModeBlueprints } from "./blueprintDebugPanelModel";
 import { scriptEventExportNamesForOwner } from "@/lib/ui-editor/blueprint-runtime/script/scriptEventDispatch";
 import { isScriptMounted, listScriptExportedFunctionNames } from "@/lib/ui-editor/blueprint-runtime/script/scriptRuntime";
@@ -85,6 +85,7 @@ type BlueprintRuntimeDebugPanelProps = {
 };
 
 export function BlueprintRuntimeDebugPanel(props: BlueprintRuntimeDebugPanelProps) {
+    const readOnly = useDevModeReadOnly();
     const {
         debug,
         blueprintDocument,
@@ -174,12 +175,18 @@ export function BlueprintRuntimeDebugPanel(props: BlueprintRuntimeDebugPanelProp
         itemSelector: "[data-log-level-option]",
     });
     useFloatingLayer({
-        open: safeAreaMenuOpen,
+        open: safeAreaMenuOpen && !readOnly,
         onClose: () => setSafeAreaMenuOpen(false),
         panelRef: safeAreaPanelRef,
         ownerRefs: [safeAreaMenuRef],
         itemSelector: '[role="menuitemradio"]',
     });
+
+    useEffect(() => {
+        if (readOnly) {
+            setSafeAreaMenuOpen(false);
+        }
+    }, [readOnly]);
 
     useEffect(() => {
         if (!logLevelMenuOpen) {
@@ -213,10 +220,13 @@ export function BlueprintRuntimeDebugPanel(props: BlueprintRuntimeDebugPanelProp
 
     const chooseSafeArea = useCallback(
         (id: string | null) => {
+            if (readOnly) {
+                return;
+            }
             setSafeAreaId(id);
             setSafeAreaMenuOpen(false);
         },
-        [setSafeAreaId],
+        [readOnly, setSafeAreaId],
     );
 
     const renderSafeAreaOption = useCallback(
@@ -331,11 +341,13 @@ export function BlueprintRuntimeDebugPanel(props: BlueprintRuntimeDebugPanelProp
                             data-tip={t("uiEditor.preview.safeArea")}
                             aria-haspopup="menu"
                             aria-expanded={safeAreaMenuOpen}
+                            // Read-only while an agent holds the session: the overlay would be in its screenshots.
+                            disabled={readOnly}
                             onClick={() => setSafeAreaMenuOpen(prev => !prev)}
                         >
                             <Frame className="h-3.5 w-3.5" aria-hidden />
                         </ToolbarButton>
-                        {safeAreaMenuOpen ? (
+                        {safeAreaMenuOpen && !readOnly ? (
                             <div
                                 ref={safeAreaPanelRef}
                                 role="menu"
@@ -550,7 +562,7 @@ export function BlueprintRuntimeDebugPanel(props: BlueprintRuntimeDebugPanelProp
                             "other keys" list for what no declaration claims. Two readouts of one store
                             is how a reader ends up trusting the one that says less. */}
                         <div>
-                            <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">{t("devMode.uiState.widget")}</h3>
+                            <h3 className="mb-1 text-2xs text-fg-muted">{t("devMode.uiState.widget")}</h3>
                             <ul className="space-y-0.5 text-2xs text-fg-muted">
                                 <li>
                                     {t("devMode.uiState.hover")} ·{" "}
@@ -680,7 +692,7 @@ function KeyValueBlock(props: {
         <div>
             {/* The drawer's section-heading style (see BlueprintDebuggerPanel's `Section`): an <h3>
                 carrying FieldLabel's eyebrow typography, and not uppercased. */}
-            <h3 className="mb-1 text-2xs font-medium tracking-wide text-fg-subtle">
+            <h3 className="mb-1 text-2xs text-fg-muted">
                 {title}
                 {surfaceId ? <span className="text-fg-subtle"> · {surfaceId.slice(0, 8)}…</span> : null}
             </h3>

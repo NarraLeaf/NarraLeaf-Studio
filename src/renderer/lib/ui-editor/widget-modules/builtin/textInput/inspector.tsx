@@ -1,5 +1,9 @@
+import { fontWeightChoice, fontWeightOptions } from "@/lib/ui-editor/widget-modules/shared/appearance/fontWeightOptions";
+import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
+import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
 import { AlignCenter, AlignLeft, AlignRight, Baseline, Type } from "lucide-react";
+import { isAppearanceModel, type AppearanceRowValue, type TextAppearancePropertyKey } from "@shared/types/ui-editor/appearance";
 import type { UITextInputMode } from "@shared/types/ui-editor/textInput";
 import type {
     ColorValue,
@@ -17,6 +21,7 @@ import { AppearanceAuthoringPanel } from "@/lib/ui-editor/widget-modules/shared/
 import {
     ensureButtonAppearanceHasAllKeys,
     isUsableAppearanceModel,
+    patchTextAppearanceDefaultRows,
 } from "@/lib/ui-editor/widget-modules/shared/appearance/initialAppearanceModel";
 import { createBlueprintValueField } from "@/lib/ui-editor/widget-modules/shared/blueprint/BlueprintValueField";
 import { ReadonlyBlueprintSection } from "@/lib/ui-editor/widget-modules/shared/blueprint/ReadonlyBlueprintSection";
@@ -29,6 +34,8 @@ import {
     TEXT_INPUT_PLACEHOLDER_LABEL,
     TEXT_INPUT_SITE,
     textInputButtonBaselineProps,
+    typographyPropsOf,
+    withPropsTypography,
     type TextInputWidgetProps,
 } from "./helpers";
 
@@ -46,7 +53,31 @@ function getLiveTextInputProps(data: UIInspectorData): TextInputWidgetProps {
 
 function patchTextInput(data: UIInspectorData, partial: Partial<TextInputWidgetProps>): void {
     const live = liveElement(data);
-    data.documentService.updateElementProps(live.id, patchTextInputProps(live, partial));
+    const patch = patchTextInputProps(live, partial);
+    const next = getTextInputProps({ ...live, props: { ...live.props, ...patch } });
+    const rows: Partial<Record<TextAppearancePropertyKey, AppearanceRowValue>> = {};
+    for (const key of ["fontAssetId", "fontSize", "fontWeight", "color", "lineHeight"] as const) {
+        if (key in partial) {
+            rows[key] = next[key] ?? null;
+        }
+    }
+    if (Object.keys(rows).length > 0 && isAppearanceModel(next.appearance) && isUsableAppearanceModel(next.appearance)) {
+        const current = getTextInputProps(live);
+        const appearance = ensureButtonAppearanceHasAllKeys(
+            withPropsTypography(next.appearance, current),
+            textInputButtonBaselineProps(current),
+        );
+        patch.appearance = patchTextAppearanceDefaultRows(appearance, rows);
+    }
+    data.documentService.updateElementProps(live.id, patch);
+}
+
+/** The appearance a text input is edited by: its own, with every property it can have. */
+function appearanceOfTextInput(element: UIElement): AppearanceModel | null {
+    const current = getTextInputProps(element);
+    return isUsableAppearanceModel(current.appearance)
+        ? ensureButtonAppearanceHasAllKeys(withPropsTypography(current.appearance, current), textInputButtonBaselineProps(current))
+        : null;
 }
 
 /** Module-level so FieldRenderer keeps a stable component identity across schema rebuilds. */
@@ -60,9 +91,10 @@ function TextInputAppearanceField(props: CustomFieldProps<UIInspectorData>) {
         if (props.readOnly || !isUsableAppearanceModel(appearance)) {
             return;
         }
+        const current = getTextInputProps(element);
         const next = ensureButtonAppearanceHasAllKeys(
-            appearance,
-            textInputButtonBaselineProps(getTextInputProps(element)),
+            withPropsTypography(appearance, current),
+            textInputButtonBaselineProps(current),
         );
         if (next !== appearance) {
             documentService.updateElementProps(element.id, { appearance: next }, { skipHistory: true });
@@ -71,11 +103,12 @@ function TextInputAppearanceField(props: CustomFieldProps<UIInspectorData>) {
 
     return (
         <AppearanceAuthoringPanel
+            appearanceOf={appearanceOfTextInput}
             key={element.id}
             kind="button"
             appearance={appearance ?? null}
             onReplace={next => {
-                documentService.updateElementProps(element.id, { appearance: next });
+                documentService.updateElementProps(element.id, { ...typographyPropsOf(next), appearance: next });
             }}
             inspectorData={props.data}
             draftResetKey={element.id}
@@ -218,6 +251,7 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                 items: [
                                     {
                                         id: "textInput.fontSize",
+                                        read: (d: D) => getTextInputProps(d.element).fontSize,
                                         className: "flex-1 min-w-0",
                                         render: ({ data, onSaving }: InlineRowItemContext<D>) => (
                                             <NumericDraftEnhancedInput
@@ -238,12 +272,14 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                                 min={8}
                                                 max={256}
                                                 unit="px"
+                                                className="w-full min-w-0"
                                                 leftIcon={<Type className="w-4 h-4 text-fg-muted" />}
                                             />
                                         ),
                                     },
                                     {
                                         id: "textInput.lineHeight",
+                                        read: (d: D) => getTextInputProps(d.element).lineHeight,
                                         className: "flex-1 min-w-0",
                                         render: ({ data, onSaving }: InlineRowItemContext<D>) => (
                                             <NumericDraftEnhancedInput
@@ -267,6 +303,7 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                                 min={0.8}
                                                 max={4}
                                                 step={0.05}
+                                                className="w-full min-w-0"
                                                 leftIcon={<Baseline className="w-4 h-4 text-fg-muted" />}
                                                 data-tip={t("widgets.typography.lineHeightHint")}
                                             />
@@ -278,12 +315,8 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                 id: "textInput.weight",
                                 type: "select",
                                 label: t("widgets.typography.weight"),
-                                options: [
-                                    { value: "normal", label: t("widgets.typography.regular") },
-                                    { value: "600", label: t("widgets.typography.semibold") },
-                                    { value: "bold", label: t("widgets.typography.bold") },
-                                ],
-                                getValue: (d: D) => getLiveTextInputProps(d).fontWeight,
+                                options: (d: D) => fontWeightOptions(getLiveTextInputProps(d).fontWeight, t),
+                                getValue: (d: D) => fontWeightChoice(getLiveTextInputProps(d).fontWeight),
                                 setValue: (d: D, v: string | number) =>
                                     patchTextInput(d, { fontWeight: v as TextInputWidgetProps["fontWeight"] }),
                             }),
@@ -327,6 +360,7 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                 items: [
                                     {
                                         id: "textInput.colorPicker",
+                                        read: (d: D) => getTextInputProps(d.element).color,
                                         render: ({ data, onSaving }: InlineRowItemContext<D>) => (
                                             <ColorPickerTrigger
                                                 value={parseColorValue(getLiveTextInputProps(data).color, {

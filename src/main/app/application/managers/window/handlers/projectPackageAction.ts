@@ -149,6 +149,12 @@ export class WorkspaceImportProjectPackageHandler extends IPCHandler<IPCEventTyp
             }
 
             const result = await unpackAsArrival(window.app.projectTrustManager, resolvedPackage, resolvedTarget);
+            if (result.leftOutCount > 0) {
+                // The wizard's count is of what was written; the log is where the rest is accounted for.
+                window.app.logger.info(
+                    `[ProjectPackage] Import left out ${result.leftOutCount} file(s) under paths an export does not carry`,
+                );
+            }
             return this.success({
                 projectPath: resolvedTarget,
                 projectName: result.projectName,

@@ -49,6 +49,7 @@ const FULL: Record<string, SigningImportDraft> = {
         provisioningProfileFile: "C:/keys/app.mobileprovision",
     },
     "linux-gpg": { label: "GPG", keyId: "0xDEADBEEF", gpgPath: "C:/gpg/gpg.exe" },
+    "player-ed25519": { label: "Publisher", keyFile: "/keys/publisher.pem" },
 };
 
 /** The three notary rows, cleared. Notarization is optional on both macOS kinds. */

@@ -81,7 +81,7 @@ export const dashboard = {
             added: "{date} · 新增 {words}",
             removed: "{date} · 删减 {words}",
             unchanged: "{date} · 无变化",
-            start: "{date} · 统计自当天开始，无可对比的基准",
+            start: "{date} · 统计自当天开始，无可比较的基准",
             rebased: "{date} · 字数统计口径于当天变更，与前一天不可比",
             untracked: "{date} · 早于统计开始时间",
         },
@@ -123,6 +123,6 @@ export const dashboard = {
         clear: "清空本项目统计数据",
         clearConfirm: "清空本项目的统计数据",
         clearDetail:
-            "将清除写作曲线、活跃时长、编辑次数与构建记录。从项目内容统计得出的数字不受影响。此操作无法撤销。",
+            "将清除写作曲线、活跃时长、编辑次数与构建记录。从项目内容统计得出的数字不受影响。此操作无法撤销",
     },
 } satisfies LocaleNamespace<"dashboard">;

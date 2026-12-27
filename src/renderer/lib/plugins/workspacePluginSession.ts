@@ -18,16 +18,20 @@ import type { WorkspaceContext } from "@/lib/workspace/services/services";
 
 type SessionEntry = {
     cleanup?: PluginCleanup;
+    /** Its `setup` has not finished; what it has registered so far already works. */
+    starting?: boolean;
 };
 
 export type WorkspacePluginActivity = {
     /** Plugin ids whose studio entry is loaded and running here, sorted. */
     running: readonly string[];
+    /** Those of them whose `setup` has not finished yet, sorted. */
+    starting: readonly string[];
     /** Plugin ids whose last load attempt in this window failed, with the reason. */
     failed: Readonly<Record<string, string>>;
 };
 
-const EMPTY_ACTIVITY: WorkspacePluginActivity = { running: [], failed: {} };
+const EMPTY_ACTIVITY: WorkspacePluginActivity = { running: [], starting: [], failed: {} };
 
 class WorkspacePluginSession {
     private readonly entries = new Map<string, SessionEntry>();
@@ -52,8 +56,13 @@ class WorkspacePluginSession {
         return this.entries.has(pluginId);
     }
 
-    public markLoaded(pluginId: string, cleanup?: PluginCleanup): void {
-        this.entries.set(pluginId, { cleanup });
+    /** Whether what is running is the very run this cleanup undoes, and not a later one of the same plugin. */
+    public isRunningAs(pluginId: string, cleanup: PluginCleanup): boolean {
+        return this.entries.get(pluginId)?.cleanup === cleanup;
+    }
+
+    public markLoaded(pluginId: string, cleanup?: PluginCleanup, starting = false): void {
+        this.entries.set(pluginId, { cleanup, starting });
         this.failures.delete(pluginId);
         this.publish();
     }
@@ -110,6 +119,7 @@ class WorkspacePluginSession {
     private publish(): void {
         this.snapshot = {
             running: [...this.entries.keys()].sort(),
+            starting: [...this.entries].filter(([, entry]) => entry.starting).map(([id]) => id).sort(),
             failed: Object.fromEntries(this.failures),
         };
         for (const listener of this.listeners) {

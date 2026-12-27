@@ -64,7 +64,6 @@ const workspace = {
     context: {
         services: {
             get: (id: unknown) => {
-                if (id === Services.Live) return { ownsStory: () => false, onChanged: () => () => undefined };
                 if (id === Services.Story) {
                     return {
                         listStories: () => [{ id: STORY, name: "Story" }],
@@ -89,6 +88,12 @@ const workspace = {
         },
     },
 };
+
+// The outline marks the scene the editor area is showing; no editor area here.
+vi.mock("@/apps/workspace/hooks/useUIService", async importOriginal => ({
+    ...(await importOriginal<typeof import("@/apps/workspace/hooks/useUIService")>()),
+    useActiveEditorTab: () => ({ tab: null, tabId: null }),
+}));
 
 vi.mock("@/apps/workspace/context", () => ({
     useWorkspace: () => workspace,

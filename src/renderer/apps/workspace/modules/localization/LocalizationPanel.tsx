@@ -13,7 +13,7 @@ import type { PanelComponentProps } from "../types";
 import { ContextMenu, Progress, type ContextMenuDef } from "@/lib/components/elements";
 import { useWorkspace } from "../../context";
 import { freezeContextMenuRows, useFreezeGuard } from "../../components/ui/freezeGuard";
-import { translationDocumentFreezeScope } from "./localizationLiveSession";
+import { translationDocumentFreezeScope } from "./localizationFreezeScopes";
 
 /**
  * The localization locale menu row that keeps working under ANY freeze: the export.
@@ -25,7 +25,8 @@ import { translationDocumentFreezeScope } from "./localizationLiveSession";
  * live session leaves writable, so it is added to this set when that document is writable. See where
  * this is used.
  */
-const FREEZE_READ_ONLY_LOCALIZATION_MENU_IDS: ReadonlySet<string> = new Set(["export-translations"]);
+const FREEZE_READ_ONLY_LOCALIZATION_MENU_IDS: ReadonlySet<string> = new Set(["export-translations", "assign-language"]);
+import { useLanguageAssignment } from "../team/TeamLanguageAssign";
 import { useRegistry } from "../../registry";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -124,7 +125,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
     const uiDocumentRevision = useUIDocumentRevision(uiDocumentService);
 
     const [config, setConfig] = useState<LocalizationConfiguration | null>(null);
-    const [rows, setRows] = useState<PanelRow[]>([]);
+    const [rows, setRows] = useState<PanelRow[] | null>(null);
     const [progressByLocale, setProgressByLocale] = useState<Record<string, LocalizationProgress>>({});
     const [refreshTick, setRefreshTick] = useState(0);
 
@@ -151,10 +152,19 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             return;
         }
         let disposed = false;
+        let run = 0;
         const recompute = async () => {
-            const collected = await collectTranslatableUnits({ storyService, localizationService, characterService, uiDocumentService });
-            if (!disposed) {
-                setRows(collected);
+            const current = ++run;
+            setRows(null);
+            try {
+                const collected = await collectTranslatableUnits({ storyService, localizationService, characterService, uiDocumentService });
+                if (!disposed && current === run) {
+                    setRows(collected);
+                }
+            } catch {
+                if (!disposed && current === run) {
+                    setRows(null);
+                }
             }
         };
         void recompute();
@@ -178,7 +188,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
 
     // Per-language progress; recomputed when rows, config, or any translation change.
     useEffect(() => {
-        if (!localizationService || !config) {
+        if (!localizationService || !config || !rows) {
             return;
         }
         let disposed = false;
@@ -264,9 +274,10 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             );
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.localization.panel.removeConfirm", { name: displayName }),
             t("workspace.localization.panel.removeConfirmDetail"),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;
@@ -358,6 +369,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
     // Export and import, shared with the translation table's toolbar.
     const exchange = useTranslationExchange();
 
+    const assignment = useLanguageAssignment("translation");
     const localeMenuItems = useMemo<ContextMenuDef>(() => {
         if (!localeMenu) {
             return [];
@@ -388,6 +400,8 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                 label: t("workspace.localization.exchange.importMenu"),
                 onClick: () => void exchange.importLanguage(code, displayName, importFreeze.frozen),
             },
+            // The source language is what everything is translated from; there is nobody to give it to.
+            ...(isSource ? [] : assignment.menuItems({ code, displayName })),
             { id: "separator", separator: true },
             {
                 id: "remove-language",
@@ -396,7 +410,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             },
         );
         return items;
-    }, [localeMenu, handleSetSource, handleLanguageSettings, exchange, importFreeze.frozen, handleRemoveLocale, t]);
+    }, [localeMenu, assignment, handleSetSource, handleLanguageSettings, exchange, importFreeze.frozen, handleRemoveLocale, t]);
     const frozenLocaleMenuItems = useMemo(
         () => freezeContextMenuRows(
             localeMenuItems,
@@ -417,12 +431,12 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
     const locales = config?.locales ?? [];
 
     return (
-        <div className="flex h-full min-h-0 flex-col" data-panel-id={panelId}>
+        <div className="flex h-full min-h-0 flex-col" data-panel-id={panelId} data-tour="workspace-localization-panel">
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <div className="flex flex-col gap-2">
-                    <div className="truncate text-xs font-medium text-fg">
+                    <h3 className="m-0 truncate text-xs font-semibold text-fg">
                         {t("workspace.localization.panel.languagesTitle")}
-                    </div>
+                    </h3>
                     <p className="text-2xs leading-snug text-fg-subtle">
                         {t("workspace.localization.panel.languagesHint")}
                     </p>
@@ -430,7 +444,10 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                         so a bordered box repeating it is a second copy of the same button. */}
                     {locales.length === 0 ? null : (
                         <div className="flex flex-col gap-1">
-                            {locales.map(locale => {
+                            {/* The source language leads: it is what every other row is translated from. */}
+                            {[...locales]
+                                .sort((x, y) => Number(y.code === config?.sourceLocale) - Number(x.code === config?.sourceLocale))
+                                .map(locale => {
                                 const isSource = locale.code === config?.sourceLocale;
                                 const progress = progressByLocale[locale.code];
                                 const menuOpen = localeMenu?.code === locale.code;
@@ -439,6 +456,8 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                                         key={locale.code}
                                         role="button"
                                         tabIndex={0}
+                                        data-tour="localization-locale-row"
+                                        data-locale-code={locale.code}
                                         data-tip={t("workspace.localization.panel.openTable")}
                                         className="group flex cursor-pointer flex-col gap-1.5 rounded-md border border-edge-subtle px-2.5 py-2 text-left hover:border-edge focus-visible:border-primary/50 focus-visible:outline-none"
                                         onClick={() => handleOpenTable(locale.code, locale.displayName)}
@@ -485,7 +504,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                                                 <Ellipsis className="h-3.5 w-3.5" />
                                             </button>
                                         </div>
-                                        {!isSource ? (
+                                        {!isSource && rows !== null ? (
                                             <div className="flex flex-col gap-1">
                                                 <Progress
                                                     value={progress ? progress.completed : 0}
@@ -590,6 +609,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                     onClose={() => setLocaleMenu(null)}
                 />
             ) : null}
+            {assignment.dialog}
         </div>
     );
 }

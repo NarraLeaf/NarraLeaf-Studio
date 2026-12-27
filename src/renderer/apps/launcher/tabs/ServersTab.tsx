@@ -1,42 +1,62 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Server } from "lucide-react";
+import { Check, ChevronRight, Plus, Server } from "lucide-react";
+import type { TeamDeepLink } from "@shared/utils/teamDeepLink";
+import { deepLinkServerHost } from "@shared/utils/teamDeepLink";
 
 import { getInterface } from "@/lib/app/bridge";
+import { docsUrl } from "@shared/utils/docsSite";
 import {
     Button,
+    ContextMenu,
     EmptyState,
     IconButton,
-    Modal,
     TabStrip,
-    dialogFooterButtonClass,
 } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { listProjects } from "@/lib/team";
+import { listProjects, projectTitle, useRetryWhenReachable, useTeamCapability, useTeamChanges, useTeamConnection, withProjectTitles } from "@/lib/team";
+import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
+import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
+import {
+    TEAM_PROJECTS_PLACEMENT_KEY,
+    resolveTeamProjectsPlacement,
+} from "@/lib/settings/teamProjectsPlacement";
 import { cn } from "@/lib/utils/cn";
 import {
-    ServerRow,
     serverCan,
+    serverAddress,
     serverDisplayName,
-    serverHost,
+    signInWithBrowser,
     signInWithPassword,
     useServers,
 } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
 import type { TranslationKey } from "@shared/i18n";
-import { parseVcsRemoteUrl, serverProblemFromTeam } from "@shared/types/vcs";
+import { TEAM_TOPIC_PROJECTS } from "@shared/types/team";
+import { serverProblemFromTeam } from "@shared/types/vcs";
 import type {
     VcsLocalRepository,
     VcsServerProject,
-    VcsServerProjectsProblem,
     VcsServerSession,
 } from "@shared/types/vcs";
 import { createProjectFromWizard } from "../projectActions";
 import { localCopyOf } from "./localCopy";
-import { JoinByPasscode } from "./ServerLiveSessions";
 import { ServerPeople } from "./ServerPeople";
 import { ServerProjectDetailView } from "./ServerProjectDetail";
-import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
+import { ServerActiveProjects, ServerTodos } from "./ServerOverview";
+import { ServerProblemState } from "./ServerProblemState";
 import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
+import {
+    CloneProjectDialog,
+    ProjectAction,
+    isEmptyOnServer,
+    useOnWindowFocus,
+    lastVersionLine,
+    useLocalRepositories,
+    useOpenProjectPath,
+    useNewTeamProject,
+} from "./teamProjectShared";
+
+export { isEmptyOnServer };
 
 /**
  * What exists on the servers this installation is signed in to.
@@ -52,20 +72,17 @@ import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
  * more than any judgement about it does: with the navigation column taken off, this tab has
  * 560x460 CSS pixels for everything it draws, and 512x420 inside its own padding.
  *
- * So the screen is a head and a body, and the head is three bands that each answer one
+ * So the screen is a head and a body, and the head is two bands that each answer one
  * question and hold one kind of control:
  *
- * 1. **which servers there are**, as a strip of chips, drawn only where there is more than
- *    one to choose between. A column of servers standing permanently down the left spent
- *    256 of the 560 on a list that usually holds one row.
- * 2. **which server this is**, as a heading - a name, and under it the address and the
- *    account. It is text and not a control: it is the subject of the screen, and a heading
- *    that answers a click is a heading somebody clicks by mistake. The one primary control
- *    of the current view sits at its right, and there is never a second.
- * 3. **which view of it is on screen**, as a {@link TabStrip}. Projects and People are two
+ * 1. **which server this is**, as a heading - a name, and under it the address and the
+ *    account. It is text and not a control. At its right sit the menu of servers, as an icon,
+ *    and the one primary control of the current view, and there is never a second primary. The
+ *    tab opens on the server last shown (the launcher's active account). With one server signed
+ *    in to there is nothing to switch between, and the icon adds one.
+ * 2. **which view of it is on screen**, as a {@link TabStrip}. Projects and People are two
  *    views of one server rather than two commands, and a tab with an underline is the only
- *    thing on this screen that says so. Adding a server is the one act here that is not
- *    about the server being read, so it sits at the far end of that rule, as an icon.
+ *    thing on this screen that says so.
  *
  * **One scrolling region at a time.** The project list, one project, and the roster are
  * three views of the same body rather than three boxes dividing it. Each is put away behind
@@ -73,14 +90,18 @@ import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
  * is the list as it was left.
  *
  * Nothing is asked of a server until an author opens it. The list of servers is local, so
- * the strip costs nothing; choosing one is the deliberate act that goes to the network, and
+ * the menu of them costs nothing; choosing one is the deliberate act that goes to the network, and
  * what is asked for then is what that server said it offers - the projects it holds, and
  * the roster if it has one. **A capability it did not advertise is never asked for**, so a
  * deployment that offers less has fewer sections rather than more errors.
  */
 
-/** The two views of one server. Projects is where a reader lands and where a project opens. */
-type ServersView = "projects" | "people";
+/**
+ * The views of one server. Projects is where a reader lands and where a project opens - unless
+ * the home list carries the projects (`team.projectsPlacement`), in which case this tab is about
+ * the server's people: this account's to-dos, the projects in use now, and the roster.
+ */
+type ServersView = "projects" | "people" | "todos" | "active";
 
 /**
  * Take a project off a server's list.
@@ -96,38 +117,56 @@ export type ForgetServerProject = (
 ) => Promise<boolean>;
 
 export interface ServersTabProps {
+    /**
+     * A `narraleaf://` link to act on, and when it arrived (so the same link twice is two
+     * requests). `connect` opens Add Server with the address filled in; `open` opens the copy of
+     * that project here, or asks to clone it - after Add Server, when its server is not one this
+     * installation is signed in to.
+     */
+    deepLink?: { link: TeamDeepLink; at: number } | null;
     onForget?: ForgetServerProject;
+    /** When the add-server dialog was last asked for from outside this tab, or null. */
+    addRequest?: number | null;
+}
+
+/** The server signed in to at one `host[:port]`, by where its tokens go. */
+function heldAt(servers: readonly VcsServerSession[], host: string): VcsServerSession | undefined {
+    return servers.find(server => deepLinkServerHost(server.authUrl) === host);
 }
 
 /**
- * A project the server has read and found nothing inside.
- *
- * **Zero is a fact and absent is not**, which is the whole of the test. A server that has
- * not read a repository leaves the count out - the ordinary state for a project registered
- * a moment ago - and reading that as "empty" would refuse to fetch a project that is
- * perfectly full. Only a count that is there and is zero says nobody has sent anything.
- *
- * What it decides is whether there is anything to fetch. A clone of a repository with no
- * revisions succeeds, writes a `.lore` directory and nothing else, and leaves the folder
- * the author picked holding something that is not a project and cannot be cloned into
- * again - so the answer is to say what is there rather than to offer the copy.
+ * A link's server, in the form Add Server takes. A link from the web console names the `https`
+ * listener, which is the one an `nlteam://` address does; its port is written out because the two
+ * assume different ones.
  */
-export function isEmptyOnServer(project: VcsServerProject): boolean {
-    return project.history?.revisions === 0;
+function linkedServerAddress(server: string): string {
+    try {
+        const url = new URL(server);
+        return url.protocol === "https:" ? `nlteam://${url.hostname}:${url.port || "443"}` : server;
+    } catch {
+        return server;
+    }
 }
 
-export function ServersTab({ onForget }: ServersTabProps = {}) {
-    const { t } = useTranslation();
+export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps = {}) {
+    const { t, locale } = useTranslation();
     const { servers, loading, reload } = useServers();
     const [chosen, setChosen] = useState<string | null>(null);
+    /** Why fetching a copy through the wizard did not open it. */
+    const [wizardError, setOperationError] = useState<string | null>(null);
     const [projects, setProjects] = useState<VcsServerProject[] | null>(null);
     const [problem, setProblem] = useState<TranslationKey | null>(null);
+    /** Whether the last read failed because the server could not be reached, which is worth retrying. */
+    const [unreachable, setUnreachable] = useState(false);
     const [reading, setReading] = useState(false);
-    const [repositories, setRepositories] = useState<VcsLocalRepository[]>([]);
-    /** Whether the wizard for a new project on this server is up. */
-    const [creating, setCreating] = useState(false);
-    /** A project made here that the server did not take, and what it was refused with. */
-    const [unsent, setUnsent] = useState<UnsentProject | null>(null);
+    const { repositories, readLocal } = useLocalRepositories();
+    /** Making a project for this server, and the dialog for one it would not take. */
+    const { creating, newProject: makeProject, dialog: unsentDialog, openError: sentOpenError } = useNewTeamProject();
+    /** Where the launcher lists team projects; "projects" leaves this tab the people views. */
+    const placement = useGlobalSetting(TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement);
+    const peopleMode = placement === "projects";
+    /** A project picked from the to-dos or the active list that has no copy here yet. */
+    const [cloning, setCloning] = useState<VcsServerProject | null>(null);
     /** Which project is open, by id. The body shows the list or one project, never both. */
     const [opened, setOpened] = useState<string | null>(null);
     /**
@@ -149,22 +188,50 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
     // in flight, and the one that started first must not be the one that lands last.
     const latest = useRef(0);
 
-    /** What this machine already holds, by repository id. Two file reads per project. */
-    const readLocal = useCallback(async () => {
-        const result = await getInterface().vcs.listLocalRepositories().catch(() => null);
-        setRepositories(result?.success ? result.data.repositories : []);
-    }, []);
+    /**
+     * The server this installation last showed, which is where the tab opens.
+     *
+     * It is the launcher's active account (`team.activeAccount`), the same one the account menu
+     * shows and switches: which server somebody is reading and which account they are looking at
+     * are one choice, and recording them apart would let the two disagree.
+     */
+    const { active, choose } = useActiveSignIn(servers);
+    /** Where the menu of servers is open, or null. */
+    const [switcher, setSwitcher] = useState<{ x: number; y: number } | null>(null);
 
     useEffect(() => {
-        void readLocal();
-    }, [readLocal]);
+        setChosen(current => current ?? active);
+    }, [active]);
 
-    useEffect(() => {
-        // One server is not a choice, so it is not presented as one - the same reading the
-        // wizard's picker takes. With several, none is opened until one is asked for: which
-        // server to reach is the author's decision, not a default.
-        setChosen(current => current ?? (servers.length === 1 ? servers[0]?.remoteOrigin ?? null : null));
-    }, [servers]);
+    /** Show this server, and remember it for the next visit. */
+    const pickServer = useCallback((remoteOrigin: string) => {
+        setChosen(remoteOrigin);
+        choose(remoteOrigin);
+    }, [choose]);
+
+    // When the chosen server's session was signed in. Adding a server again at the same
+    // address replaces its session without changing which server is chosen, and the read
+    // below has to run again for it: what it answered before was the old session's answer,
+    // such as a token this installation no longer has.
+    const signedInAt = servers.find(entry => entry.remoteOrigin === chosen)?.signedInAt;
+
+    /** Put what one read of the list answered on screen, unless a later read has started. */
+    const landList = useCallback((ticket: number, result: Awaited<ReturnType<typeof listProjects>>) => {
+        if (ticket !== latest.current) return;
+        setReading(false);
+        if (!result.ok) {
+            const kind = serverProblemFromTeam(result.problem).kind;
+            setUnreachable(kind === "unreachable");
+            setProblem(SERVER_PROBLEM_KEYS[kind]);
+            return;
+        }
+        const remoteOrigin = chosen;
+        setProjects(result.value.projects);
+        if (remoteOrigin === null) return;
+        void withProjectTitles(remoteOrigin, result.value.projects).then(titled => {
+            if (ticket === latest.current) setProjects(titled);
+        });
+    }, [chosen]);
 
     useEffect(() => {
         if (chosen === null) return;
@@ -172,11 +239,12 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
         latest.current = ticket;
         setReading(true);
         setProblem(null);
+        setUnreachable(false);
         setProjects(null);
         // A project open on the server being left does not stay open on the one arriving,
         // and a reader who was in the roster arrives in the list.
         setOpened(null);
-        setView("projects");
+        setView(peopleMode ? "todos" : "projects");
 
         void (async () => {
             const bridge = getInterface();
@@ -189,16 +257,37 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
                 const answered = await bridge.vcs.refreshServer(chosen).catch(() => null);
                 if (answered?.success) await reload();
             }
-            const result = await listProjects(chosen);
-            if (ticket !== latest.current) return;
-            setReading(false);
-            if (!result.ok) {
-                setProblem(SERVER_PROBLEM_KEYS[serverProblemFromTeam(result.problem).kind]);
-                return;
-            }
-            setProjects(result.value.projects);
+            landList(ticket, await listProjects(chosen));
         })();
-    }, [chosen, reload]);
+    // `peopleMode` is read for the view to land on and is not a reason to read again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [chosen, signedInAt, reload]);
+
+    // The list again, and only the list, once a server that could not be reached comes up: the
+    // read above also resets which view and project are open, which a reconnect must not do.
+    const retryList = useCallback(() => {
+        if (chosen === null) return;
+        const ticket = latest.current + 1;
+        latest.current = ticket;
+        setReading(true);
+        setProblem(null);
+        setUnreachable(false);
+        void listProjects(chosen).then(result => landList(ticket, result));
+    }, [chosen, landList]);
+    useRetryWhenReachable(chosen, unreachable, retryList);
+
+    // And read again behind the one that is up, when the server says a project was added or taken
+    // away and when this window comes to the front: what is on screen stays until there is newer.
+    const refreshList = useCallback(() => {
+        if (chosen === null || reading) return;
+        const ticket = latest.current + 1;
+        latest.current = ticket;
+        void listProjects(chosen).then(result => {
+            if (result.ok) landList(ticket, result);
+        });
+    }, [chosen, reading, landList]);
+    useTeamChanges(chosen, TEAM_TOPIC_PROJECTS, refreshList);
+    useOnWindowFocus(refreshList);
 
     const session = useMemo(
         () => servers.find(entry => entry.remoteOrigin === chosen) ?? null,
@@ -217,9 +306,22 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
     const canDetail = serverCan(session, "session");
     const canHistory = serverCan(session, "project-history");
     const canMembers = serverCan(session, "session");
-    // A server with no roster has one view, and one tab is not a choice. The strip is then
-    // not drawn at all, so the view cannot be anything but the projects.
-    const current: ServersView = canMembers ? view : "projects";
+    const connection = useTeamConnection(session?.remoteOrigin ?? null);
+    const canTodos = useTeamCapability(connection, "todos");
+    const canClients = useTeamCapability(connection, "clients");
+    /** The views this server has, in the order their tabs are drawn. */
+    const views: ServersView[] = peopleMode
+        ? [...(canTodos ? ["todos" as const] : []), "active", ...(canMembers ? ["people" as const] : [])]
+        : ["projects", ...(canMembers ? ["people" as const] : [])];
+    // A view the server does not have (or one from the other placement) lands on the first it
+    // does. With one view there is no strip, so it cannot be anything else.
+    const current: ServersView = views.includes(view) ? view : views[0] ?? "projects";
+
+    // Switching placement while this tab is up moves it to that placement's first view.
+    useEffect(() => {
+        setView(peopleMode ? "todos" : "projects");
+        setOpened(null);
+    }, [peopleMode]);
 
     /** The project on screen, if the list still has the one that was opened. */
     const openedProject = useMemo(
@@ -232,6 +334,36 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
     // - which servers this installation is signed in to - and this tab keeps what they
     // hold; the dialog belongs to neither and is opened by both.
     const [adding, setAdding] = useState(false);
+    const [prefill, setPrefill] = useState<string | undefined>(undefined);
+
+    /** The project an `open` link asked for, until it has been found or given up on. */
+    const [linked, setLinked] = useState<{ host: string; project: string } | null>(null);
+
+    useEffect(() => {
+        if (deepLink == null || loading) return;
+        const { link } = deepLink;
+        setOperationError(null);
+        if (link.kind === "connect") {
+            setPrefill(linkedServerAddress(link.server));
+            setAdding(true);
+            return;
+        }
+        const host = deepLinkServerHost(link.server);
+        if (host === undefined) return;
+        setLinked({ host, project: link.project });
+        // Signed in to nothing there: the link says where the project is and no more, so the
+        // address is filled in and signing in stays the author's to do. The project opens after.
+        if (heldAt(servers, host) === undefined) {
+            setPrefill(linkedServerAddress(link.server));
+            setAdding(true);
+        }
+    // Acted on once per link: `at` changes with each one, the server list does not need to.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [deepLink?.at, loading]);
+
+    useEffect(() => {
+        if (addRequest != null) setAdding(true);
+    }, [addRequest]);
 
     /** A server was added, so this tab has one more to show and may need to choose it. */
     const serverAdded = useCallback((session: VcsServerSession) => {
@@ -242,83 +374,76 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
     }, [reload]);
 
     /** Fetch a copy of a project through the wizard, then take account of what happened. */
-    const getProject = useCallback(async (remote: string) => {
-        await createProjectFromWizard({ remoteUrl: remote });
+    const getProject = useCallback(async (project: VcsServerProject) => {
+        setOperationError(null);
+        try {
+            const error = await createProjectFromWizard({ remoteUrl: project.remote, remoteTitle: projectTitle(project) });
+            if (error !== null) setOperationError(error || t("launcher.projects.errorCreate"));
+        } catch (error) {
+            setOperationError(error instanceof Error ? error.message : String(error));
+        }
         // A wizard that created something has already opened the workspace and retired this
         // window; one that was cancelled leaves this list on screen, and re-reading is what
         // keeps a project that has since been fetched from still offering to fetch it.
         await readLocal();
-    }, [readLocal]);
+    }, [readLocal, t]);
 
-    const openProject = useCallback((projectPath: string) => {
-        void getInterface().workspace.launch({ projectPath }, true);
-    }, []);
+    const { openProject, openError } = useOpenProjectPath();
+    const operationError = openError ?? sentOpenError ?? wizardError;
 
-    /**
-     * Make a project for this server: write it on this disk, then send it there.
-     *
-     * **In that order, and the order is the fix.** This used to ask the server for a
-     * project first and then run the clone flow over what came back - which is a repository
-     * with no revisions in it, so the copy that landed was a `.lore` directory and nothing
-     * else, reported to the author as "this is not a NarraLeaf project" over a folder they
-     * could not clone into a second time. It also left the project it had registered on the
-     * server, empty, for somebody to clear up by hand.
-     *
-     * So the project is made here, by the wizard that makes every other project, and the
-     * server is what happens to it afterwards. Nothing is registered until there is
-     * something to register, and a wizard closed without finishing leaves the server exactly
-     * as it was.
-     *
-     * **A project that was written and not sent is still the author's project**, so a
-     * refusal here does not throw it away and does not pretend it did not happen: it is
-     * named, it is on disk, and it opens from the dialog that says so. Connecting it to a
-     * server is then the version rail's "Change server", which is the same act with the
-     * project in front of them.
-     */
-    const newProject = useCallback(async () => {
-        if (session === null) return;
-        setCreating(true);
-        setUnsent(null);
-        try {
-            const made = await getInterface().app.launchProjectWizard({
-                publishTo: { remoteOrigin: session.remoteOrigin, server: serverDisplayName(session) },
-            }).catch(() => null);
-            // Cancelled, or a wizard that never opened. Neither is an error to report: the
-            // author is looking at the list they started from.
-            if (!made?.success || !made.data?.created) return;
+    /** A project picked from the to-dos or the active list: open the copy here, or ask to clone. */
+    const pickProject = useCallback((project: VcsServerProject) => {
+        const local = localCopyOf(project, repositories);
+        if (local !== null) {
+            openProject(local.path);
+            return;
+        }
+        // Nothing has been sent, so there is nothing to clone: its page says so.
+        if (isEmptyOnServer(project)) {
+            setOpened(project.id);
+            return;
+        }
+        setCloning(project);
+    }, [repositories, openProject]);
 
-            const { projectPath, projectName, appId } = made.data;
-            const name = (projectName ?? "").trim();
-            // **The app id, not the name.** A repository is addressed as
-            // `lore://host:port/<name>`, which has no room for a space, and a server refuses
-            // one that carries anything but letters, digits and separators - so a project
-            // called "My Game" would be refused and one called in Chinese would be refused
-            // twice over. The app id is lowercase letters, digits and hyphens, with dots only
-            // between the parts of a reverse-domain id, by construction - all of which a
-            // repository name may carry. It is required, and it is already what this project
-            // is called wherever a machine has to say it. The review page names it, so it is
-            // not a substitution made behind the author.
-            const repository = (appId ?? "").trim();
-            const sent = repository === "" ? null : await getInterface().vcs
-                .publishProject(projectPath, session.remoteOrigin, repository)
-                .catch(() => null);
-            if (sent !== null && sent.success && sent.data.ok) {
-                openProject(projectPath);
+    // Open the project a link named, once its server is one this installation is signed in to.
+    const following = useRef(false);
+    useEffect(() => {
+        if (linked === null || following.current) return;
+        const held = heldAt(servers, linked.host);
+        if (held === undefined) return;
+        following.current = true;
+        pickServer(held.remoteOrigin);
+        void (async () => {
+            const [listed, local] = await Promise.all([
+                listProjects(held.remoteOrigin),
+                getInterface().vcs.listLocalRepositories().catch(() => null),
+            ]);
+            following.current = false;
+            setLinked(null);
+            if (!listed.ok) {
+                setOperationError(t(SERVER_PROBLEM_KEYS[serverProblemFromTeam(listed.problem).kind]));
                 return;
             }
-            setUnsent({
-                name,
-                path: projectPath,
-                // The server's coded refusal where there is one, and the backend's own
-                // sentence where the call threw - connecting and sending refuse that way,
-                // and what they say names the remedy.
-                problem: sent !== null && sent.success && !sent.data.ok ? sent.data.problem.kind : null,
-                detail: sent === null || sent.success ? "" : sent.error ?? "",
-            });
-        } finally {
-            setCreating(false);
-        }
-    }, [session, openProject]);
+            const found = listed.value.projects.find(entry => entry.id.toLowerCase() === linked.project.toLowerCase());
+            if (found === undefined) {
+                setOperationError(t("launcher.servers.linkNotFound", { server: serverDisplayName(held) }));
+                return;
+            }
+            const copy = localCopyOf(found, local?.success ? local.data.repositories : []);
+            if (copy !== null) {
+                openProject(copy.path);
+                return;
+            }
+            const [titled] = await withProjectTitles(held.remoteOrigin, [found]);
+            if (isEmptyOnServer(found)) setOperationError(t("launcher.servers.linkEmpty", { name: projectTitle(titled ?? found) }));
+            else setCloning(titled ?? found);
+        })();
+    }, [linked, servers, pickServer, openProject, t]);
+
+    const newProject = useCallback(async () => {
+        if (session !== null) await makeProject(session);
+    }, [session, makeProject]);
 
     /**
      * Take one project off this server's list, and put the list back without it.
@@ -343,144 +468,163 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
         return null;
     }
 
+    // ❗ One dialog for both branches below, at the same place in the tree. It used to be mounted
+    // inside each branch, so adding the first server - which turns the empty tab into the list -
+    // unmounted the dialog on its last step and mounted a fresh one on the empty address step.
+    const addModal = adding ? (
+        <AddServerModal
+            onAdded={serverAdded}
+            onClose={() => {
+                setAdding(false);
+                setPrefill(undefined);
+                // Closed without signing in to the server the link is for: the link is let go. Closed
+                // on its last step, the server is on the list by now and the link is being followed.
+                if (linked !== null && heldAt(servers, linked.host) === undefined) setLinked(null);
+            }}
+            initialAddress={prefill}
+            signInWithPassword={signInWithPassword}
+            signInWithBrowser={signInWithBrowser}
+        />
+    ) : null;
+
     // Nothing has been added yet, and there is one thing to do about that. Drawn as the
     // whole tab rather than as two empty columns: an empty list beside an empty pane says
     // the same thing twice and offers it once.
     if (servers.length === 0) {
         return (
+            <>
+            {addModal}
             <div className="h-full w-full" data-servers-tab="empty">
-                {adding && (
-                    <AddServerModal
-                        onAdded={serverAdded}
-                        onClose={() => setAdding(false)}
-                        signInWithPassword={signInWithPassword}
-                    />
-                )}
                 <EmptyState
                     className="h-full"
                     icon={<Server className="h-8 w-8" />}
                     title={t("launcher.servers.empty.title")}
                     description={t("launcher.servers.empty.description")}
                     action={(
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => setAdding(true)}
-                            data-servers-action="manage"
-                        >
-                            {t("launcher.servers.empty.action")}
-                        </Button>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => setAdding(true)}
+                                data-servers-action="manage"
+                            >
+                                {t("launcher.servers.empty.action")}
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                data-servers-action="guide"
+                                onClick={() => void getInterface().app
+                                    .openExternal(docsUrl("/docs/studio/team/deploy", locale))
+                                    .catch(() => undefined)}
+                            >
+                                {t("launcher.servers.empty.guide")}
+                            </Button>
+                        </div>
                     )}
                 />
             </div>
+            </>
         );
     }
 
     return (
+        <>
+        {addModal}
         <div className="flex h-full w-full min-h-0 flex-col pt-4 px-6 pb-6" data-servers-tab="list">
-            {adding && (
-                <AddServerModal
-                    onAdded={serverAdded}
-                    onClose={() => setAdding(false)}
-                    signInWithPassword={signInWithPassword}
-                />
-            )}
+            {operationError && <p className="mb-2 text-xs text-danger" role="alert">{operationError}</p>}
 
-            {/* Drawn only where there is something to choose between, which is the reading
-                the wizard's picker already takes. One server is not a choice, and a strip of
-                one is a second copy of the name in the heading below it. */}
-            {servers.length > 1 && (
-                <div className="mb-2 flex shrink-0 flex-wrap gap-1" data-servers-strip>
-                    {servers.map(entry => (
-                        <ServerRow
-                            key={entry.remoteOrigin}
-                            session={entry}
-                            size="sm"
-                            compact
-                            chosen={chosen === entry.remoteOrigin}
-                            onChoose={() => setChosen(entry.remoteOrigin)}
-                            data-server-choice={entry.remoteOrigin}
-                        />
-                    ))}
-                </div>
-            )}
-
-            {session !== null && (
-                <ServerHeading
+            <ServerHeading
                     session={session}
-                    // With one server the strip is not drawn, so this heading is the element
-                    // that stands for that choice. With several the strip carries them and
-                    // this must not be a second copy of one of them.
-                    marked={servers.length === 1}
-                    action={current === "projects" && openedProject === null ? (
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            className="shrink-0"
-                            disabled={creating}
-                            onClick={() => void newProject()}
-                            data-servers-action="new-project"
-                        >
-                            {t("launcher.servers.newProject")}
-                        </Button>
-                    ) : null}
+                    action={(
+                        <div className="flex shrink-0 items-center gap-2">
+                            {/* The servers signed in to and adding another, as a menu: choosing one
+                                of a few is not worth the screen. With one server there is nothing
+                                to choose, so the button adds. */}
+                            <IconButton
+                                size="sm"
+                                variant="ghost"
+                                className={cn("shrink-0", switcher !== null && "bg-fill text-fg")}
+                                onClick={event => {
+                                    if (servers.length === 1) {
+                                        setAdding(true);
+                                        return;
+                                    }
+                                    const rect = event.currentTarget.getBoundingClientRect();
+                                    setSwitcher({ x: Math.max(8, rect.right - SWITCHER_WIDTH), y: rect.bottom + 4 });
+                                }}
+                                aria-haspopup={servers.length > 1 ? "menu" : undefined}
+                                data-servers-action={servers.length > 1 ? "switch" : "manage"}
+                                data-tip={t(servers.length > 1 ? "launcher.servers.switch" : "launcher.servers.manage")}
+                                aria-label={t(servers.length > 1 ? "launcher.servers.switch" : "launcher.servers.manage")}
+                            >
+                                {servers.length > 1 ? <Server className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                            </IconButton>
+                            {current !== "people" && openedProject === null && (
+                                <Button
+                                    size="sm"
+                                    variant="primary"
+                                    className="shrink-0"
+                                    // A server that did not answer the list will not take a project
+                                    // either, so the button waits for the list to arrive.
+                                    disabled={creating || projects === null || problem !== null}
+                                    onClick={() => void newProject()}
+                                    data-servers-action="new-project"
+                                >
+                                    {t("launcher.servers.newProject")}
+                                </Button>
+                            )}
+                        </div>
+                    )}
+                />
+            {switcher !== null && (
+                <ContextMenu
+                    items={[
+                        ...servers.map(entry => ({
+                            id: entry.remoteOrigin,
+                            // Two servers of one name are told apart by their address.
+                            label: servers.some(other => other !== entry && serverDisplayName(other) === serverDisplayName(entry))
+                                ? `${serverDisplayName(entry)} (${serverAddress(entry)})`
+                                : serverDisplayName(entry),
+                            tooltip: `${serverAddress(entry)} · ${entry.account.displayName}`,
+                            icon: entry.remoteOrigin === session?.remoteOrigin ? <Check className="h-4 w-4 text-primary" /> : undefined,
+                            onClick: () => pickServer(entry.remoteOrigin),
+                        })),
+                        { separator: true as const, id: "sep" },
+                        { id: "add-server", label: t("launcher.servers.manage"), icon: <Plus className="h-4 w-4" />, onClick: () => setAdding(true) },
+                    ]}
+                    iconsEnabled
+                    position={switcher}
+                    onClose={() => setSwitcher(null)}
                 />
             )}
 
-            {/* The two views, and the one act that is not about either of them. The rule
-                under this row is the only line across the screen: everything above it says
-                which server and which view, everything below it is that view. */}
+            {/* The views of the server. The rule under this row is the only line across the
+                screen: everything above it says which server and which view, everything below
+                it is that view. */}
             <div
                 className="mb-3 flex shrink-0 items-center gap-2 border-b border-edge"
                 data-servers-views
             >
-                {session !== null && canMembers ? (
+                {views.length > 1 && (
                     <TabStrip
                         size="sm"
                         className="min-w-0 flex-1 border-b-0"
                         activeId={current}
                         onChange={id => setView(id as ServersView)}
-                        tabs={[
-                            {
-                                id: "projects",
-                                // The attribute rides on the label rather than on the tab,
-                                // which is the shared component's own element: a script that
-                                // clicks it clicks the tab, because that is where the click
-                                // lands anyway.
-                                label: (
-                                    <span data-servers-action="projects">
-                                        {t("launcher.servers.tabs.projects")}
-                                    </span>
-                                ),
-                            },
-                            {
-                                id: "people",
-                                label: (
-                                    <span data-servers-action="people">
-                                        {t("launcher.servers.people.title")}
-                                    </span>
-                                ),
-                            },
-                        ]}
+                        // The attribute rides on the label rather than on the tab, which is
+                        // the shared component's own element: a script that clicks it clicks
+                        // the tab, because that is where the click lands anyway.
+                        tabs={views.map(id => ({
+                            id,
+                            label: (
+                                <span data-servers-action={id}>
+                                    {t(VIEW_LABELS[id])}
+                                </span>
+                            ),
+                        }))}
                     />
-                ) : (
-                    <div className="min-h-7 flex-1" />
                 )}
-                {/* An icon, and a server rather than a plus: beside "New Project" a plus
-                    reads as a second way to make one. Adding a server is rare once there is
-                    one, and it is the only thing here that is not about the server being
-                    read, so it sits at the end of the rule rather than beside the heading. */}
-                <IconButton
-                    size="sm"
-                    variant="ghost"
-                    className="shrink-0"
-                    onClick={() => setAdding(true)}
-                    data-servers-action="manage"
-                    data-tip={t("launcher.servers.manage")}
-                    aria-label={t("launcher.servers.manage")}
-                >
-                    <Server className="h-4 w-4" />
-                </IconButton>
             </div>
 
             {/* One region, three views, one of them on screen. The two that are not are put
@@ -488,10 +632,8 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
                 was left at, and the roster read once for this visit rather than again for
                 every project somebody looks at. */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                {session === null ? (
-                    <EmptyState className="flex-1" title={t("launcher.servers.choose")} />
-                ) : (
-                    <>
+                {session !== null && (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                         {canMembers && (
                             <div className={cn(
                                 "flex min-h-0 flex-1 flex-col",
@@ -500,17 +642,34 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
                                 <ServerPeople remoteOrigin={session.remoteOrigin} />
                             </div>
                         )}
+                        {peopleMode && current === "todos" && openedProject === null && (
+                            <ServerTodos
+                                session={session}
+                                projects={projects}
+                                repositories={repositories}
+                                onPick={pickProject}
+                            />
+                        )}
+                        {peopleMode && current === "active" && openedProject === null && (
+                            <ServerActiveProjects
+                                session={session}
+                                projects={projects}
+                                reading={reading}
+                                repositories={repositories}
+                                canSeeClients={canClients}
+                                onPick={pickProject}
+                            />
+                        )}
                         {openedProject !== null && (
                             <div className={cn(
                                 "flex min-h-0 flex-1 flex-col",
-                                current !== "projects" && "hidden",
+                                current === "people" && "hidden",
                             )}>
                                 <ServerProjectDetailView
                                     remoteOrigin={session.remoteOrigin}
                                     project={openedProject}
                                     server={serverDisplayName(session)}
                                     account={session.account}
-                                    localPath={localCopyOf(openedProject, repositories)?.path ?? null}
                                     canDetail={canDetail}
                                     canHistory={canHistory}
                                     onBack={() => setOpened(null)}
@@ -522,47 +681,44 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
                                             project={openedProject}
                                             local={localCopyOf(openedProject, repositories)}
                                             onOpen={openProject}
-                                            onGet={remote => void getProject(remote)}
+                                            onGet={project => void getProject(project)}
                                         />
                                     )}
                                 />
                             </div>
                         )}
-                        <div className={cn(
-                            "flex min-h-0 flex-1 flex-col",
-                            (current !== "projects" || openedProject !== null) && "hidden",
-                        )}>
-                            {/* Above the list rather than under a project, because somebody
-                                typing four digits does not know which project the room is
-                                about - not having to know is the whole of what a passcode
-                                buys them. See `ServerLiveSessions`. */}
-                            <JoinByPasscode
-                                remoteOrigin={session.remoteOrigin}
-                                projects={projects ?? []}
-                                repositories={repositories}
-                            />
-                            <ProjectList
-                                projects={projects}
-                                problem={problem}
-                                reading={reading}
-                                repositories={repositories}
-                                account={session.account}
-                                onSelect={setOpened}
-                            />
-                        </div>
-                    </>
+                        {/* The catalogue lives on the home list under the default placement. */}
+                        {!peopleMode && (
+                            <div className={cn(
+                                "flex min-h-0 flex-1 flex-col",
+                                (current !== "projects" || openedProject !== null) && "hidden",
+                            )}>
+                                <ProjectList
+                                    projects={projects}
+                                    problem={problem}
+                                    reading={reading}
+                                    repositories={repositories}
+                                    account={session.account}
+                                    onSelect={setOpened}
+                                />
+                            </div>
+                        )}
+                    </div>
                 )}
             </div>
 
-            {unsent !== null && session !== null && (
-                <UnsentProjectDialog
-                    project={unsent}
+            {unsentDialog}
+
+            {cloning !== null && session !== null && (
+                <CloneProjectDialog
+                    project={cloning}
                     server={serverDisplayName(session)}
-                    onOpen={() => openProject(unsent.path)}
-                    onClose={() => setUnsent(null)}
+                    onClone={project => void getProject(project)}
+                    onClose={() => setCloning(null)}
                 />
             )}
         </div>
+        </>
     );
 }
 
@@ -571,43 +727,56 @@ export function ServersTab({ onForget }: ServersTabProps = {}) {
  *
  * It used to be the shared {@link ServerRow}, drawn as a button and then told not to look
  * like one (`px-0 hover:bg-transparent`). That component exists so that *lists* of servers
- * read alike in Settings, in the wizard and in the strip above; a page heading is not one of
+ * read alike in Settings and in the wizard; a page heading is not one of
  * those, and dressing it as a row put a target at the top of the screen that answers nothing.
  * So the order the row reads in is kept - the name, then the address, then whose account this
  * is - and the identity comes from the same two functions, but the element is text.
  */
+const VIEW_LABELS: Record<ServersView, TranslationKey> = {
+    projects: "launcher.servers.tabs.projects",
+    people: "launcher.servers.people.title",
+    todos: "launcher.servers.tabs.todos",
+    active: "launcher.servers.tabs.active",
+};
+
+/** Room the menu of servers is given to the left of its button. */
+const SWITCHER_WIDTH = 288;
+
 function ServerHeading({
     session,
-    marked,
     action,
 }: {
-    session: VcsServerSession;
-    /** Whether this heading is the element standing for the choice of server. */
-    marked: boolean;
-    /** The one primary control of the view on screen, or nothing where the view has none. */
+    /** The server on screen, or null until one has been chosen. */
+    session: VcsServerSession | null;
+    /** The controls at the heading's right. */
     action: ReactNode;
 }) {
-    const name = serverDisplayName(session);
-    const host = serverHost(session.remoteOrigin);
+    const { t } = useTranslation();
+    const name = session === null ? null : serverDisplayName(session);
+    const host = session === null ? null : serverAddress(session);
 
     return (
         <div
             className="mb-2 flex shrink-0 items-center gap-3"
-            data-server-choice={marked ? session.remoteOrigin : undefined}
+            data-server-heading={session?.remoteOrigin}
         >
             <div className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-fg" data-tip={session.authUrl}>
-                    {name}
-                </span>
-                <span className="flex gap-3 text-2xs text-fg-subtle">
-                    {/* The address is what every project remote and stored session is keyed
-                        on, so it stays; it is only dropped where a server that gave no name
-                        would have it printed twice. */}
-                    {name !== host && <span className="min-w-0 truncate">{host}</span>}
-                    <span className="min-w-0 truncate" data-tip={session.account.identity}>
-                        {session.account.displayName}
-                    </span>
-                </span>
+                {session !== null && (
+                    <>
+                        <span className="block truncate text-sm text-fg" data-tip={session.authUrl}>
+                            {name}
+                        </span>
+                        <span className="flex gap-3 text-2xs text-fg-subtle">
+                            {/* The address a teammate adds this server by, there to be read out
+                                or copied; dropped where a server that gave no name would have it
+                                printed twice. */}
+                            {name !== host && <span className="nl-selectable-text min-w-0 truncate">{host}</span>}
+                            <span className="min-w-0 truncate" data-tip={session.account.identity}>
+                                {session.account.displayName}
+                            </span>
+                        </span>
+                    </>
+                )}
             </div>
             {action}
         </div>
@@ -638,7 +807,7 @@ function ProjectList({
         <div className="min-h-0 flex-1 overflow-y-auto">
             {reading && <p className="px-3 py-2 text-xs text-fg-subtle">{t("launcher.servers.loading")}</p>}
             {!reading && problem !== null && (
-                <p className="px-3 py-2 text-xs text-danger">{t(problem)}</p>
+                <ServerProblemState problem={problem} />
             )}
             {!reading && problem === null && projects?.length === 0 && (
                 <p className="px-3 py-2 text-xs text-fg-subtle">{t("launcher.servers.noProjects")}</p>
@@ -713,7 +882,7 @@ function ProjectRow({
             )}
         >
             <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-fg">{project.name}</span>
+                <span className="block truncate text-sm text-fg">{projectTitle(project)}</span>
                 {said && (
                     <span className="flex gap-2 text-xs text-fg-subtle">
                         {project.description !== "" && (
@@ -738,166 +907,5 @@ function ProjectRow({
             </span>
             <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-fg-subtle" />
         </button>
-    );
-}
-
-/**
- * Open the copy that is here, or fetch one.
- *
- * **One control, two words.** Either this machine already has the project, in which case
- * there is a folder to open, or it does not, in which case there is a copy to fetch; it is
- * the same act at the same level either way, and it was drawn at two different weights -
- * filled for Open, ghost for Get - which made the answer to "is this already here" a
- * difference in how loud a button is. It is now one button with one appearance, and the
- * only thing that changes is what it says.
- *
- * It is the primary control of the page it sits on, and the only one: the heading above
- * gives up its own while a project is open.
- */
-function ProjectAction({
-    project,
-    local,
-    onOpen,
-    onGet,
-}: {
-    project: VcsServerProject;
-    local: VcsLocalRepository | null;
-    onOpen: (projectPath: string) => void;
-    onGet: (remote: string) => void;
-}) {
-    const { t } = useTranslation();
-
-    // Nothing has been sent to this project, so there is nothing to fetch. Drawn as no
-    // control rather than as a refused one: the page below says what is there, and a
-    // button that reports "this is not a NarraLeaf project" over a folder it has just
-    // filled is the failure this replaced. A copy already on this machine still opens.
-    if (local === null && isEmptyOnServer(project)) {
-        return null;
-    }
-
-    return (
-        <Button
-            size="sm"
-            variant="primary"
-            className="shrink-0"
-            onClick={() => (local !== null ? onOpen(local.path) : onGet(project.remote))}
-            data-project-action={local !== null ? "open" : "get"}
-            data-tip={local?.path}
-        >
-            {t(local !== null ? "launcher.servers.open" : "launcher.servers.get")}
-        </Button>
-    );
-}
-
-/**
- * When the last version was recorded and by whom, or nothing at all.
- *
- * **A server that has not read the repository sends `history: {}`** - an object with no
- * facts in it - and one older than the claim sends nothing; both mean the same thing, and
- * neither means a project with no versions. So the line is written from what is there:
- * absent means silence, never "0 versions", never "never", and never a date in 1970. The
- * time is what the line is about, so a server that named an author and no time still gets
- * silence rather than half a sentence.
- */
-function lastVersionLine(
-    project: VcsServerProject,
-    account: VcsServerSession["account"],
-    t: ReturnType<typeof useTranslation>["t"],
-    formatDate: ReturnType<typeof useTranslation>["formatDate"],
-): string | null {
-    const at = project.history?.lastAt;
-    if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return null;
-    const date = formatDate(at, { year: "numeric", month: "short", day: "numeric" });
-    // The rule the project's own page draws its author by: a version a sync merged before the
-    // author's name was put on such merges records an account id, which is this installation's own
-    // name when it is this account and nobody's otherwise.
-    const by = revisionAuthorLabel(project.history?.lastBy, account);
-    return by
-        ? t("launcher.servers.lastVersionBy", { date, name: by })
-        : t("launcher.servers.lastVersion", { date });
-}
-
-/**
- * A project that was written on this disk and that its server would not take.
- *
- * Held rather than dropped, because the two halves of the act came apart and only one of
- * them failed: the project exists, it is complete, and it is under version control. What
- * is missing is the connection to the server, which is a thing the workspace can do with
- * the project in front of the author.
- */
-interface UnsentProject {
-    /** What the project is called, as it was named in the wizard. */
-    name: string;
-    /** Where it was written. */
-    path: string;
-    /** The server's coded refusal, when the server gave one. */
-    problem: VcsServerProjectsProblem["kind"] | null;
-    /** The backend's own sentence, when connecting or sending threw one. */
-    detail: string;
-}
-
-/**
- * Say that a project was made and not sent, and offer the one thing left to do about it.
- *
- * **It opens the project.** Everything about the failure that the author can act on is in
- * the workspace: the version rail is where a project is pointed at a server, and it is the
- * same three steps this just tried, with the state visible. A dialog that only apologised
- * would leave a finished project on disk that nothing in Studio had a way back to.
- *
- * The reason is drawn where there is one to draw. A server that refused says so in the
- * reader's language through the shared table; a call that threw carries the backend's own
- * sentence, which names the remedy and is passed on the way the version rail passes it.
- */
-function UnsentProjectDialog({
-    project,
-    server,
-    onOpen,
-    onClose,
-}: {
-    project: UnsentProject;
-    server: string;
-    onOpen: () => void;
-    onClose: () => void;
-}) {
-    const { t } = useTranslation();
-    const reason = project.problem === null ? "" : t(SERVER_PROBLEM_KEYS[project.problem]);
-
-    return (
-        <Modal
-            isOpen
-            onClose={onClose}
-            title={t("launcher.servers.unsent.title")}
-            size="sm"
-            footer={(
-                <div className="flex items-center justify-end gap-2">
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className={dialogFooterButtonClass({ variant: "secondary" })}
-                    >
-                        {t("launcher.servers.unsent.close")}
-                    </button>
-                    <button
-                        type="button"
-                        onClick={onOpen}
-                        data-servers-action="open-unsent"
-                        className={dialogFooterButtonClass({ variant: "primary" })}
-                    >
-                        {t("launcher.servers.unsent.open")}
-                    </button>
-                </div>
-            )}
-        >
-            <div className="space-y-2">
-                <p className="text-sm text-fg">
-                    {t("launcher.servers.unsent.message", { name: project.name, server })}
-                </p>
-                {reason !== "" && <p className="text-xs text-fg-muted">{reason}</p>}
-                {project.detail !== "" && (
-                    <p className="break-words text-xs text-fg-muted">{project.detail}</p>
-                )}
-                <p className="break-all text-2xs text-fg-subtle">{project.path}</p>
-            </div>
-        </Modal>
     );
 }

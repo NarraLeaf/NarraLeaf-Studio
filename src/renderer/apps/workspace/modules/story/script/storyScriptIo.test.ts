@@ -1,13 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { StoryScene } from "@shared/types/story";
 import type { StoryScriptScenePlan } from "@/lib/story/script/storyScriptTypes";
-import { applyStoryScriptScenes, storyScriptUndoCoverage } from "./storyScriptIo";
+import { Character } from "@/lib/workspace/services/character/Character";
+import { CharacterProfile } from "@/lib/workspace/services/character/CharacterProfile";
+import { applyStoryScriptScenes, createStoryScriptSpeakerResolver } from "./storyScriptIo";
 
-/**
- * The two decisions the import flow makes *after* the plan exists, extracted from the hook because
- * both of them were wrong in a way no type could catch: one claimed a whole import was unundoable
- * when a single scene was, and the other assumed a batch either fully lands or fully does not.
- */
+function castMember(id: string, name: string, ...aliases: string[]): Character {
+    const profile = CharacterProfile.create(id, name);
+    aliases.forEach(alias => profile.addNickname(alias));
+    return Character.fromJSON({ profile: profile.toJSON() });
+}
+
+/** 饼姐 is one character's alias, 小编 two characters', and 主编 one's alias and another's name. */
+const ALIASED_CAST = [castMember("editor", "责编", "饼姐", "小编", "主编"), castMember("intern", "实习生", "小编"), castMember("chief", "主编")];
+
+describe("a speaker label changed in the file", () => {
+    it("binds to a name, then to an alias one character has, and to nobody by a shared one", () => {
+        const resolve = createStoryScriptSpeakerResolver(ALIASED_CAST);
+        expect(resolve(" 饼姐 ")).toEqual({ characterId: "editor" });
+        expect(resolve("主编")).toEqual({ characterId: "chief" });
+        expect(resolve("小编")).toEqual({ speakerName: "小编" });
+        expect(resolve("路人")).toEqual({ speakerName: "路人" });
+    });
+});
 
 function scenePlan(sceneId: string): StoryScriptScenePlan {
     const scene: StoryScene = { id: sceneId, name: sceneId, runtimeName: sceneId, rootBlockIds: [], blocks: {} };
@@ -46,19 +61,5 @@ describe("story script apply", () => {
 
         expect(result.applied).toHaveLength(3);
         expect(result.failed).toBeUndefined();
-    });
-});
-
-describe("story script undo coverage", () => {
-    it("is partial when only some of the scenes have an editor that can undo them", () => {
-        expect(storyScriptUndoCoverage(SCENES, sceneId => sceneId === "a")).toEqual({ coverage: "partial", unundoable: 2 });
-        expect(storyScriptUndoCoverage(SCENES, sceneId => sceneId !== "a")).toEqual({ coverage: "partial", unundoable: 1 });
-    });
-
-    it("is all or none only when it really is", () => {
-        expect(storyScriptUndoCoverage(SCENES, () => true)).toEqual({ coverage: "all", unundoable: 0 });
-        expect(storyScriptUndoCoverage(SCENES, () => false)).toEqual({ coverage: "none", unundoable: 3 });
-        // Nothing to write is nothing to warn about.
-        expect(storyScriptUndoCoverage([], () => false)).toEqual({ coverage: "all", unundoable: 0 });
     });
 });

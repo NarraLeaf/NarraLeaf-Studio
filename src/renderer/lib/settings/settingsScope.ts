@@ -5,6 +5,7 @@ import {
     isProtectedStateKey,
     isWorkspaceLayoutKey,
     NON_REGISTRY_PREFERENCE_KEYS,
+    SERVER_WITHHELD_PREFERENCE_KEYS,
     UNEXPORTED_PREFERENCE_KEYS,
 } from "@shared/constants/settingsScopes";
 import type { SettingsValueSpec } from "@shared/utils/settingsDocument";
@@ -56,6 +57,43 @@ export function preferenceKeys(): string[] {
 export function exportablePreferenceKeys(): string[] {
     const excluded = new Set(UNEXPORTED_PREFERENCE_KEYS);
     return preferenceKeys().filter(key => !excluded.has(key));
+}
+
+/**
+ * Where a settings document came from, which decides how far it is believed.
+ *
+ * `file` is one the author picked from their own disk. `server` is one a Team server handed
+ * back: written by whoever runs that server, and applied with one press.
+ */
+export type SettingsDocumentSource = "file" | "server";
+
+/** The settings pane whose every row says where Studio downloads from, or through what. */
+const NETWORK_CATEGORY = "network";
+
+/**
+ * The preference keys an import from this source reports and does not write.
+ *
+ * From anywhere: the keys an export leaves out. A document carrying one was not written by an
+ * export, and what they hold - this machine's wallpaper, the name on the author's commits, the
+ * id a server tells this installation from another by - is not a document's to set.
+ *
+ * From a server, also where downloads come from. See `SERVER_WITHHELD_PREFERENCE_KEYS` for why;
+ * the registry is read as well as that list, so that a mirror added to the network pane later
+ * is held back without anybody remembering to name it.
+ */
+export function importWithheldKeys(source: SettingsDocumentSource): string[] {
+    const keys = new Set<string>(UNEXPORTED_PREFERENCE_KEYS);
+    if (source === "server") {
+        for (const key of SERVER_WITHHELD_PREFERENCE_KEYS) {
+            keys.add(key);
+        }
+        for (const setting of getAllAppSettings()) {
+            if (setting.category === NETWORK_CATEGORY || setting.type === SettingValueType.Source) {
+                keys.add(setting.key);
+            }
+        }
+    }
+    return [...keys];
 }
 
 /** Preference keys in one settings category, for the per-category reset. */

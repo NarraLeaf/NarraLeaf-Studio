@@ -15,6 +15,7 @@ import {
     STORY_FONT_SIZE_STEP_MIN,
     STORY_TEXT_EMPHASIS_VALUES,
 } from "@shared/utils/storyTextMarks";
+import { popoverTopFor } from "./popoverPlacement";
 
 /**
  * One sample character wearing one of the marks, drawn with the very class the row uses so what the
@@ -130,7 +131,7 @@ export function TypePopover(props: {
     };
 
     const view = doc.defaultView ?? window;
-    const top = Math.min(props.anchor.bottom + 6, view.innerHeight - (props.omitSpeed ? 160 : 220));
+    const top = popoverTopFor(props.anchor, props.omitSpeed ? 160 : 220, view.innerHeight);
     const left = Math.min(props.anchor.left, view.innerWidth - 236);
 
     return createPortal(
@@ -141,7 +142,7 @@ export function TypePopover(props: {
             onMouseDown={event => event.stopPropagation()}
             onKeyDown={keepStoryKeysInPopover}
         >
-            <div className="text-2xs font-medium tracking-wide text-fg-muted">{t("story.textType.emphasis")}</div>
+            <div className="text-2xs text-fg-muted">{t("story.textType.emphasis")}</div>
             <TooltipGroup className="mt-1 flex items-center gap-1">
                 <ToolbarButton
                     size="xs"
@@ -177,7 +178,7 @@ export function TypePopover(props: {
                 ))}
             </TooltipGroup>
 
-            <div className="mt-2 text-2xs font-medium tracking-wide text-fg-muted">{t("story.textType.size")}</div>
+            <div className="mt-2 text-2xs text-fg-muted">{t("story.textType.size")}</div>
             <TooltipGroup className="mt-1 flex items-center gap-1">
                 <ToolbarButton
                     size="xs"
@@ -209,7 +210,7 @@ export function TypePopover(props: {
 
             {props.omitSpeed ? null : (
                 <>
-                    <div className="mt-2 text-2xs font-medium tracking-wide text-fg-muted">{t("story.textType.speed")}</div>
+                    <div className="mt-2 text-2xs text-fg-muted">{t("story.textType.speed")}</div>
                     <div className="mt-1 flex items-center gap-1.5">
                         <Input
                             size="sm"

@@ -8,6 +8,7 @@ export const saveSchema = {
         defaultPlaceholder: "既定値",
         add: "項目を追加",
         remove: "項目を削除",
+        removeArmed: "もう一度クリックすると削除する",
         newName: "項目",
     },
 } as const;

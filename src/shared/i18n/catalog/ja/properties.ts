@@ -2,6 +2,8 @@ import type { LocaleNamespace } from "../types";
 
 export const properties = {
     saving: "保存している…",
+    saveFailed: "変更を保存できなかった",
+    nameRequired: "名前は空にできない",
     preview: "プレビュー",
     select: "選択",
     panel: {
@@ -12,6 +14,10 @@ export const properties = {
         scene: "シーン",
         component: "コンポーネント",
         character: "キャラクター",
+        elements: {
+            one: "{count} 個の要素",
+            other: "{count} 個の要素",
+        },
     },
     scene: {
         title: "インターフェースのプロパティ",
@@ -62,16 +68,26 @@ export const properties = {
         size: "大きさ",
         position: "位置",
         rotation: "回転",
-        appearance: "外観",
         width: "幅",
         height: "高さ",
         lockAspect: "縦横比を固定",
         unlockAspect: "縦横比の固定を解除",
         resetRotation: "回転をリセット",
-        toggleVisibility: "表示を切り替え",
+        hideInGame: "ゲーム内で非表示にする",
+        showInGame: "ゲーム内で表示する",
+        mixed: "混在",
+        opacity: "不透明度",
         animation: "アニメーション",
         uiElement: "UI 要素",
         linkedComponent: "リンクされたコンポーネント",
+        fixed: "固定",
+        hug: "内容に合わせる",
+        fill: "コンテナを埋める",
+        sizingMode: "サイズモード",
+        positioning: "配置方法",
+        positioningTip: "自動レイアウトでは親のフローに従います。絶対配置はフローから外れ、X と Y で位置を指定します。",
+        positioningAuto: "自動レイアウト",
+        positioningAbsolute: "絶対配置",
     },
     navigation: {
         title: "ナビゲーション",
@@ -114,6 +130,7 @@ export const properties = {
         none: "音楽なし",
         keep: "今の音楽のまま",
         silent: "音楽なし",
+        choose: "選択",
         choosePage: "ページの音楽を選ぶ",
         chooseScene: "シーンの音楽を選ぶ",
         missing: "音楽が見つからない",
@@ -132,7 +149,8 @@ export const properties = {
     linkedComponent: {
         missing: "コンポーネントが見つからない",
         info: "リンクされたインスタンス。リンクを外すまで、変えられるのはパラメータと位置、大きさ、回転だけ",
-        reveal: "コンポーネントライブラリで表示",
+        reveal: "ライブラリで表示",
+        open: "開く",
     },
     componentParams: {
         title: "パラメータ",
@@ -226,6 +244,14 @@ export const properties = {
             stretch: "引き伸ばし",
             crop: "切り抜き",
             tile: "タイル",
+            nineSlice: "9 スライス",
+        },
+        slice: {
+            label: "スライス",
+            top: "上",
+            right: "右",
+            bottom: "下",
+            left: "左",
         },
     },
     menu: {

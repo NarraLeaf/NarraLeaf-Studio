@@ -1,4 +1,6 @@
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
+import { focusDetachedWindow } from "@/lib/components/layout";
+import { isEditorDetached, releaseDetachedEditor } from "@/apps/workspace/detached/detachedEditors";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import type { UIGraphService } from "@/lib/workspace/services/ui-editor/UIGraphService";
@@ -47,6 +49,15 @@ export function revealAgentWrite(context: WorkspaceContext, target: AgentWriteTa
     const editor = context.services.get<UIService>(Services.UI).editor;
     const activate = !authorIsTyping();
     const show = (tabId: string, open: () => void) => {
+        // An interface editor may be living in a window of its own, where it has no tab to bring
+        // forward. Follow mode leaves it alone while the author is typing; a log click, which is
+        // intent, raises the window instead of opening a second view onto the surface.
+        if (isEditorDetached(tabId)) {
+            if (!activate || focusDetachedWindow(tabId)) {
+                return;
+            }
+            releaseDetachedEditor(tabId);
+        }
         if (editor.isOpen(tabId)) {
             // Not re-opened: re-opening replaces the tab's payload, which is where it keeps its view.
             if (activate) {

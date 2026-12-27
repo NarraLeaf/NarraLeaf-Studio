@@ -1,5 +1,5 @@
 import os from "os";
-import { Menu, MenuItemConstructorOptions, BrowserWindow, shell } from "electron";
+import { Menu, MenuItemConstructorOptions, BrowserWindow, dialog, shell } from "electron";
 import { BaseApp } from "../baseApp";
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { formatRecentProjectLabel } from "@shared/utils/recentProject";
@@ -18,6 +18,8 @@ import { APP_DISPLAY_NAME } from "@shared/constants/app";
 import { getMainLocale, getMainTranslator } from "../i18n";
 import type { AppWindow } from "./window/appWindow";
 import type { Translator } from "@shared/i18n";
+import { asProjectOpenRefusal, projectOpenRefusalDetailKey } from "@shared/utils/projectOpenRefusal";
+import { requireOpenableFromWorkspace } from "./window/recentProjectGuard";
 
 /**
  * Owns the macOS application menu.
@@ -32,7 +34,7 @@ import type { Translator } from "@shared/i18n";
  */
 export class MenuManager {
     private static readonly DocumentationUrl = "https://www.narraleaf.com/docs/studio";
-    private static readonly FeedbackUrl = "https://go.mewbaka.cn/nl-feed";
+    private static readonly FeedbackUrl = "https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose";
 
     private menu: Menu | null = null;
     /**
@@ -258,9 +260,11 @@ export class MenuManager {
      */
     private buildHomeTemplate(t: Translator["t"], target: AppWindow | null): MenuItemConstructorOptions[] {
         // Menu actions land in a renderer that handles them, and outside the workspace only the
-        // launcher does. With Settings or the project wizard focused the items would silently
-        // no-op, so they grey out instead.
-        const canDispatch = target?.getWindowType() === WindowAppType.Launcher;
+        // launcher does. Before first-run setup is answered even the launcher is still a setup
+        // surface rather than its home screen, so New/Open/Tutorial stay off there too. With
+        // Settings or the project wizard focused the items would silently no-op, so they grey out.
+        const canDispatch = target?.getWindowType() === WindowAppType.Launcher
+            && !this.app.isFirstRunSetupWindow(target);
 
         return [
             this.buildAppMenu(t),
@@ -297,6 +301,15 @@ export class MenuManager {
                 submenu: [
                     // The welcome page is a workspace editor tab; there is nowhere to open it from home.
                     { label: t("menu.help.welcome"), enabled: false },
+                    {
+                        // The tour starts from home: the launcher spotlights Add Project, then
+                        // opens the project wizard and follows the project it creates into the workspace.
+                        label: t("menu.help.tutorial"),
+                        enabled: canDispatch,
+                        click: () => {
+                            this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenTutorial);
+                        },
+                    },
                     { type: "separator" },
                     {
                         label: t("menu.help.docs"),
@@ -400,6 +413,14 @@ export class MenuManager {
                         label: t("menu.help.welcome"),
                         click: () => {
                             this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenWelcome);
+                        },
+                    },
+                    {
+                        // Like Welcome, the renderer resolves this id against the Help group
+                        // (see useMenuActionHandler).
+                        label: t("menu.help.tutorial"),
+                        click: () => {
+                            this.sendActionToFocusedWindow(WorkspaceMenuAction.OpenTutorial);
                         },
                     },
                     { type: "separator" },
@@ -563,7 +584,23 @@ export class MenuManager {
         // project is up, matching the title-bar switcher and the in-app File menu (one gesture must
         // not depend on which copy of the menu the author reached it through). openProject ignores
         // the flag for every other window type, so the launcher still opens alongside as before.
-        void target.getApp().openProject(target, projectPath, { replaceOpener: true }).catch((error) => {
+        void (async () => {
+            // The native copy of the menu reaches main without passing the workspace, so the
+            // refusal is said here, as a sheet on the window it was asked from.
+            await requireOpenableFromWorkspace(target, projectPath);
+            await target.getApp().openProject(target, projectPath, { replaceOpener: true });
+        })().catch((error) => {
+            const refusal = asProjectOpenRefusal((error as { code?: unknown } | null)?.code);
+            if (refusal !== null && !target.isClosed()) {
+                const { t } = getMainTranslator(this.app);
+                void dialog.showMessageBox(target.win, {
+                    type: "warning",
+                    message: t("workspace.shell.projectSwitcher.unavailable.refused"),
+                    detail: t(projectOpenRefusalDetailKey(refusal)),
+                    buttons: [t("common.ok")],
+                });
+                return;
+            }
             this.app.logger.error("Failed to open recent project from menu:", error);
         });
     }

@@ -11,35 +11,29 @@
  */
 export {
     announceClient,
-    closeLiveSession,
     createThread,
     deleteComment,
     dropOverlay,
     editComment,
-    findLiveSessionByCode,
     forgetProject,
+    getProfile,
     getProject,
     getThread,
-    joinLiveSession,
-    leaveLiveSession,
     listClients,
-    listLiveSessions,
     listMembers,
     listOverlay,
     listProjectHistory,
     listProjects,
     listThreads,
-    openLiveSession,
     overlayIsStale,
     putOverlay,
+    readAvatar,
     readClientInstance,
-    readLiveMessage,
-    readLiveSession,
     readOverlayRecord,
+    readProfile,
     readThread,
     replyToThread,
     resolveThread,
-    sayInLiveSession,
     teamCall,
     withdrawClient,
     type MemberListing,
@@ -50,9 +44,5 @@ export {
     type ThreadPage,
     type ThreadWithComments,
 } from "./teamCall";
-export {
-    refuseLiveSessionEntry,
-    type LiveSessionEntryRefusal,
-    type LiveSessionRefusalKey,
-} from "./liveSessionEntry";
-export { useTeamCapability, useTeamConnection, useTeamTopics } from "./useTeam";
+export { useRetryWhenReachable, useTeamCapability, useTeamChanges, useTeamConnection, useTeamTopics } from "./useTeam";
+export { projectTitle, useAddressNames, withProjectTitles } from "./projectTitles";

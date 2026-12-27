@@ -21,6 +21,7 @@ export function buildOutlineContextMenu(input: BuildOutlineContextMenuInput): Co
         documentService,
         actions,
         canGroup,
+        canAutoLayout,
         canUngroup,
         insertParentIdForRow,
         insertBlockedReason,
@@ -245,6 +246,15 @@ export function buildOutlineContextMenu(input: BuildOutlineContextMenuInput): Co
             onClick: () => {
                 actions.hideMenu();
                 actions.groupSelection();
+            },
+        },
+        {
+            id: "auto-layout",
+            label: translate("uiEditor.contextMenu.addAutoLayout"),
+            disabled: !canAutoLayout,
+            onClick: () => {
+                actions.hideMenu();
+                actions.autoLayoutSelection();
             },
         },
         {

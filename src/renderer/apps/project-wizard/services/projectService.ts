@@ -30,17 +30,27 @@ import { NEW_PROJECT_DIRECTORIES, newProjectFiles } from "@shared/project/newPro
  * Service for handling project creation logic
  */
 export class ProjectService {
-    static async createProject(projectData: ProjectData): Promise<{ success: boolean; error?: string }> {
+    /**
+     * `versionControlError` with `open`: the project is on disk but its repository could not be
+     * made. The window is then left open, so the author learns it here - where they chose version
+     * control - rather than from a status bar later, and `open` finishes the hand-off.
+     */
+    static async createProject(
+        projectData: ProjectData,
+    ): Promise<{ success: boolean; error?: string; versionControlError?: string; open?: () => void }> {
+        const basePath = projectData.location;
+        // Set once this call has written into the folder: from then on a failure has something to
+        // take back. The folder was checked to be new or empty, so everything in it is ours.
+        let wroteInto: "created" | "existing" | null = null;
         try {
             console.log("Creating project:", projectData);
-
-            const basePath = projectData.location;
 
             // Ensure project directory exists before writing files
             const dirExists = throwException(await BaseFileSystemService.isDirExists(basePath));
             if (!dirExists) {
                 throwException(await BaseFileSystemService.createDir(basePath));
             }
+            wroteInto = dirExists ? "existing" : "created";
 
             // The stage the project is authored in. Read once and used for BOTH the manifest and
             // the interface document, because they are the same fact told to two readers: the
@@ -110,8 +120,9 @@ export class ProjectService {
             // LAST, and only after every file above is on disk: the first revision is a snapshot of
             // the working tree, so a repository created earlier would record a project that is
             // half-written. Nothing is committed twice - `initRepository` stages the whole root.
+            let versionControlError: string | null = null;
             if (projectData.versionControl === "lore") {
-                await this.enableVersionControl(basePath);
+                versionControlError = await this.enableVersionControl(basePath);
             }
 
             // Studio wrote this project, so it opens as Studio's own rather than waiting for the
@@ -127,18 +138,44 @@ export class ProjectService {
             // project once the window is gone - sending it to a server is the case that put
             // them there - and by then they are inside a MessagePack file. The app id is not
             // decoration: it is the half a repository address can carry.
-            getInterface().window.closeWith<WindowAppType.ProjectWizard>({
+            const open = () => getInterface().window.closeWith<WindowAppType.ProjectWizard>({
                 created: true,
                 projectPath: basePath,
                 projectName: projectData.name,
                 appId: projectData.appId,
             });
+            if (versionControlError !== null) {
+                return { success: true, versionControlError, open };
+            }
+            open();
 
             return { success: true };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             console.error("Failed to create project:", errorMessage);
+            // A half-written project used to stay behind, and pressing Create again was refused for
+            // the folder no longer being empty. Taken back, the same press works.
+            if (wroteInto !== null) {
+                await this.removeHalfWrittenProject(basePath, wroteInto);
+            }
             return { success: false, error: errorMessage };
+        }
+    }
+
+    private static async removeHalfWrittenProject(basePath: string, wroteInto: "created" | "existing"): Promise<void> {
+        try {
+            if (wroteInto === "created") {
+                await BaseFileSystemService.deleteDir(basePath);
+                return;
+            }
+            const entries = await BaseFileSystemService.list(basePath);
+            if (!entries.ok) return;
+            for (const entry of entries.data) {
+                const path = join(basePath, entry.fileName);
+                await (entry.type === "directory" ? BaseFileSystemService.deleteDir(path) : BaseFileSystemService.deleteFile(path));
+            }
+        } catch (cleanupError) {
+            console.warn("[Wizard] Could not remove the half-written project:", cleanupError);
         }
     }
 
@@ -310,7 +347,7 @@ export class ProjectService {
      * Enable button makes, including the identity resolution, so a project versioned here is
      * indistinguishable from one versioned a minute later by hand.
      */
-    private static async enableVersionControl(projectPath: string): Promise<void> {
+    private static async enableVersionControl(projectPath: string): Promise<string | null> {
         try {
             // Its own message rather than the backend's "Enable version control", which describes
             // an act this author never performed - they made a project and it was versioned from
@@ -325,9 +362,12 @@ export class ProjectService {
             });
             if (!result.success) {
                 console.warn("[Wizard] Project created, but version control could not be enabled:", result.error);
+                return result.error ?? "";
             }
+            return null;
         } catch (error) {
             console.warn("[Wizard] Project created, but version control could not be enabled:", error);
+            return error instanceof Error ? error.message : String(error);
         }
     }
 

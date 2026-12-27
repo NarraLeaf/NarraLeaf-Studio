@@ -317,6 +317,71 @@ describe("RectangleChromeRenderer fill layer", () => {
         expect(container.querySelector("[data-ui-image-fill]")).not.toBeNull();
     });
 
+    it("applies a tiled image fill's opacity without dimming its content", () => {
+        const { container } = render(chrome(rectangleLike({
+            fillType: "image",
+            imageFill: { mode: "tile", assetId: null },
+            backgroundImage: "https://example.test/a.png",
+            fillOpacity: 0.35,
+        })));
+        const tile = container.querySelector<HTMLElement>('[data-ui-image-fill-mode="tile"]') ?? chromeRoot(container);
+        expect(tile.style.backgroundRepeat).toBe("repeat");
+        expect(tile.style.opacity).toBe("0.35");
+        expect(chromeRoot(container).style.opacity).toBe("1");
+        expect(container.querySelector<HTMLElement>("[data-child]")!.style.opacity).toBe("");
+    });
+
+    it("draws a nine-slice fill as a border image cut where the fill says, under the content", () => {
+        const { container } = render(chrome(rectangleLike({
+            fillType: "image",
+            imageFill: { mode: "nineSlice", assetId: null, slice: { top: 12, right: 20, bottom: 12, left: 20 } },
+            backgroundImage: "https://example.test/frame.png",
+            fillOpacity: 0.5,
+        })));
+        const nine = container.querySelector<HTMLElement>('[data-ui-image-fill-mode="nineSlice"]');
+        expect(nine).not.toBeNull();
+        expect(nine!.style.borderWidth).toBe("12px 20px");
+        expect(nine!.style.zIndex).toBe("-1");
+        expect(nine!.style.pointerEvents).toBe("none");
+        expect(nine!.style.opacity).toBe("0.5");
+        expect(nine!.getAttribute("style")).toContain("frame.png");
+        expect(chromeRoot(container).style.opacity).toBe("1");
+    });
+
+    it("cuts a nine-slice fill that has no cut of its own at the default", () => {
+        const { container } = render(chrome(rectangleLike({
+            fillType: "image",
+            imageFill: { mode: "nineSlice", assetId: null },
+            backgroundImage: "https://example.test/frame.png",
+        })));
+        const nine = container.querySelector<HTMLElement>('[data-ui-image-fill-mode="nineSlice"]');
+        expect(nine!.style.borderWidth).toBe("16px");
+    });
+
+    it("hides a tiled image fill when its visibility is off", () => {
+        const { container } = render(chrome(rectangleLike({
+            fillType: "image",
+            imageFill: { mode: "tile", assetId: null },
+            backgroundImage: "https://example.test/a.png",
+            fillVisible: false,
+        })));
+        const tile = container.querySelector<HTMLElement>('[data-ui-image-fill-mode="tile"]') ?? chromeRoot(container);
+        expect(tile.style.opacity).toBe("0");
+    });
+
+    it("keeps a tiled layer mounted while its visibility animates", () => {
+        const props = rectangleLike({
+            fillType: "image",
+            imageFill: { mode: "tile", assetId: null },
+            backgroundImage: "https://example.test/a.png",
+        });
+        const { container, rerender } = render(chrome(props, { fillOpacity: TWEEN }));
+        const tile = container.querySelector('[data-ui-image-fill-mode="tile"]');
+        expect(tile).not.toBeNull();
+        rerender(chrome({ ...props, fillVisible: false }, { fillOpacity: TWEEN }));
+        expect(container.querySelector('[data-ui-image-fill-mode="tile"]')).toBe(tile);
+    });
+
     it("crossfades colour to gradient, holding the outgoing layer for an opaque incoming fill", () => {
         const { container, rerender } = render(chrome(rectangleLike(), { fillOpacity: TWEEN }));
         expect(layers(container)).toHaveLength(0);

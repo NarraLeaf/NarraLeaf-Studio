@@ -8,6 +8,7 @@ import {
     type ChangeEvent,
     type FocusEvent,
     type MouseEvent,
+    type PointerEvent,
     type InputHTMLAttributes,
     type ReactNode,
 } from "react";
@@ -43,6 +44,11 @@ export interface EnhancedInputProps
     popoverThreshold?: number;
     /** When the narrow-column popover portal is used, set stacking above parent overlays (e.g. nested inspector popovers). */
     popoverZIndex?: number;
+    /**
+     * Makes the leading icon a scrub handle: pressed and dragged sideways, it changes the value, as
+     * the axis letters in a design tool's inspector do. The caller does the arithmetic.
+     */
+    onLeftIconPointerDown?: (event: PointerEvent<HTMLSpanElement>) => void;
 }
 
 /**
@@ -64,6 +70,7 @@ export function EnhancedInput({
     popoverThreshold = 112,
     popoverZIndex,
     onKeyDown,
+    onLeftIconPointerDown,
     ...rest
 }: EnhancedInputProps) {
     const { t } = useTranslation();
@@ -91,7 +98,8 @@ export function EnhancedInput({
         if (roundingPrecision !== null && typeof roundingPrecision === "number") {
             const parsed = Number.parseFloat(value);
             if (Number.isFinite(parsed)) {
-                return parsed.toFixed(roundingPrecision);
+                // Rounded, not padded: "1920.00" cuts the field short where "1920" fits.
+                return String(Number(parsed.toFixed(roundingPrecision)));
             }
         }
         return value;
@@ -110,10 +118,14 @@ export function EnhancedInput({
         [onChange]
     );
 
+    // Select-all belongs to arriving in the field, not to every click in it: once it is focused, a
+    // click places the caret, and a drag selects part of the number.
+    const selectOnNextMouseUp = useRef(false);
     const handleFocus = useCallback(
         (event: FocusEvent<HTMLInputElement>) => {
             setHasFocus(true);
             if (selectAllOnFocus) {
+                selectOnNextMouseUp.current = true;
                 setTimeout(() => event.target.select(), 0);
             }
             onFocus?.(event);
@@ -123,7 +135,8 @@ export function EnhancedInput({
 
     const handleMouseUp = useCallback(
         (event: MouseEvent<HTMLInputElement>) => {
-            if (selectAllOnFocus) {
+            if (selectAllOnFocus && selectOnNextMouseUp.current) {
+                selectOnNextMouseUp.current = false;
                 event.preventDefault();
                 event.currentTarget.select();
             }
@@ -246,8 +259,11 @@ export function EnhancedInput({
         };
     }, [closePopover, isPopoverOpen]);
 
-    const paddingLeftClass = leftIcon ? "pl-10" : "pl-3";
-    const paddingRightClass = unit ? "pr-10" : "pr-3";
+    // The icon sits at `left-2` and is 16px wide, a unit at `right-2` is a short word ("px", "%",
+    // "°"): 32px clears either with 8px to spare. These were 40px a side, which in a half-width
+    // field with both left 32px for the number, and "300.00" showed as "30...".
+    const paddingLeftClass = leftIcon ? "pl-8" : "pl-3";
+    const paddingRightClass = unit ? "pr-8" : "pr-3";
     // Match width/layout of `type="number"` when callers use `type="text"` + inputMode for empty-safe controlled values.
     const useNumericChrome =
         rest.type === "number" ||
@@ -354,16 +370,12 @@ export function EnhancedInput({
                             "min-w-0 flex-1 truncate text-left leading-none",
                             hasDisplayText ? "text-fg" : "text-fg-subtle",
                             paddingLeftClass,
-                            paddingRightClass,
+                            "pr-2",
                         )}
                     >
                         {hasDisplayText ? displayValue : rest.placeholder ?? t("dialogs.input.editValue")}
                     </span>
-                    {unit && hasDisplayText && (
-                        <span className="absolute right-2 text-xs text-fg-subtle pointer-events-none select-none">
-                            {unit}
-                        </span>
-                    )}
+                    {/* No unit here: the field collapsed for want of room, and the number needs it more. */}
                 </button>
                 {popoverContent}
             </>
@@ -376,7 +388,15 @@ export function EnhancedInput({
             className={rootClassName}
         >
             {leftIcon && (
-                <span className="absolute left-2 text-fg-muted pointer-events-none flex items-center">
+                <span
+                    className={cn(
+                        "absolute left-2 text-fg-muted flex items-center",
+                        onLeftIconPointerDown && !rest.disabled && !rest.readOnly
+                            ? "cursor-ew-resize hover:text-fg"
+                            : "pointer-events-none",
+                    )}
+                    onPointerDown={onLeftIconPointerDown && !rest.disabled && !rest.readOnly ? onLeftIconPointerDown : undefined}
+                >
                     {leftIcon}
                 </span>
             )}

@@ -55,7 +55,8 @@ import { freezeContextMenuRows } from "@/apps/workspace/components/ui/freezeGuar
 import { useWorkspaceAssetDragOptional } from "@/apps/workspace/dnd/WorkspaceAssetDragProvider";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useProjectDistrusted, useProjectDistrustedReason } from "@/apps/workspace/hooks/useProjectDistrusted";
-import { assetLibraryFreezeScope, assetSetFreezeScope, useAssetClaims, useAssetTransfers } from "./assetLiveSession";
+import { assetLibraryFreezeScope, assetSetFreezeScope } from "./assetFreezeScopes";
+import { useAssetTransfers } from "./assetTransfers";
 import { useTranslation } from "@/lib/i18n";
 import { AssetOverviewView } from "../asset-overview/AssetOverviewView";
 import { PROJECT_SCRIPTS_SECTION_ID, ProjectScriptsSection } from "./views/ProjectScriptsSection";
@@ -259,12 +260,10 @@ export function AssetsPanel({ panelId, payload }: PanelComponentProps<AssetsPane
      * The asset sets' own guard.
      *
      * A third guard rather than a widening of {@link libraryFreeze}, because the sets are a third
-     * document: they were frozen under any freeze at all while they had no verbs, and a session
-     * carries them now. See `assetSetFreezeScope` for why it names the library as well.
+     * document: they were frozen under any freeze at all while they had no verbs, and a team project
+     * leaves them writable now. See `assetSetFreezeScope` for why it names the library as well.
      */
     const setFreeze = useFreezeGuard(assetSetFreezeScope());
-    // One subscription for every row. Empty outside a live session.
-    const assetClaims = useAssetClaims();
     const assetTransfers = useAssetTransfers();
 
     /**
@@ -1074,7 +1073,7 @@ export function AssetsPanel({ panelId, payload }: PanelComponentProps<AssetsPane
     const handleRetryFailedImports = useCallback(() => {
         const run = importState.run;
         if (!run || importState.failures.length === 0) return;
-        void handleRetryImport(run.category, importState.failures.map(failure => failure.path), run.groupId);
+        void handleRetryImport(run.category, importState.failures, run.groupId);
     }, [handleRetryImport, importState]);
 
     // Use refs to store latest function references to avoid stale closures in action group
@@ -1101,13 +1100,12 @@ export function AssetsPanel({ panelId, payload }: PanelComponentProps<AssetsPane
         }
     }, [handleCreateMagicTags]);
 
-    const handleMagicTagsApply = useCallback(async (categoryMapping: Record<number, string>) => {
-        if (!magicTagTemplate) return;
-        await handleApplyMagicTags(magicTagAssets, magicTagTemplate, categoryMapping);
+    const handleMagicTagsApply = useCallback(async (categoryMapping: Record<number, string>, template: MagicTagTemplate) => {
+        await handleApplyMagicTags(magicTagAssets, template, categoryMapping);
         setMagicTagDialogVisible(false);
         setMagicTagTemplate(null);
         setMagicTagAssets([]);
-    }, [magicTagTemplate, magicTagAssets, handleApplyMagicTags]);
+    }, [magicTagAssets, handleApplyMagicTags]);
 
     const handleMagicTagsClose = useCallback(() => {
         setMagicTagDialogVisible(false);
@@ -1149,7 +1147,7 @@ export function AssetsPanel({ panelId, payload }: PanelComponentProps<AssetsPane
     const { 
         draggedItem, draggedAssetSet, otherPanelDragCategories, dropTargetId, dragOver, 
         setDragOver, setDropTargetId, handleDragStart, handleAssetSetDragStart, handleDragEnd, 
-        handlePanelDragOver, handlePanelDragLeave, handleDragOverItem, handleDropOnItem 
+        handlePanelDragOver, handlePanelDragLeave, handleDropOnItem
     } = useDragAndDrop({
         context,
         groups,
@@ -1355,14 +1353,13 @@ export function AssetsPanel({ panelId, payload }: PanelComponentProps<AssetsPane
         expandedAssetSets, setExpandedAssetSets, assetSetReveal, assetSetNaming, rootAssetSets, memberAssetIds,
         handleItemSelect, publishRowOrder, handleAssetClick, handleAssetOpen, handleGroupFocus, showContextMenu,
         handleAssetSetSelect, showAssetSetContextMenu, showAssetSetValueContextMenu,
-        handleDragStart, handleAssetSetDragStart, handleDragEnd, handleDragOverItem, handleDropOnItem, handleImportToGroup,
+        handleDragStart, handleAssetSetDragStart, handleDragEnd, handleDropOnItem, handleImportToGroup,
         setExpandedGroups,
         isFocused: (id: string) => focusedItemId === id,
         isNarrowed,
         mediaSupport,
         unreadableCategories,
         handleConvertMedia,
-        assetClaims,
         assetTransfers,
     };
 

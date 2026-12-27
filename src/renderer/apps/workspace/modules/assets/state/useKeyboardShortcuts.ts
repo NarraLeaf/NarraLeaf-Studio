@@ -72,6 +72,12 @@ export function useKeyboardShortcuts({
             handler: onDelete,
         },
         {
+            id: "delete-backspace",
+            key: "backspace",
+            description: t("assets.shortcuts.deleteBackspace"),
+            handler: onDelete,
+        },
+        {
             id: "rename",
             key: "f2",
             description: t("assets.shortcuts.rename"),

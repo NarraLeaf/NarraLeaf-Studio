@@ -11,6 +11,7 @@ import {
     archiveReaderPath,
     ARCHIVE_READER_FILENAME,
     ASSET_ARCHIVE_FILENAME,
+    privateBindingsAvailable,
 } from "@narraleaf/bindings";
 import { openAssetOverlay } from "@narraleaf/bindings/read";
 import { resolvePatchDeliveryPath } from "@shared/utils/patchDelivery";
@@ -24,6 +25,7 @@ import {
 } from "./patchPayload";
 
 const TITLE = "com.example.patched";
+const privateBindings = privateBindingsAvailable();
 
 /**
  * The pack a fixture app dir carries. Only the parts a payload reader looks at:
@@ -106,7 +108,7 @@ describe("patch payload", () => {
         }
     });
 
-    it("reads a sealed payload through its own item table", async () => {
+    it.skipIf(!privateBindings)("reads a sealed payload through its own item table", async () => {
         const material = createProjectToken();
         const appDir = path.join(root, "sealed");
         await fs.mkdir(appDir, { recursive: true });
@@ -189,7 +191,7 @@ describe("patch payload", () => {
      * under those names. A patch whose names came out differently would apply
      * cleanly and change nothing, which is the failure this pins.
      */
-    it("round-trips a payload through a patch the game can read", async () => {
+    it.skipIf(!privateBindings)("round-trips a payload through a patch the game can read", async () => {
         const material = createProjectToken();
         const appDir = await writeLooseApp("source", { "asset-1": "one" });
         // The installed build the patch is for: its binary is what opens the patch.
@@ -328,7 +330,7 @@ describe("what reading a build holds", () => {
         return appDir;
     }
 
-    it("loads a sealed payload's reader from Studio's own copy, so the app dir can be compiled into again", async () => {
+    it.skipIf(!privateBindings)("loads a sealed payload's reader from Studio's own copy, so the app dir can be compiled into again", async () => {
         const appDir = await writeSealedApp("sealed");
         for (let read = 0; read < 2; read++) {
             // Twice, as the dialog reopened or the next export does: the same copy serves both.
@@ -342,7 +344,7 @@ describe("what reading a build holds", () => {
         await fs.rm(appDir, { recursive: true });
     });
 
-    it("summarizes a build: the pack always, the digests only when asked", async () => {
+    it.skipIf(!privateBindings)("summarizes a build: the pack always, the digests only when asked", async () => {
         const appDir = await writeSealedApp("summary");
         const brief = await summarizePayload(appDir, { digests: false });
         expect(brief.pack.assets?.items["asset-1"]?.relativePath).toBe("assets/asset-1");

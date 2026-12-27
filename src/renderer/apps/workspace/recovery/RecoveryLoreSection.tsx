@@ -227,7 +227,7 @@ export function RecoveryLoreSection({ context }: { context: WorkspaceContext | n
                                 type="button"
                                 onClick={() => setSelected(entry.revision)}
                                 className={cn(
-                                    "flex w-full flex-col items-start gap-0.5 border-b border-edge-subtle px-2 py-1.5 text-left transition-colors duration-150 last:border-b-0 hover:bg-fill focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                                    "flex w-full flex-col items-start gap-0.5 border-b border-edge-subtle px-2 py-1.5 text-left transition-colors duration-150 last:border-b-0 hover:bg-fill focus-visible:outline-none",
                                     selected === entry.revision && "bg-primary/15",
                                 )}
                             >

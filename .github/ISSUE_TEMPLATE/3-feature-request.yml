@@ -1,0 +1,60 @@
+name: 💡 Feature Request
+description: Suggest a new feature or an improvement for NarraLeaf Studio
+title: "[Feature] "
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search the [existing issues](https://github.com/NarraLeaf/NarraLeaf-Studio/issues) first. Describing the problem before the solution helps us find the best fit.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: The situation you are in and what gets in the way
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround
+      description: How you get around it today
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Story editor
+        - UI editor and blueprints
+        - Characters and sprites
+        - Assets and media
+        - Audio and voice
+        - Localisation
+        - Dev Mode playtesting
+        - Building and exporting (desktop, web, Android, iOS)
+        - Plugins
+        - Team projects and version control
+        - Project wizard and settings
+        - Agent (MCP)
+        - Other
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Similar features in other engines or tools, screenshots, sketches
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched the existing issues
+          required: true
+        - label: I am willing to help implement it

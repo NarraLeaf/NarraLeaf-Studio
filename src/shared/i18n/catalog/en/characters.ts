@@ -33,6 +33,7 @@ export const characters = {
         // every row: dialogue keeps the name as a bare speaker, while a row that places the character
         // on stage has no such form and keeps a reference that no longer resolves.
         deleteCharacterDetail: "Its dialogue keeps the name. Rows that place it on stage stop resolving.",
+        deleteFailed: "Could not delete \"{name}\".",
         deleteGroupConfirm: "Delete group \"{name}\"?",
         deleteGroupDetail: "Characters in this group will be unassigned.",
     },
@@ -42,6 +43,7 @@ export const characters = {
         renameCharacter: "rename character {name}",
         createCharacter: "create character {name}",
         editCharacter: "edit character {name}",
+        applyBehaviourPresetAll: "apply preset \"{preset}\" to all characters",
         deleteGroup: "delete group {name}",
         autoFrameAvatars: "auto-frame dialog avatars of {name}",
     },
@@ -49,7 +51,8 @@ export const characters = {
     // panel's button, the button beside a portrait's framing, and the agent tool.
     autoFrame: {
         all: "Auto-frame all dialog avatars",
-        one: "Auto-frame avatar",
+        one: "Auto-frame",
+        oneTip: "Finds the head and frames this avatar on it",
         running: "Auto-framing dialog avatars",
         consoleChannel: "Avatars",
         consoleChannelDescription: "Dialog avatars framed on a detected head",
@@ -181,11 +184,14 @@ export const characters = {
         renameHint: "Double-click or F2 to rename",
         avatar: "Dialog avatar",
         avatarAxis: "Avatar varies with this axis",
-        avatarClearOverride: "Remove override",
-        rebake: "Re-bake avatars",
-        bakeReceipt: "{written} written · {unresolved} without art · {removed} removed",
+        avatarClearOverride: "Use the sprite again",
+        rebake: "Regenerate avatars",
+        bakeWritten: { one: "{count} avatar updated", other: "{count} avatars updated" },
+        bakeUnresolved: { one: "{count} avatar has no art", other: "{count} avatars have no art" },
+        bakeRemoved: { one: "{count} unused avatar removed", other: "{count} unused avatars removed" },
         selectImage: "Choose an image",
         selectAvatarImage: "Choose an avatar image",
+        useAvatarImage: "Use another image as the avatar",
         axes: "Axes",
         removeAxis: "Remove axis",
         newTag: "New tag",
@@ -216,6 +222,39 @@ export const characters = {
             title: "Combinations",
             name: "Name this combination",
             missing: "No art here: {list}",
+        },
+        poseBatch: {
+            title: "Add poses from images",
+            pickImages: "Choose images…",
+            selectImages: "Select pose images",
+            folder: "Folder",
+            folderPlaceholder: "Choose a library folder",
+            allImages: "All images",
+            chooseFolder: "Choose the library folder that holds the sprites",
+            prefixes: "Prefixes",
+            addPrefix: "Add prefix",
+            removePrefix: "Remove prefix {prefix}",
+            separators: "Separators",
+            joiner: "Join with",
+            joinerSpace: "Space",
+            joinerUnderscore: "Underscore",
+            joinerHyphen: "Hyphen",
+            joinerNone: "Nothing",
+            selectAll: "Select all",
+            found: {
+                one: "{count} image",
+                other: "{count} images",
+            },
+            noMatches: "No images in this folder start with these prefixes",
+            nothing: "No images selected",
+            poseName: "Pose name for {file}",
+            statusAdded: "Added",
+            add: {
+                one: "Add {count} pose",
+                other: "Add {count} poses",
+            },
+            adding: "Adding…",
+            failed: "The poses could not be added",
         },
         psd: {
             title: "Import PSD",
@@ -264,7 +303,7 @@ export const characters = {
             duplicateAxis: "Two axes are named {name}",
             axisDefaultMissing: "{axis} has no default tag; {name} is used instead",
             occluded: "{name} is completely covered by the layers above it",
-            avatarCombinations: "{count} dialogue avatars will be baked. Narrow the axes to reduce the count",
+            avatarCombinations: "{count} dialog avatars will be generated. Narrow the axes to reduce the count",
             combinationNoArt: "{name} draws nothing",
             snapshotStale: "{name} was saved with tags that no longer exist",
             poseNoImage: "{name} has no image",
@@ -308,15 +347,48 @@ export const characters = {
         // operation the rows carry (`charOp.enter`), which is the word an author already reads on
         // the row itself.
         entrance: "Entrance defaults",
-        entranceEmpty: "Entrance rows use the stage's own values until this is set.",
+        entranceTip: "The size and position the character comes on with. A row in the story can override it. Worked out when art is added; when another character has art on the same canvas size, its scale and baseline are used, which keeps their difference in height. Apply standard framing works it out from this character's art alone.",
         entranceDrag: "Drag to place",
         entranceZoom: "Drag to scale",
+        // Visual-novel framing: head just under the top edge, the top 80% of a full-length sprite shown
+        entranceApplyFramed: "Apply standard framing",
+        // Share the zoom and baseline of a cast member whose art is the same size, keeping their heights apart
+        entranceMatch: "Match \"{name}\"",
+        // A character's behaviours: command rows it runs on its own when it starts or stops speaking
+        behaviours: "Behaviours",
+        behaviourAdd: "Add behaviour",
+        // A preset writes ordinary command rows, shown and editable in the list; its numbers are relative to the entrance defaults
+        behaviourPresets: "Apply preset",
+        behaviourPresetAll: "Apply to all characters",
+        behaviourPresetApplied: {
+            one: "Applied \"{preset}\" to {count} character",
+            other: "Applied \"{preset}\" to {count} characters",
+        },
+        behaviourPresetUnchanged: "Every character already has \"{preset}\"",
+        behaviourPreset: {
+            dimWhenSilent: "Dim when not speaking",
+            fadeWhenSilent: "Fade when not speaking",
+            growWhenSpeaking: "Enlarge when speaking",
+            shrinkWhenSilent: "Shrink when not speaking",
+            frontWhenSpeaking: "Bring to front when speaking",
+        },
+        behaviourEvent: {
+            startSpeaking: "When starting to speak",
+            stopSpeaking: "When stopping speaking",
+        },
+        behaviourRemove: "Remove behaviour",
+        behaviourMore: "More actions",
+        behaviourAddRow: "Add command…",
+        behaviourRowDelete: "Delete command",
+        behaviourRowIncomplete: "Incomplete command",
+        // Only stage commands may run with a line: moving, posing, sound effects, the camera
+        behaviourRowNotAllowed: "This command cannot be used in a behaviour",
         select: "Select",
         thumbnailAlt: "thumbnail",
         color: "Color",
         // Other spellings of the name a story line's speaker binds to this character by.
         aliases: "Aliases",
-        aliasesTip: "A story line whose speaker is written as an alias belongs to this character. The game still shows the character's name.",
+        aliasesTip: "A line whose speaker is an alias belongs to this character. The game always shows the name.",
         addAliasPlaceholder: "Add alias…",
         aliasIsName: "\"{alias}\" is this character's name.",
         aliasTakenByName: "\"{alias}\" is the name of {names}. Lines spoken as \"{alias}\" belong to {names}.",
@@ -356,19 +428,13 @@ export const characters = {
         zoomIn: "Zoom In",
         resetView: "Reset View",
         alt: "Variant preview",
-        setPortrait: "Portrait framing",
-        resetPortrait: "Clear framing",
+        setPortrait: "Adjust framing",
+        setPortraitTip: "Drag a box on the sprite to choose what the avatar shows",
+        resetPortrait: "Reset framing",
         portraitTitle: "Portrait framing",
         // A switch label, so it names the state rather than describing the click. "Look" rather than
         // "pose" because both kinds have one: a pose for a preset character, a tag combination for a
         // layered one, and the crop is keyed on whichever it is.
         portraitScoped: "Frame this look only",
-    },
-    // What a live session changes about this panel. The cast is one of the documents a session
-    // carries, so it stays editable - with two exceptions the author has to be able to see.
-    live: {
-        // On the mark a character wears while somebody else has it open. A person is named: there is
-        // no width for a name beside the monogram, and a truncated one names nobody.
-        recordClaimed: "{name} is editing this character",
     },
 } as const;

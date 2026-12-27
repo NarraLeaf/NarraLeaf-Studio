@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
-import { listProjects } from "@/lib/team";
+import { listProjects, projectTitle } from "@/lib/team";
 import { cn } from "@/lib/utils/cn";
 import { ServerRow, useServers } from "@/lib/vcs/servers";
 import type { TranslationKey } from "@shared/i18n";
@@ -23,6 +23,7 @@ const PROBLEM_KEYS: Record<VcsServerProjectsProblem["kind"], TranslationKey> = {
     "name-taken": "wizard.source.onServerUnknown",
     "already-published": "wizard.source.onServerUnknown",
     declined: "wizard.source.onServerUnknown",
+    "package-required": "wizard.source.onServerUnknown",
     unknown: "wizard.source.onServerUnknown",
 };
 
@@ -135,7 +136,7 @@ export function ServerProjectPicker({ value, onPick }: ServerProjectPickerProps)
                         )}
                     >
                         <span className="min-w-0">
-                            <span className="block truncate text-sm text-fg">{project.name}</span>
+                            <span className="block truncate text-sm text-fg">{projectTitle(project)}</span>
                             {project.description !== "" && (
                                 <span className="block truncate text-xs text-fg-subtle">
                                     {project.description}

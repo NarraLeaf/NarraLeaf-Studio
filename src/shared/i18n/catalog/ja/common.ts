@@ -21,6 +21,7 @@ export const common = {
     edit: "編集",
     duplicate: "複製",
     copy: "コピー",
+    copied: "コピーした",
     revealInFinder: "Finder で表示",
     revealInExplorer: "エクスプローラーで表示",
     revealInFileManager: "ファイルマネージャーで表示",

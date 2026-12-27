@@ -6,7 +6,7 @@ import {
 } from "@shared/types/ui-editor/contributedWidgets";
 import type { UIElementSelection } from "@shared/types/ui-editor/selection";
 import { resolvePasteTargetAfterSelection } from "@/lib/ui-editor/commands/uiEditorCommands";
-import { resolveNearestInsertParentInSurface } from "./resolveInsertTargetParent";
+import { buildLayoutPatchForNewElementFromSurfaceRect, resolveNearestInsertParentInSurface } from "./resolveInsertTargetParent";
 import { aimAddAtElement, parentTakesAddedElements, resolveNewElementParent, settleAddTarget } from "./resolveAddTarget";
 
 const METER = "probe.parts.meter";
@@ -179,6 +179,13 @@ describe("inserting a new element while one of a widget's parts is selected", ()
     });
 });
 
+describe("the frame of an element drawn on the canvas", () => {
+    it("is in whole units, wherever on a zoomed canvas the pointer was", () => {
+        expect(buildLayoutPatchForNewElementFromSurfaceRect(page(), "root", { x: 10.4, y: 20.6, width: 469.21, height: 140.76 }))
+            .toEqual({ x: 10, y: 21, width: 469, height: 141 });
+    });
+});
+
 describe("what a paste does not change", () => {
     it("pastes into a part through what an author put inside it", () => {
         const doc = page();
@@ -195,7 +202,8 @@ describe("what a paste does not change", () => {
     it("pastes into a container from the context menu and after a selection with Ctrl+V", () => {
         const doc = page();
         expect(pasteOn(doc, "box", [label])).toEqual({ parentId: "box", beforeChildId: null });
-        expect(pasteAfter(doc, "box", [label])).toEqual({ parentId: "root", beforeChildId: "after" });
+        // With one container selected, Ctrl+V pastes into it, as a design tool pastes into the selected frame.
+        expect(pasteAfter(doc, "box", [label])).toEqual({ parentId: "box", beforeChildId: null });
         expect(pasteOn(doc, "before", [label])).toEqual({ parentId: "root", beforeChildId: null });
     });
 

@@ -9,6 +9,9 @@ import type {
     AppearanceVariant,
 } from "@shared/types/ui-editor/appearance";
 import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
+import type { UIElement } from "@shared/types/ui-editor/document";
+import { useSelectionTouch } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { AppearanceSelectionProvider, counterpartVariant } from "./appearanceSelection";
 import { ensureVariantExists, replaceVariant, setGroupTransitionOnAllVariants } from "./appearancePatch";
 import { isUsableAppearanceModel } from "./initialAppearanceModel";
 import { getRectangleLikeProps } from "@/lib/ui-editor/widget-modules/shared/chrome/rectangleHelpers";
@@ -117,6 +120,8 @@ export type AppearanceAuthoringPanelProps = {
      * the field's clamped subtree can honour it - see {@link AppearanceReadOnlyProvider}.
      */
     readOnly?: boolean;
+    /** The appearance of any element of this kind, for comparing the selected ones. */
+    appearanceOf: (element: UIElement) => AppearanceModel | null | undefined;
 };
 
 export function AppearanceAuthoringPanel({
@@ -126,6 +131,7 @@ export function AppearanceAuthoringPanel({
     inspectorData,
     draftResetKey,
     readOnly = false,
+    appearanceOf,
 }: AppearanceAuthoringPanelProps) {
     const { t } = useTranslation();
     const elementId = inspectorData.element.id;
@@ -137,11 +143,7 @@ export function AppearanceAuthoringPanel({
     // Entered on an ancestor counts. A switch's parts are drawn in the switch's state, so with the
     // switch turned on the canvas shows the track's on variant - and a panel still editing the
     // resting one takes the author's new colour and puts it where they are not looking.
-    const stateHost = useMemo(
-        () => findStateHost(inspectorData.documentService.getDocument(), elementId),
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [elementId, inspectorData.documentService, draftResetKey],
-    );
+    const stateHost = findStateHost(inspectorData.documentService.getDocument(), elementId);
     const stateOwnerId = entered?.elementId === elementId ? elementId : stateHost?.element.id ?? null;
     const shownVariantId = isUsableAppearanceModel(appearance)
         ? entered && entered.elementId === stateOwnerId
@@ -204,6 +206,19 @@ export function AppearanceAuthoringPanel({
         const resting = model.variants.find(v => v.id === model.defaultVariantId) ?? model.variants[0] ?? null;
         return resting ? { ...resting, id: selectedVariantId, name: shownStateName } : null;
     }, [model, selectedVariantId, shownStateName]);
+
+    const touch = useSelectionTouch();
+    const selection = useMemo(() => {
+        if (touch === null || !selectedVariant || !isUsableAppearanceModel(model) || inspectorData.elements.length < 2) {
+            return null;
+        }
+        const others = inspectorData.elements
+            .filter(element => element.id !== elementId)
+            .map(appearanceOf)
+            .filter(isUsableAppearanceModel)
+            .map(other => counterpartVariant(other, selectedVariant.id, selectedVariant.id === model.defaultVariantId));
+        return { touch, shown: selectedVariant, others };
+    }, [appearanceOf, elementId, inspectorData.elements, model, selectedVariant, touch]);
 
     const containerMotionFieldsConfigured = useMemo(() => {
         if (!isUsableAppearanceModel(model)) {
@@ -342,7 +357,9 @@ export function AppearanceAuthoringPanel({
 
     return (
         <AppearanceReadOnlyProvider value={readOnly}>
-            <AppearancePositionInLayoutProvider value={stateHost !== null}>{body}</AppearancePositionInLayoutProvider>
+            <AppearancePositionInLayoutProvider value={stateHost !== null}>
+                <AppearanceSelectionProvider value={selection}>{body}</AppearanceSelectionProvider>
+            </AppearancePositionInLayoutProvider>
         </AppearanceReadOnlyProvider>
     );
 }

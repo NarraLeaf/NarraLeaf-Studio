@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Checkbox, CONTROL_SIZE_CLASS } from "@/lib/components/elements";
 import { useFloatingLayer } from "@/lib/components/layout";
@@ -11,6 +11,8 @@ interface TemplatePartsPickerProps {
     parts: ProjectTemplatePartChoice[];
     leaveOut: readonly ProjectTemplatePartId[];
     onChange: (leaveOut: ProjectTemplatePartId[]) => void;
+    /** Guided tour lock: the trigger is inert and an already-open menu closes. */
+    disabled?: boolean;
 }
 
 /**
@@ -25,18 +27,23 @@ interface TemplatePartsPickerProps {
  * Styled as the `Select` trigger and its menu, because that is what it is next to on every other
  * page of the wizard; `Select` itself picks one value and this picks a set.
  */
-export function TemplatePartsPicker({ parts, leaveOut, onChange }: TemplatePartsPickerProps) {
+export function TemplatePartsPicker({ parts, leaveOut, onChange, disabled = false }: TemplatePartsPickerProps) {
     const { t, locale } = useTranslation();
     const [open, setOpen] = useState(false);
     const ownerRef = useRef<HTMLDivElement | null>(null);
     const panelRef = useRef<HTMLDivElement | null>(null);
+    const isOpen = open && !disabled;
     useFloatingLayer({
-        open,
+        open: isOpen,
         onClose: () => setOpen(false),
         panelRef,
         ownerRefs: [ownerRef],
         itemSelector: "input[type=\"checkbox\"]",
     });
+
+    useEffect(() => {
+        if (disabled) setOpen(false);
+    }, [disabled]);
 
     const kept = parts.filter(part => !leaveOut.includes(part.id));
     const summary = kept.length === parts.length
@@ -46,6 +53,7 @@ export function TemplatePartsPicker({ parts, leaveOut, onChange }: TemplateParts
             : new Intl.ListFormat(locale, { type: "conjunction" }).format(kept.map(part => part.name));
 
     const toggle = (part: ProjectTemplatePartChoice, keep: boolean) => {
+        if (disabled) return;
         if (keep) {
             const comingBack = new Set(partsKeptWith(parts, part.id));
             onChange(leaveOut.filter(id => !comingBack.has(id)));
@@ -61,21 +69,24 @@ export function TemplatePartsPicker({ parts, leaveOut, onChange }: TemplateParts
                 size="md"
                 fullWidth
                 aria-haspopup="menu"
-                aria-expanded={open}
+                aria-expanded={isOpen}
                 aria-label={t("wizard.template.parts.label")}
+                disabled={disabled}
                 className={cn(
                     "min-w-0 justify-between border border-edge-strong bg-fill-subtle hover:bg-fill",
                     CONTROL_SIZE_CLASS.md,
-                    open && "border-primary ring-2 ring-primary/20",
+                    isOpen && "border-primary ring-2 ring-primary/20",
                 )}
-                onClick={() => setOpen(prev => !prev)}
+                onClick={() => {
+                    if (!disabled) setOpen(prev => !prev);
+                }}
             >
                 <span className="min-w-0 flex-1 truncate text-left text-fg">{summary}</span>
                 <ChevronDown
-                    className={cn("h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150", open && "rotate-180")}
+                    className={cn("h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150", isOpen && "rotate-180")}
                 />
             </Button>
-            {open ? (
+            {isOpen ? (
                 <div
                     ref={panelRef}
                     role="menu"
@@ -87,6 +98,7 @@ export function TemplatePartsPicker({ parts, leaveOut, onChange }: TemplateParts
                             className="items-start rounded-md px-2 py-1.5 text-sm hover:bg-fill"
                             boxClassName="mt-0.5"
                             checked={!leaveOut.includes(part.id)}
+                            disabled={disabled}
                             onCheckedChange={checked => toggle(part, checked)}
                         >
                             <span className="min-w-0">

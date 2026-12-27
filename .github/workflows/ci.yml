@@ -2,14 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [master, develop, nightly]
+    branches: [master, develop, develop_nomen, nightly]
   pull_request:
   workflow_dispatch:
 
-# `packages: read` is what lets the run's own GITHUB_TOKEN pull the @narraleaf
-# scope from GitHub Packages. Declared explicitly because the repository default
-# is contents-only, and a workflow that names any permission gets exactly what it
-# names - so `contents: read` has to be spelled out beside it.
+# `packages: read` is what lets the run's own GITHUB_TOKEN pull the private
+# @narraleaf/bindings package from GitHub Packages after the public workspace
+# install. Declared explicitly because a workflow that names any permission gets
+# exactly what it names - so `contents: read` is spelled out beside it.
 permissions:
   contents: read
   packages: read
@@ -26,7 +26,8 @@ jobs:
 
   # Everything that is not the test suite: the five typechecks, oxlint, the
   # style ratchet, the generated declarations and starter templates, the
-  # plugin API types and the runtime bundle. Run through scripts/verify.mjs -
+  # plugin API types, the runtime bundle and the plugin frame bundle. Run
+  # through scripts/verify.mjs -
   # the same file a developer runs before pushing - so what CI checks and what
   # a local run checks are one list, and the reason for each check is written
   # beside it there.
@@ -39,15 +40,18 @@ jobs:
         with:
           packages-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # The typechecks' incremental state (see `tsBuildInfoFile` in each
-      # src/*/tsconfig.json). The newest run's state is a fine starting point
-      # for any commit: tsc compares every file's content against it and
-      # rechecks what differs, so a stale cache costs time, never correctness.
+      # The typechecks' incremental state, one directory per compiler (see
+      # scripts/typecheck-command.mjs). The newest run's state is a fine
+      # starting point for any commit: the compiler compares every file's
+      # content against it and rechecks what differs, so a stale cache costs
+      # time, never correctness.
       - uses: actions/cache@v4
         with:
-          path: .cache/tsc
-          key: tsc-${{ runner.os }}-${{ github.sha }}
-          restore-keys: tsc-${{ runner.os }}-
+          path: |
+            .cache/tsrs
+            .cache/tsc
+          key: typecheck-${{ runner.os }}-${{ github.sha }}
+          restore-keys: typecheck-${{ runner.os }}-
 
       - name: Checks
         run: node scripts/verify.mjs --checks --ci
@@ -154,6 +158,9 @@ jobs:
           - name: windows-x64
             os: windows-latest
             args: --win --x64
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux --x64
           - name: macos-arm64
             os: macos-latest
             args: --mac --arm64
@@ -184,6 +191,9 @@ jobs:
       - name: Install dependencies
         run: yarn install --no-immutable
 
+      - name: Install private bindings
+        run: yarn install:private
+
       # --publish never: packaging is the test here, releasing is not.
       # CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder from hunting
       # for a signing identity the runner does not have.
@@ -200,6 +210,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           NLS_REQUIRE_FFMPEG: "1"
+          NLS_REQUIRE_PRIVATE_BINDINGS: "1"
 
       # The other half of the gate above. Staging into resources/ and getting
       # into the installer are two different steps with two different owners, and
@@ -211,8 +222,8 @@ jobs:
         shell: bash
         run: bash project/build/verify-packaged-ffmpeg.sh
 
-      # Only the installers — the unpacked app directories in build/ are
-      # hundreds of megabytes of intermediate output.
+      # Only the installers and update metadata — the unpacked app directories in
+      # build/ are hundreds of megabytes of intermediate output.
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -220,5 +231,8 @@ jobs:
           path: |
             build/*.exe
             build/*.dmg
+            build/*.AppImage
             build/*.zip
+            build/latest*.yml
+            build/*.blockmap
           if-no-files-found: error

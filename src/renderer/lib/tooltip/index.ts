@@ -5,6 +5,7 @@ export {
     TOOLTIP_SIDE_ATTRIBUTE,
     TOOLTIP_SIDE_DEFAULT,
     getTooltipDelay,
+    onTooltipDelayChange,
     resolveTooltipElement,
     resolveTooltipSide,
     setTooltipDelay,

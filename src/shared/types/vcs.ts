@@ -502,6 +502,14 @@ export interface VcsFileChange {
     /** A conflict nobody has resolved yet - the only kind that blocks a commit. */
     conflictUnresolved: boolean;
     /**
+     * The file differs only in what Studio stamps for itself, so there is nothing in it the author
+     * changed - see `DocumentSpec.sameToAuthor`. Absent where that is not known to be so.
+     *
+     * Reported rather than left out, because the file IS going into the next version and
+     * {@link VcsStatus.clean} is about files. A list of what the author changed skips it.
+     */
+    stampsOnly?: boolean;
+    /**
      * The backend reconciled this path on its own, without anyone choosing.
      *
      * The first of three flags that say HOW a conflict was settled, as opposed to the two
@@ -620,7 +628,13 @@ export interface VcsServerProjectHistory {
 export interface VcsServerProject {
     /** The repository id, as the server and `loreserver` both hold it. */
     id: string;
+    /** What it is addressed by - the last part of {@link remote}. */
     name: string;
+    /**
+     * What it is called, which is what a list shows. Absent where nobody has said, and then the
+     * title the server read inside the project, or {@link name}, stands in for it.
+     */
+    title?: string;
     description: string;
     /** The account that made it, by username; absent for one since deleted. */
     createdBy?: string;
@@ -635,6 +649,12 @@ export interface VcsServerProject {
      * yet - see {@link VcsServerProjectHistory}. Nothing here is ever a default.
      */
     history?: VcsServerProjectHistory;
+    /**
+     * This account's role in the project, as the server answered it. Absent from a server older
+     * than roles, where every account could do everything - which is how its absence is read.
+     * Reviewers and viewers cannot open the repository: they read and comment through Team.
+     */
+    role?: "owner" | "editor" | "reviewer" | "viewer";
 }
 
 /**
@@ -697,7 +717,7 @@ export interface VcsServerAccount {
  */
 export interface VcsSignInToken {
     account: VcsServerAccount;
-    /** Where to present it, from `aud`: `https://team.example.lan:41402`. */
+    /** Where to present it, from `aud`: `https://team.example.lan:54080`. */
     authUrl: string;
     /**
      * Every sign-in address `aud` names, {@link authUrl} first.
@@ -795,7 +815,7 @@ export interface VcsServerDiscovery {
     auth: {
         /** False for a server that asks nobody who they are; then no token is wanted. */
         required: boolean;
-        /** Where a token is presented, e.g. `https://team.example.lan:41402`. */
+        /** Where a token is presented, e.g. `https://team.example.lan:54080`. */
         url: string;
     };
     /** The remote the repositories live on. Stored, never shown. */
@@ -864,7 +884,14 @@ export type VcsServerCapability = TeamCapability;
  * server of this kind. Only the second is a question for the author.
  */
 export type VcsServerProbe =
-    /** It answered and this machine already trusts it. */
+    /**
+     * It answered and this machine already trusts it.
+     *
+     * `discovery` is the server's description of itself: its sign-in address and its data address
+     * name one host, and that host is the one `address` names. `address` is usually the one that
+     * was typed, and is the described one where they differ - a server reached by one name that
+     * describes itself by another is asked again under the name it gave, and this is that answer.
+     */
     | { kind: "ready"; address: string; discovery: VcsServerDiscovery }
     /**
      * It answered, and its certificate chains to an authority this machine does not
@@ -876,7 +903,14 @@ export type VcsServerProbe =
     /** Nothing answered at that address. */
     | { kind: "unreachable"; detail: string }
     /** Something answered and it was not a NarraLeaf Team server. */
-    | { kind: "not-a-server"; detail: string };
+    | { kind: "not-a-server"; detail: string }
+    /**
+     * What was typed is not a server address, and no machine was asked anything: another scheme
+     * (a browser's `https://`), no scheme, or a path after the host. Told apart from
+     * `not-a-server` because what the author corrects is different - the address, where that one
+     * says the address reached the wrong thing.
+     */
+    | { kind: "not-an-address" };
 
 /**
  * A signed-in session, as Studio holds it.
@@ -887,7 +921,7 @@ export type VcsServerProbe =
  * does, so a project that merely names the same server does not act as this account.
  */
 export interface VcsServerSession {
-    /** Where the sign-in happened, e.g. `https://studio.example.lan:41402`. */
+    /** Where the sign-in happened, e.g. `https://studio.example.lan:54080`. */
     authUrl: string;
     /** The server this session is good for, as an origin: `lore://host:41337`. */
     remoteOrigin: string;
@@ -924,6 +958,14 @@ export interface VcsServerSession {
      * Absent everywhere else.
      */
     usedBy?: VcsSessionUser[];
+    /**
+     * The projects open in a workspace window right now whose server this is.
+     *
+     * Filled in by `vcs.listServers`, absent when there are none. A server is not signed out of
+     * while one of these is open (`vcs.forgetServer` refuses), so the list that offers to says
+     * which projects to close first.
+     */
+    openIn?: VcsSessionUser[];
 }
 
 /** A project that uses a sign-in, as a list of them names it. */
@@ -1095,41 +1137,6 @@ export type VcsSignInProblem =
     | { kind: "unknown"; detail: string };
 
 /**
- * What a completed sign-in came to, including whether the two ends can work together.
- *
- * The compatibility verdict is deliberately a word rather than a version string. Studio
- * pins a client library and a server runs whatever its operator installed; a pair of
- * numbers on screen asks the author to know which pairs are good, which is not knowledge
- * they have. So the sign-in ends by actually reaching the server's data port and reports
- * what happened.
- */
-export type VcsServerReach =
-    /** Signed in, and the server answered a repository read. */
-    | "ready"
-    /** Signed in, but the server will not give this account this project. */
-    | "notPermitted"
-    /** Signed in, and the data port did not answer. */
-    | "dataPortSilent";
-
-export interface VcsSignInResult {
-    session: VcsServerSession;
-    reach: VcsServerReach;
-}
-
-/**
- * What a sign-in attempt came to, success or refusal alike.
- *
- * A refusal is DATA rather than a thrown error, and that is the whole reason this shape
- * exists: an untrusted certificate and a token that has expired are ordinary answers a
- * person acts on, not faults, and each of them needs a different sentence. Carrying the
- * reason as a code lets the interface say that sentence in the reader's own language
- * instead of relaying an English one from the backend.
- */
-export type VcsSignInOutcome =
-    | ({ ok: true } & VcsSignInResult)
-    | { ok: false; problem: VcsSignInProblem };
-
-/**
  * What adding a server came to.
  *
  * The same refusals as a sign-in, because it is one: what differs is where the server
@@ -1193,6 +1200,16 @@ export type VcsServerProjectsProblem =
      * here the server is there and signed in to, and the remedy is the author's answer.
      */
     | { kind: "declined" }
+    /**
+     * The server does not hold this project, and a local project is not put on a server from a
+     * project's window.
+     *
+     * A team project is made on the Team side, from an exported project package; publishing from
+     * the workspace connects only to a copy the server already holds. The launcher's new team
+     * project, which makes the project for that server and sends it straight away, is the one
+     * publish still allowed to register.
+     */
+    | { kind: "package-required" }
     | { kind: "unknown" };
 
 /**
@@ -1216,6 +1233,9 @@ export function serverProblemFromTeam(problem: TeamProblem): VcsServerProjectsPr
             return { kind: "no-token" };
         case "offline":
             return { kind: "unreachable" };
+        // A token the server declined is the account being refused, the way a REST 401 is.
+        case "signed-out":
+            return { kind: "refused" };
         case "refused":
             // The two coded refusals a credential is behind read as one refusal, the way the
             // REST 401/403 did. Anything else the server coded is its own sentence, kept for
@@ -1288,6 +1308,11 @@ export interface VcsServerMember {
     serviceAccount: boolean;
     /** When it was made. Epoch ms; absent from a server that did not say. */
     createdAt?: number;
+    /**
+     * The server's path for this account's avatar, absent where it set none. Served only to a
+     * signed-in caller, so a renderer reads it through `team.avatar` and never directly.
+     */
+    avatarUrl?: string;
 }
 
 /**
@@ -1299,8 +1324,21 @@ export interface VcsServerMember {
  * what a server says about credentials: measured against a real one, an unknown account,
  * a wrong password, a disabled account and a machine account are one identical refusal,
  * so nothing here may claim to tell them apart.
+ *
+ * Three more come from an account that signs in with a code from an authenticator app as
+ * well: the password was right and a code is wanted (`second-factor`), a code was sent and
+ * was wrong (`bad-code`), or the server requires one and this account has not set one up
+ * yet (`enroll-two-factor`) - which only the web console can do, since setting up shows a
+ * secret Studio has nowhere to show.
  */
-export type VcsPasswordSignInReason = "refused" | "unavailable" | "unreachable" | "unknown";
+export type VcsPasswordSignInReason =
+    | "refused"
+    | "unavailable"
+    | "unreachable"
+    | "unknown"
+    | "second-factor"
+    | "bad-code"
+    | "enroll-two-factor";
 
 /**
  * What presenting a username and password came to.
@@ -1312,6 +1350,40 @@ export type VcsPasswordSignInReason = "refused" | "unavailable" | "unreachable" 
 export type VcsPasswordSignInOutcome =
     | { ok: true; token: string }
     | { ok: false; reason: VcsPasswordSignInReason };
+
+/**
+ * Why a browser sign-in did not finish. `denied`: the person said no on the approval page.
+ * `timeout`: nobody finished in the browser in time, or it was cancelled. `refused`: the
+ * server would not redeem what the browser brought back.
+ */
+export type VcsBrowserSignInReason = "denied" | "timeout" | "unreachable" | "refused" | "unknown";
+
+/**
+ * What signing in through the browser came to. The token is the same kind a password
+ * sign-in produces, and the caller adds the server with it the same way; the refresh token
+ * that keeps it alive stays in the main process.
+ */
+export type VcsBrowserSignInOutcome =
+    | { ok: true; token: string }
+    | { ok: false; reason: VcsBrowserSignInReason };
+
+/**
+ * A device sign-in under way (RFC 8628): the code to type and the page to type it on. The wait
+ * for the approval is a second call, `finishDeviceSignIn`, so the screen can show this meanwhile.
+ */
+export type VcsDeviceSignInStart =
+    | { ok: true; userCode: string; verificationUri: string; verificationUriComplete: string; expiresAt: number }
+    | { ok: false; reason: VcsBrowserSignInReason };
+
+/**
+ * What handing over a callback address by hand came to, for a browser sign-in whose
+ * redirect never reached Studio on its own.
+ *
+ * - `accepted`: it was this sign-in's answer; the waiting sign-in goes on with it.
+ * - `mismatch`: there is a sign-in waiting, and this address is not its answer.
+ * - `none`: nothing is waiting - it finished, timed out, or never started.
+ */
+export type VcsBrowserCallbackOutcome = "accepted" | "mismatch" | "none";
 
 /**
  * What a server could read inside one project's own file.

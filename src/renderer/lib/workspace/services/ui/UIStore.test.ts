@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EditorGroup, EditorTabDefinition } from "@/apps/workspace/registry/types";
 import { EDITOR_SPLIT_RATIO_EPSILON, UIStore } from "./UIStore";
 import { PanelPosition, type PanelDefinition } from "./types";
@@ -719,5 +719,24 @@ describe("UIStore editor tab updates", () => {
 
         store.closeEditorTab("a");
         expect(store.getEditorTabs().map(entry => entry.id)).toEqual(["b"]);
+    });
+
+    it("puts many actions and groups in place of the ones they stand for, and says so once", () => {
+        const store = new UIStore();
+        for (let index = 0; index < 5; index += 1) {
+            store.registerAction({ id: `a${index}`, label: "before", order: index, onClick: () => undefined });
+            store.registerActionGroup({ id: `g${index}`, label: "before", order: index });
+        }
+        const changes = vi.fn();
+        store.getEvents().on("stateChanged", changes);
+        store.updateActions([0, 1, 2, 3, 4, 9].map(index => ({ id: `a${index}`, label: "after", order: 5 - index, onClick: () => undefined })));
+        expect(changes).toHaveBeenCalledTimes(1);
+        // One nobody registered is not brought in by being updated.
+        expect(store.getActions().map(action => action.id)).toEqual(["a4", "a3", "a2", "a1", "a0"]);
+        expect(store.getActions().every(action => action.label === "after")).toBe(true);
+        store.updateActionGroups([{ id: "g1", label: "after" }, { id: "g2", label: "after" }]);
+        expect(changes).toHaveBeenCalledTimes(2);
+        store.updateActions([{ id: "nobody", label: "x", onClick: () => undefined }]);
+        expect(changes).toHaveBeenCalledTimes(2);
     });
 });

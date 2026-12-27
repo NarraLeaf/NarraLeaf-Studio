@@ -42,7 +42,8 @@ import { storyLayerLabel } from "./storyLayerLabel";
 // and the rich-run model (the one description of what an inline chip reads as). Both are data /
 // pure functions — nothing in this module renders, mounts or touches a workspace service.
 import { getCommandGroup, type StoryCommandGroupId } from "@/apps/workspace/modules/story/scene-editor/storyCommandCategories";
-import { isEventRun, isInterpolationRun, isTextRun, segmentToRuns } from "@/apps/workspace/modules/story/scene-editor/richText";
+import { isEventRun, isImageRun, isInterpolationRun, isTextRun, segmentToRuns } from "@/apps/workspace/modules/story/scene-editor/richText";
+import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { storyAppearanceLabel } from "@/apps/workspace/modules/story/scene-editor/storyAppearanceLabel";
 
 /**
@@ -161,6 +162,8 @@ export type StoryRowLookups = {
      * as it does for a blueprint not created yet: the payload holds an id and nothing else.
      */
     blueprintName?: (blueprintId: string) => string | null;
+    /** The name of one of the project's own story commands, or `null` when it has been deleted. */
+    customCommandName?: (commandId: string) => string | null;
 };
 
 /**
@@ -235,6 +238,11 @@ export function storyTextSegmentPlain(segment: StoryTextSegment, lookups: StoryR
         } else if (isEventRun(run)) {
             const expression = run.event.expression;
             out += (expression ? storyAppearanceLabel(expression, lookups.appearanceName) : null) ?? "";
+        } else if (isImageRun(run)) {
+            const image = cleanStoryInlineImage(run.image);
+            out += image?.alt
+                || (image?.assetId ? lookups.assetName?.(image.assetId) : null)
+                || translate("story.richText.imageFallback");
         } else {
             out += run.pause === true ? "" : formatStorySecondsLabel(run.pause);
         }
@@ -251,10 +259,17 @@ export function storyTextSegmentPlain(segment: StoryTextSegment, lookups: StoryR
  * variable came out as the bare fallback word. That sentence is not only read on screen: the story
  * script export writes it to disk.
  */
-function interpolationLabel(interpolation: StoryInterpolationRef, lookups: StoryVariableNameLookups): string {
-    return interpolation.kind === "variable"
-        ? variableRefShortLabel(interpolation.target, lookups)
-        : translate("story.describe.blueprint");
+export function interpolationLabel(
+    interpolation: StoryInterpolationRef,
+    lookups: StoryVariableNameLookups & Pick<StoryRowLookups, "blueprintName">,
+): string {
+    if (interpolation.kind === "variable") {
+        return variableRefShortLabel(interpolation.target, lookups);
+    }
+    if (interpolation.kind === "expression") {
+        return interpolation.expression.source.trim() || translate("story.condition.summaryExpression");
+    }
+    return lookups.blueprintName?.(interpolation.blueprintId) ?? translate("story.describe.blueprint");
 }
 
 /** Whether a segment holds anything at all (the editor swaps in a placeholder when it does not). */
@@ -436,7 +451,7 @@ export type StoryBlockBadgeId =
     | "narration" | "dialogue" | "choice" | "choiceOption"
     | "background" | "character" | "audio" | "variable" | "wait" | "image"
     | "transform" | "displayable" | "text" | "layer" | "video" | "vfx" | "nvl"
-    | "blueprint" | "camera" | "effect" | "plugin" | "rumble" | "input" | "page"
+    | "blueprint" | "camera" | "effect" | "plugin" | "custom" | "rumble" | "input" | "page"
     | "label" | "goto" | "break" | "cut" | "ending" | "quit" | "control" | "jump" | "invalid" | "declaration" | "note" | "empty";
 
 export type StoryBlockBadge = {
@@ -492,6 +507,9 @@ export function storyBlockBadge(block: StoryBlock): StoryBlockBadge {
         // line to something outside the scene's own vocabulary. It needs to be tellable apart at a
         // glance precisely because it is the one row whose behaviour is not in the document.
         if (block.payload.action === "plugin") return badge("plugin", "story.badge.plugin", "utils");
+        // A call to one of the project's own commands: its own badge, in the 自定义 hue the menu files
+        // it under, rather than the defensive "Effect" below.
+        if (block.payload.action === "customCommand") return badge("custom", "story.badge.custom", "custom");
         // Two badges for one payload arm, split the way the commands are filed: a rumble is
         // feedback about the moment on screen (场景), a lock or a wait decides when the story moves
         // on (流程).
@@ -706,7 +724,10 @@ function describeAssignment(
         if (sceneId !== null && scenes !== undefined) {
             return `${name} = ${getStorySceneName(scenes, sceneId)}`;
         }
-        return `${name} = ${String(payload.value)}`;
+        return `${name} = ${conditionValueLabel(payload.value)}`;
+    }
+    if (ast.kind === "literal" && typeof ast.value === "boolean") {
+        return `${name} = ${conditionValueLabel(ast.value)}`;
     }
     const targetKey = storyVariableRefKey(payload.target);
     const readsTarget = (node: StoryExpr) => node.kind === "var" && storyVariableRefKey(node.target) === targetKey;
@@ -967,12 +988,13 @@ export function describeStoryBlock(block: StoryBlock, lookups: StoryRowLookups):
                 ?? translate("story.describe.pluginAction");
         }
         if (payload.action === "input") return describeInput(payload, lookups);
+        if (payload.action === "customCommand") return lookups.customCommandName?.(payload.commandId) ?? translate("story.badge.custom");
         // The page IS the row, as it is a quit's: "Open page" alone would leave an author opening every
         // such row to find which one is the phone.
         if (payload.action === "page") {
-            const page = payload.surfaceId
-                ? lookups.surfaceName?.(payload.surfaceId) ?? payload.surfaceId
-                : "";
+            // A page that is gone, or that this surface has no names for, reads as none chosen: the
+            // payload holds an id and nothing else.
+            const page = payload.surfaceId ? lookups.surfaceName?.(payload.surfaceId) : null;
             return page ? translate("story.describe.page", { page }) : translate("story.describe.pageUnset");
         }
         return translate("story.badge.effect");
@@ -1011,9 +1033,7 @@ export function describeStoryBlock(block: StoryBlock, lookups: StoryRowLookups):
         // The page IS the row, the way the name is an ending's: "Quit" on its own would leave an
         // author opening every such row to find which one goes to the map.
         if (block.payload.control === "quit") {
-            const page = block.payload.surfaceId
-                ? lookups.surfaceName?.(block.payload.surfaceId) ?? block.payload.surfaceId
-                : "";
+            const page = block.payload.surfaceId ? lookups.surfaceName?.(block.payload.surfaceId) : null;
             return page
                 ? translate("story.describe.quit", { page })
                 : translate("story.describe.quitUnset");

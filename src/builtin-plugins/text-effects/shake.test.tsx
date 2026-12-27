@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeInlineTextEffectRenderProps } from "narraleaf-studio/runtime";
 import manifest from "./manifest.json";
 import { TEXT_EFFECTS_MESSAGES } from "./messages";
+import { PULSE_EFFECT_ID, SIZE_EFFECT_ID, WAVE_EFFECT_ID } from "./motion";
 import { SHAKE_EFFECT_ID, SHAKE_PARAMS, ShakeText, shakePhase } from "./shake";
+import { TIP_EFFECT_ID } from "./tip";
 
 function props(overrides: Partial<RuntimeInlineTextEffectRenderProps> = {}): RuntimeInlineTextEffectRenderProps {
     return {
@@ -57,16 +59,22 @@ describe("ShakeText", () => {
 });
 
 describe("Text Effects plugin", () => {
-    it("declares the effect it registers", () => {
-        expect(manifest.contributes.inlineTextEffects).toEqual([SHAKE_EFFECT_ID]);
+    it("declares every effect it registers", () => {
+        expect(manifest.contributes.inlineTextEffects).toEqual([
+            SHAKE_EFFECT_ID,
+            WAVE_EFFECT_ID,
+            PULSE_EFFECT_ID,
+            SIZE_EFFECT_ID,
+            TIP_EFFECT_ID,
+        ]);
     });
 
     it("names everything in every language, without a closing full stop", () => {
-        const { en, zh, ja } = TEXT_EFFECTS_MESSAGES.messages;
-        for (const table of [zh, ja]) {
+        const { en, zh, "zh-Hant": zhHant, ja } = TEXT_EFFECTS_MESSAGES.messages;
+        for (const table of [zh, zhHant, ja]) {
             expect(Object.keys(table).sort()).toEqual(Object.keys(en).sort());
         }
-        for (const value of [...Object.values(zh), ...Object.values(ja)]) {
+        for (const value of [...Object.values(zh), ...Object.values(zhHant), ...Object.values(ja)]) {
             expect(value).not.toMatch(/[。.]$/);
         }
     });

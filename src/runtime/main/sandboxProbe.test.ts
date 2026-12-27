@@ -134,7 +134,8 @@ describe("the real machine", () => {
         expect(host.canExecute(path.join(__dirname, "no-such-file"))).toBe(false);
     });
 
-    it("names the binary this process runs", () => {
+    it("names the binary this process runs, or the one a caller names", () => {
         expect(path.isAbsolute(host.executable())).toBe(true);
+        expect(nodeSandboxProbeHost("/opt/preview/electron").executable()).toBe("/opt/preview/electron");
     });
 });

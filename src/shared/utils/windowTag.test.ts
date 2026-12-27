@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { installWindowTag, readWindowTag, tagTitle, type TaggableWindow } from "./windowTag";
+import { installWindowTag, keepTaggedWindowsDrawing, readWindowTag, tagTitle, type TaggableWindow } from "./windowTag";
 
 class FakeWindow implements TaggableWindow {
     public title = "Electron";
@@ -112,5 +112,33 @@ describe("installWindowTag", () => {
         window.title = "Gone";
         flush();
         expect(window.title).toBe("Gone");
+    });
+});
+
+describe("keepTaggedWindowsDrawing", () => {
+    const disabledAfter = (tag: string | null, launched: Record<string, string> = {}) => {
+        const switches = { ...launched };
+        keepTaggedWindowsDrawing({
+            getSwitchValue: name => switches[name] ?? "",
+            appendSwitch: (name, value) => { switches[name] = value; },
+        }, tag);
+        return switches["disable-features"];
+    };
+
+    it("stops Chromium from treating a tagged window as covered", () => {
+        expect(disabledAfter("jitter fix")).toBe("CalculateNativeWinOcclusion");
+    });
+
+    it("leaves an untagged launch alone", () => {
+        expect(disabledAfter(null)).toBeUndefined();
+    });
+
+    it("keeps the features the launch disabled itself", () => {
+        expect(disabledAfter("jitter fix", { "disable-features": "Foo,Bar" })).toBe("Foo,Bar,CalculateNativeWinOcclusion");
+        expect(disabledAfter("jitter fix", { "disable-features": "CalculateNativeWinOcclusion,Foo" })).toBe("CalculateNativeWinOcclusion,Foo");
+    });
+
+    it("gives way to a launch that asks for the feature", () => {
+        expect(disabledAfter("jitter fix", { "enable-features": "CalculateNativeWinOcclusion" })).toBeUndefined();
     });
 });

@@ -13,6 +13,7 @@ import { storySceneHistoryScope } from "@/lib/workspace/services/history/history
 import { Button, Select, type SelectOption } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
 import { useWorkspace } from "../../context";
+import { useCanvasDeleteKeys } from "../../hooks";
 import { useRegistry } from "../../registry";
 import { useFreezeGuard } from "../../components/ui/freezeGuard";
 import { createStorySceneEditorTab } from "../story/scene-editor/openStorySceneEditorTab";
@@ -279,10 +280,24 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
         persist({ viewport });
     }, [persist]);
 
-    const handleResetLayout = useCallback(() => {
+    const handleResetLayout = useCallback(async () => {
+        // The arrangement is view state with no undo of its own, so one click used to throw away
+        // every box the author had placed. Nothing placed, nothing to ask about.
+        if (Object.keys(positions).length === 0) {
+            return;
+        }
+        const uiService = context?.services.get<UIService>(Services.UI);
+        if (uiService) {
+            const confirmed = await uiService.showDestructiveConfirm(
+                t("story.flow.action.resetLayoutConfirm"),
+                t("story.flow.action.resetLayoutDetail"),
+                t("story.flow.action.resetLayout"),
+            );
+            if (!confirmed) return;
+        }
         setPositions({});
         persist({ positions: {} });
-    }, [persist]);
+    }, [context, persist, positions, t]);
 
     const handleToggleSceneExpanded = useCallback((sceneId: StorySceneId) => {
         setExpandedSceneIds(current => {
@@ -423,6 +438,8 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
             : { connect: handleConnect, disconnect: handleDisconnect, reveal: handleRevealJumps }
     ), [freeze.frozen, handleConnect, handleDisconnect, handleRevealJumps]);
 
+    const deleteKeys = useCanvasDeleteKeys(tabId);
+
     const variableOptions = useMemo<SelectOption[]>(() => [
         { value: NO_VARIABLE_FOCUS, label: t("story.flow.variable.none") },
         ...numericVariables.map(variable => ({
@@ -485,7 +502,7 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
         const sceneIds = new Set<StorySceneId>();
         const edgeIds = new Set<string>();
         for (const [sceneId, effects] of focus.sceneEffects) {
-            if (effects.some(effect => effect.variableKey === focus.variable.key)) {
+            if (effects.some(effect => effect.variableKey === focus.variable.key || effect.variableKey === "*")) {
                 sceneIds.add(sceneId);
             }
         }
@@ -706,6 +723,7 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
                             // selected route is being read *for*.
                             highlight={selectionHighlight ?? variableHighlight}
                             editing={editing}
+                            deleteKeyCode={deleteKeys}
                         />
                     )}
                 </div>

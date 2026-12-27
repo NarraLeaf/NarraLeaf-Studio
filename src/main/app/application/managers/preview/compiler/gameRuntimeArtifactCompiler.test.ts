@@ -12,6 +12,7 @@ import {
     createAssetOverlay,
     projectStamp,
     archiveReaderPath,
+    privateBindingsAvailable,
     OVERLAY_FILE_EXTENSION,
 } from "@narraleaf/bindings";
 import {
@@ -64,6 +65,7 @@ const CURRENT_ICON_PLATFORM = process.platform === "darwin"
       : "linux";
 
 let tempDir = "";
+const privateBindings = privateBindingsAvailable();
 
 describe("game runtime artifact compiler", () => {
     beforeEach(async () => {
@@ -457,6 +459,34 @@ describe("game runtime artifact compiler", () => {
             shutdownTimeoutMs: 3000,
             restart: { maxRetries: 3, backoffMs: 1000 },
         }]);
+    });
+
+    it("uses a universal Mac sidecar when compiling a thin Mac target", async () => {
+        const projectPath = path.join(tempDir, "project");
+        const runtimeDistDir = path.join(tempDir, "runtime-dist");
+        const pluginInstallDir = path.join(tempDir, "plugins", SIDECAR_PLUGIN_ID);
+        await createRuntimeDist(runtimeDistDir);
+        await createMinimalProject(projectPath);
+        await writeAsset(projectPath, ASSET_ID, "local image bytes");
+        await writeProjectIcon(projectPath, "configured icon bytes");
+        const manifest = await writeSidecarPlugin({
+            installDir: pluginInstallDir,
+            files: { "bin/tool": "universal bridge" },
+            entry: "bin/tool",
+            include: ["bin/tool"],
+            targets: { "macos-universal": { entry: "bin/tool", include: ["bin/tool"] } },
+        });
+
+        const result = await compileGameRuntimeArtifact({
+            ...previewCompileInput(projectPath, runtimeDistDir, 47345),
+            platformKeys: ["macos-arm64"],
+            runtimePlugins: [pluginSource(manifest, pluginInstallDir)],
+        });
+
+        await expect(fs.readFile(
+            path.join(result.appDir, "sidecars", SIDECAR_PLUGIN_ID, SIDECAR_ID, "bin", "tool"),
+            "utf-8",
+        )).resolves.toBe("universal bridge");
     });
 
     /*
@@ -954,7 +984,7 @@ describe("game runtime artifact compiler", () => {
         });
     });
 
-    it("consolidates the pack, assets and plugins into a single protected store", async () => {
+    it.skipIf(!privateBindings)("consolidates the pack, assets and plugins into a single protected store", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         const pluginInstallDir = path.join(tempDir, "plugins", "acme.sample-plugin");
@@ -1087,7 +1117,7 @@ describe("game runtime artifact compiler", () => {
          * takes opening the store first. The scripts were moved in and also left behind, so the
          * package shipped them as plain text beside the store meant to hold them.
          */
-        it("are inside the protected store and nowhere else", async () => {
+        it.skipIf(!privateBindings)("are inside the protected store and nowhere else", async () => {
             const projectPath = path.join(tempDir, "project");
             const runtimeDistDir = path.join(tempDir, "runtime-dist");
             await createRuntimeDist(runtimeDistDir);
@@ -1226,7 +1256,7 @@ describe("game runtime artifact compiler", () => {
      * debugger attached to the process that holds the decrypted content. So the artifact does not
      * carry the claim at all, and says why.
      */
-    it("keeps the debuggable marker on a protected build, and says how far it reaches", async () => {
+    it.skipIf(!privateBindings)("keeps the debuggable marker on a protected build, and says how far it reaches", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -1275,7 +1305,7 @@ describe("game runtime artifact compiler", () => {
      * Asserted against the bytes inside the store rather than against the returned pack, because the
      * returned object is the compiler's own and the artifact is what a player receives.
      */
-    it("ships a protected production build with no asset manifest and no asset names", async () => {
+    it.skipIf(!privateBindings)("ships a protected production build with no asset manifest and no asset names", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -1328,7 +1358,7 @@ describe("game runtime artifact compiler", () => {
      * whose entry is in a subdirectory. They take different paths through the runtime and only the
      * second exercises the fallback that lets the mount URL carry no file name.
      */
-    it("ships model bundles by id, with their entry paths in the payload rather than the pack", async () => {
+    it.skipIf(!privateBindings)("ships model bundles by id, with their entry paths in the payload rather than the pack", async () => {
         const FLAT_MODEL = "3c1d0a70-0000-4000-8000-00000000000a";
         const NESTED_MODEL = "3c1d0a70-0000-4000-8000-00000000000b";
         const projectPath = path.join(tempDir, "project");
@@ -1484,6 +1514,32 @@ describe("game runtime artifact compiler", () => {
         expect(manifest.narraleaf.userDataDir).toBeUndefined();
     });
 
+    it("accepts a desktop runtime built without private bindings for a loose build", async () => {
+        const projectPath = path.join(tempDir, "project");
+        const runtimeDistDir = path.join(tempDir, "runtime-dist");
+        await createRuntimeDist(runtimeDistDir, "0.44.0-test", { includeSupport: false });
+        await createMinimalProject(projectPath);
+        await writeAsset(projectPath, ASSET_ID, "local image bytes");
+        await writeProjectIcon(projectPath, "configured icon bytes");
+
+        const result = await compileGameRuntimeArtifact(previewCompileInput(projectPath, runtimeDistDir, 47325));
+
+        await expect(fs.access(path.join(result.appDir, "bindings.js"))).rejects.toThrow();
+        await expect(fs.access(path.join(result.appDir, "vendor.js"))).rejects.toThrow();
+    });
+
+    it("requires private bindings when a runtime without support modules is protected", async () => {
+        const projectPath = path.join(tempDir, "project");
+        const runtimeDistDir = path.join(tempDir, "runtime-dist");
+        await createRuntimeDist(runtimeDistDir, "0.44.0-test", { includeSupport: false });
+        await createMinimalProject(projectPath);
+
+        await expect(compileGameRuntimeArtifact({
+            ...previewCompileInput(projectPath, runtimeDistDir, 47324),
+            protectAssets: true,
+        })).rejects.toThrow(/private @narraleaf\/bindings|bindings\.js, vendor\.js/);
+    });
+
     it("rejects a runtime dist without a build manifest", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
@@ -1532,7 +1588,7 @@ describe("game runtime artifact compiler", () => {
      * check written against the path would keep passing when a third mechanism
      * starts copying project files.
      */
-    it("never writes the distribution key into the artifact", async () => {
+    it.skipIf(!privateBindings)("never writes the distribution key into the artifact", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -1561,7 +1617,7 @@ describe("game runtime artifact compiler", () => {
      * unprotected build - nothing else there would ever bind it, and an unbound
      * one reads no patch while looking entirely healthy.
      */
-    it("publishes the verification key and binds the binary on an unprotected build", async () => {
+    it.skipIf(!privateBindings)("publishes the verification key and binds the binary on an unprotected build", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -1618,7 +1674,7 @@ describe("game runtime artifact compiler", () => {
      * other's patches: an edition is a separate title, and a demo accepting the
      * full game's content would undo the whole reason a demo is built.
      */
-    it("keeps editions of one project on separate keys", async () => {
+    it.skipIf(!privateBindings)("keeps editions of one project on separate keys", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -1853,11 +1909,14 @@ function packagedCompileInput(
 async function createRuntimeDist(
     runtimeDistDir: string,
     engineVersion: string | null = "0.44.0-test",
+    options: { includeSupport?: boolean } = {},
 ): Promise<void> {
     await fs.mkdir(runtimeDistDir, { recursive: true });
     await fs.writeFile(path.join(runtimeDistDir, "main.js"), "// main", "utf-8");
-    await fs.writeFile(path.join(runtimeDistDir, "bindings.js"), "// bindings", "utf-8");
-    await fs.writeFile(path.join(runtimeDistDir, "vendor.js"), "// vendor", "utf-8");
+    if (options.includeSupport !== false) {
+        await fs.writeFile(path.join(runtimeDistDir, "bindings.js"), "// bindings", "utf-8");
+        await fs.writeFile(path.join(runtimeDistDir, "vendor.js"), "// vendor", "utf-8");
+    }
     await fs.writeFile(path.join(runtimeDistDir, "preload.js"), "// preload", "utf-8");
     await fs.writeFile(path.join(runtimeDistDir, "renderer.js"), "// renderer", "utf-8");
     await fs.writeFile(path.join(runtimeDistDir, "renderer.css"), "/* renderer css */", "utf-8");
@@ -2302,7 +2361,7 @@ describe("weather clips in the pack", () => {
      * on with a warning, which handed the author a package that any copy of the
      * codec package can open, having told them their content was protected.
      */
-    it("refuses to build protected content it cannot compile a codec for", async () => {
+    it.skipIf(!privateBindings)("refuses to build protected content it cannot compile a codec for", async () => {
         const projectPath = path.join(tempDir, "refuses");
         const runtimeDistDir = path.join(tempDir, "runtime-dist-refuses");
         await createRuntimeDist(runtimeDistDir);
@@ -2332,7 +2391,7 @@ describe("weather clips in the pack", () => {
      * readable however much else moves. What is in them is the loader that asks
      * the store for the game, not the game.
      */
-    it("keeps a protected build's interface code in the store, not beside it", async () => {
+    it.skipIf(!privateBindings)("keeps a protected build's interface code in the store, not beside it", async () => {
         const projectPath = path.join(tempDir, "project");
         const runtimeDistDir = path.join(tempDir, "runtime-dist");
         await createRuntimeDist(runtimeDistDir);
@@ -2375,7 +2434,7 @@ describe("weather clips in the pack", () => {
      * refuses. It was silent - the build succeeded, the installer was produced,
      * and the game failed on a player's machine at first start.
      */
-    it("stages a codec copy for every target a packaged build serves", { timeout: 60_000 }, async () => {
+    it.skipIf(!privateBindings)("stages a codec copy for every target a packaged build serves", { timeout: 60_000 }, async () => {
         const toolchain = localToolchain();
         if (!toolchain) {
             // Loud rather than silent: this needs a C toolchain, and a machine

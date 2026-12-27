@@ -2,6 +2,7 @@ import { execFile } from "child_process";
 import fs from "fs/promises";
 import path from "path";
 import { promisify } from "util";
+import { DETACHED_SIGNATURE_SUFFIX } from "@shared/types/gameBuild";
 import { countBuildStep } from "./stepProgress";
 import type { GameBuildWorkerGpgSigning } from "./protocol";
 
@@ -151,7 +152,7 @@ async function findGitBundledGpg(pathDirs: string[]): Promise<string | null> {
 
 /** Detached-signature file for an artifact: `<artifact>.asc`, beside it. */
 export function detachedSignaturePath(artifact: string): string {
-    return `${artifact}.asc`;
+    return `${artifact}${DETACHED_SIGNATURE_SUFFIX}`;
 }
 
 /**

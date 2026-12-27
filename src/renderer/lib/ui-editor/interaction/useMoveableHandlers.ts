@@ -1,4 +1,4 @@
-import { useCallback, useRef, startTransition } from "react";
+import { useCallback, useEffect, useRef, startTransition } from "react";
 import type {
     OnDrag,
     OnDragEnd,
@@ -30,6 +30,7 @@ import {
 } from "./utils";
 import { createGestureDeadzone, type GestureDeadzone } from "./gestureDeadzone";
 import { applyLockedAspectToResizePreview } from "@/lib/ui-editor/layout/aspectRatioLock";
+import { hasDynamicAutoLayoutSizing, normalizeUILayoutSizing } from "@/lib/ui-editor/layout/autoLayout";
 import { isUIElementFlowLayoutChild, type UIDocument, type UILayout } from "@shared/types/ui-editor/document";
 import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import { UIEditorStateService } from "@/lib/workspace/services/ui-editor/UIEditorStateService";
@@ -66,6 +67,29 @@ type ResizeStartEntry = {
     aspectInitialSx: number;
     aspectInitialSy: number;
 };
+
+/** Inline styles a dynamic-size element had before a resize preview borrowed its size controls. */
+type ResizeOriginalStyle = {
+    width: string;
+    height: string;
+    flexGrow: string;
+    flexShrink: string;
+    flexBasis: string;
+    alignSelf: string;
+    minWidth: string;
+    minHeight: string;
+};
+
+function restoreResizeStyle(target: HTMLElement, style: ResizeOriginalStyle): void {
+    target.style.width = style.width;
+    target.style.height = style.height;
+    target.style.flexGrow = style.flexGrow;
+    target.style.flexShrink = style.flexShrink;
+    target.style.flexBasis = style.flexBasis;
+    target.style.alignSelf = style.alignSelf;
+    target.style.minWidth = style.minWidth;
+    target.style.minHeight = style.minHeight;
+}
 
 function setImagePreviewFlipVars(target: HTMLElement, flipX: number, flipY: number) {
     target.style.setProperty("--nl-image-drag-flip-x", String(flipX));
@@ -122,7 +146,7 @@ export type SmartSnapContext = {
     surfaceId: string;
     designSize: { width: number; height: number };
     isEnabled: () => boolean;
-    /** When true (e.g. Alt held), snapping is skipped for this gesture. */
+    /** When true (Cmd/Ctrl held), snapping is skipped for this gesture. */
     isSuspended: () => boolean;
     setGuides: (guides: ActiveSnapGuides | null) => void;
     /** Elements excluded from snap targets (typically the current selection). */
@@ -186,7 +210,40 @@ type MoveableHandlersConfig = {
     beginTransform: () => void;
     endTransform: () => void;
     smartSnap?: SmartSnapContext;
+    /**
+     * Places copies of the dragged elements where an Alt-drag dropped them, leaving the originals
+     * where they were (`positions` keyed by the original's id). Absent, Alt does nothing to a drag.
+     */
+    duplicateOnDrop?: (positions: Record<string, { x: number; y: number }>) => boolean;
 };
+
+/**
+ * Shift while moving keeps the move on one axis, the one the pointer has travelled further along.
+ * Read from each move's own event, so Shift can be pressed or let go mid-drag.
+ */
+export function constrainDragToAxis(translateX: number, translateY: number, constrain: boolean): [number, number] {
+    if (!constrain) {
+        return [translateX, translateY];
+    }
+    return Math.abs(translateX) >= Math.abs(translateY) ? [translateX, 0] : [0, translateY];
+}
+
+/** The step Shift turns a rotation in. */
+const ROTATION_SNAP_DEGREES = 15;
+
+/**
+ * A canvas gesture commits whole design pixels, as a design tool does. A drag at 33% zoom used to
+ * leave `x: 103.03, w: 248.48` behind: values no one typed and every neighbour then has to match.
+ */
+function wholePixel(value: number): number {
+    return Math.round(value);
+}
+
+/** Whether a gesture's input event has a modifier down (Moveable hands the native event through). */
+function inputHas(event: { inputEvent?: unknown }, key: "shiftKey" | "altKey"): boolean {
+    const input = event.inputEvent as Partial<Record<"shiftKey" | "altKey", boolean>> | null | undefined;
+    return Boolean(input?.[key]);
+}
 
 export type MoveableHandlers = {
     handleDragStart: (e: OnDragStart) => void;
@@ -219,15 +276,57 @@ export function useMoveableHandlers({
     beginTransform,
     endTransform,
     smartSnap,
+    duplicateOnDrop,
 }: MoveableHandlersConfig): MoveableHandlers {
     const layoutCache = useRef<Map<string, UILayout>>(new Map());
     const dragDeltaCache = useRef<Map<string, [number, number]>>(new Map());
     const resizeCache = useRef<Map<string, ResizeCacheEntry>>(new Map());
     const resizeStartCache = useRef<Map<string, ResizeStartEntry>>(new Map());
+    const resizeOriginalStyleCache = useRef<Map<string, ResizeOriginalStyle>>(new Map());
     const rotateCache = useRef<Map<string, number>>(new Map());
     const snapLinesCacheRef = useRef<SnapGuideLine[]>([]);
     // Moveable runs one able at a time, so drag, resize and rotate can share a single deadzone.
     const gestureDeadzone = useRef<GestureDeadzone>(createGestureDeadzone());
+    /**
+     * What stays behind while an Alt-drag carries a copy away: a still picture of each dragged
+     * element at its starting place, so the author sees the original stay put as they drag. Only a
+     * picture - no element id, no selectable class, no pointer - and gone when the drag ends.
+     */
+    const duplicateGhosts = useRef<HTMLElement[]>([]);
+    const syncDuplicateGhosts = useCallback(
+        (show: boolean) => {
+            if (!show) {
+                duplicateGhosts.current.forEach(ghost => ghost.remove());
+                duplicateGhosts.current = [];
+                return;
+            }
+            if (duplicateGhosts.current.length > 0) {
+                return;
+            }
+            duplicateGhosts.current = selectedTargets.flatMap(target => {
+                const elementId = target.dataset.uiElementId;
+                const parent = target.parentNode;
+                if (!elementId || !parent) {
+                    return [];
+                }
+                const ghost = target.cloneNode(true) as HTMLElement;
+                for (const node of [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>("[data-ui-element-id], .ui-editor-node"))]) {
+                    node.removeAttribute("data-ui-element-id");
+                    node.classList.remove("ui-editor-node");
+                }
+                ghost.style.transform = buildTransform(0, 0, layoutCache.current.get(elementId)?.rotation);
+                ghost.style.outline = "";
+                ghost.style.pointerEvents = "none";
+                ghost.setAttribute("aria-hidden", "true");
+                ghost.inert = true;
+                parent.insertBefore(ghost, target);
+                return [ghost];
+            });
+        },
+        [selectedTargets],
+    );
+    useEffect(() => () => syncDuplicateGhosts(false), [syncDuplicateGhosts]);
+
     const performanceHintCache = useRef<
         Map<HTMLElement, { willChange: string; backfaceVisibility: string; transformOrigin: string }>
     >(new Map());
@@ -322,8 +421,11 @@ export function useMoveableHandlers({
         selectionIds.forEach(cacheLayoutForElement);
     }, [cacheLayoutForElement, selectionIds]);
 
-    const finalizeDrag = useCallback(() => {
+    const finalizeDrag = useCallback((duplicate = false) => {
+        syncDuplicateGhosts(false);
+        const copying = duplicate && duplicateOnDrop != null;
         const patches: Record<string, Partial<UILayout>> = {};
+        const copyPositions: Record<string, { x: number; y: number }> = {};
         // A move made while a state is entered is about where the element sits *in that state*, and
         // the state may already be holding it away from where it rests - so the gesture starts from
         // the position on screen, not from the layout, or the offset the state carries is lost.
@@ -346,16 +448,22 @@ export function useMoveableHandlers({
             }
             const stateOffset =
                 currentStateOffset(documentService.getDocument(), enteredState, elementId) ?? { x: 0, y: 0 };
-            const nextX = initialLayout.x + stateOffset.x + translateX;
-            const nextY = initialLayout.y + stateOffset.y + translateY;
-            patches[elementId] = {
-                x: nextX,
-                y: nextY,
-            };
-            // Keep the DOM at its final absolute position before React applies
-            // the updated layout, so the controller does not flash back for a frame.
-            target.style.left = `${nextX}px`;
-            target.style.top = `${nextY}px`;
+            const nextX = wholePixel(initialLayout.x + stateOffset.x + translateX);
+            const nextY = wholePixel(initialLayout.y + stateOffset.y + translateY);
+            if (copying) {
+                // The copy goes where the drag ended; the original goes back to where it was, which
+                // is where its DOM still is - the drag only ever moved it by transform.
+                copyPositions[elementId] = { x: wholePixel(initialLayout.x + translateX), y: wholePixel(initialLayout.y + translateY) };
+            } else {
+                patches[elementId] = {
+                    x: nextX,
+                    y: nextY,
+                };
+                // Keep the DOM at its final absolute position before React applies
+                // the updated layout, so the controller does not flash back for a frame.
+                target.style.left = `${nextX}px`;
+                target.style.top = `${nextY}px`;
+            }
             applyFinalTransform(target, initialLayout.rotation);
             layoutCache.current.delete(elementId);
             dragDeltaCache.current.delete(elementId);
@@ -370,11 +478,14 @@ export function useMoveableHandlers({
                 );
             });
         }
+        if (copying && Object.keys(copyPositions).length > 0) {
+            duplicateOnDrop(copyPositions);
+        }
         clearPerformanceHints();
         clearSmartSnapGuides();
         scheduleMoveableRectUpdate();
         endTransform();
-    }, [clearPerformanceHints, clearSmartSnapGuides, documentService, selectedTargets, scheduleMoveableRectUpdate, endTransform, smartSnap]);
+    }, [clearPerformanceHints, clearSmartSnapGuides, documentService, duplicateOnDrop, selectedTargets, scheduleMoveableRectUpdate, endTransform, smartSnap, syncDuplicateGhosts]);
 
     const finalizeResize = useCallback(() => {
         const patches: Record<string, Partial<UILayout>> = {};
@@ -393,26 +504,45 @@ export function useMoveableHandlers({
             const flipBaselineX = getResizeFlipBaseline(initialLayout, startData, "x");
             const flipBaselineY = getResizeFlipBaseline(initialLayout, startData, "y");
             const patch: Partial<UILayout> = {};
+            // Whole pixels, and never narrower than one: a handle dragged exactly onto the opposite
+            // edge with snapping off committed a box of zero width.
             if (cached?.width !== undefined) {
-                patch.width = Math.abs(cached.width);
+                patch.width = Math.max(1, wholePixel(Math.abs(cached.width)));
             }
             if (cached?.height !== undefined) {
-                patch.height = Math.abs(cached.height);
+                patch.height = Math.max(1, wholePixel(Math.abs(cached.height)));
+            }
+            // Dragging a Hug/Fill edge is how Figma switches that axis to a fixed size. Only the
+            // axis whose rendered size actually changed becomes fixed, so resizing a wide Hug frame
+            // horizontally leaves its height hugging its contents.
+            if (element && initialLayout) {
+                if (
+                    cached?.width !== undefined
+                    && Math.abs(Math.abs(cached.width) - Math.abs(initialLayout.width)) > 0.01
+                ) {
+                    patch.widthSizing = "fixed";
+                }
+                if (
+                    cached?.height !== undefined
+                    && Math.abs(Math.abs(cached.height) - Math.abs(initialLayout.height)) > 0.01
+                ) {
+                    patch.heightSizing = "fixed";
+                }
             }
             if (!isFlowChild && cached?.x !== undefined) {
-                patch.x = cached.x;
+                patch.x = wholePixel(cached.x);
             } else if (!isFlowChild && initialLayout) {
                 patch.x = initialLayout.x;
             }
             if (!isFlowChild && cached?.y !== undefined) {
-                patch.y = cached.y;
+                patch.y = wholePixel(cached.y);
             } else if (!isFlowChild && initialLayout) {
                 patch.y = initialLayout.y;
             }
             const [translateX, translateY] = dragDeltaCache.current.get(elementId) ?? [0, 0];
             if (!isFlowChild && initialLayout && (translateX !== 0 || translateY !== 0)) {
-                patch.x = initialLayout.x + translateX;
-                patch.y = initialLayout.y + translateY;
+                patch.x = wholePixel(initialLayout.x + translateX);
+                patch.y = wholePixel(initialLayout.y + translateY);
             }
             if (Object.keys(patch).length > 0) {
                 patches[elementId] = patch;
@@ -430,18 +560,31 @@ export function useMoveableHandlers({
                     imageFlipPatches[elementId] = nextProps;
                 }
             }
+            const originalStyle = resizeOriginalStyleCache.current.get(elementId);
+            resizeOriginalStyleCache.current.delete(elementId);
             layoutCache.current.delete(elementId);
             resizeCache.current.delete(elementId);
             resizeStartCache.current.delete(elementId);
             dragDeltaCache.current.delete(elementId);
             clearImagePreviewFlipVars(target);
             applyFinalTransform(target, initialLayout?.rotation);
+            if (originalStyle && isHTMLElement(target)) {
+                restoreResizeStyle(target, originalStyle);
+            }
             if (patch.width !== undefined || patch.height !== undefined) {
                 const finalWidth = patch.width ?? (initialLayout ? Math.abs(initialLayout.width) : 0);
                 const finalHeight = patch.height ?? (initialLayout ? Math.abs(initialLayout.height) : 0);
-                target.style.width = `${finalWidth}px`;
-                target.style.height = `${finalHeight}px`;
-            } else {
+                // A non-resized dynamic axis keeps its browser-managed size until React's updated
+                // props arrive; the other axis gets the committed pixel size immediately.
+                const widthMode = element ? normalizeUILayoutSizing(element.layout.widthSizing) : "fixed";
+                const heightMode = element ? normalizeUILayoutSizing(element.layout.heightSizing) : "fixed";
+                if (!originalStyle || widthMode === "fixed" || patch.widthSizing === "fixed") {
+                    target.style.width = `${finalWidth}px`;
+                }
+                if (!originalStyle || heightMode === "fixed" || patch.heightSizing === "fixed") {
+                    target.style.height = `${finalHeight}px`;
+                }
+            } else if (isHTMLElement(target)) {
                 target.style.width = "";
                 target.style.height = "";
             }
@@ -522,11 +665,16 @@ export function useMoveableHandlers({
                 return;
             }
             const layout = layoutCache.current.get(elementId);
+            const originalStyle = resizeOriginalStyleCache.current.get(elementId);
+            resizeOriginalStyleCache.current.delete(elementId);
             layoutCache.current.delete(elementId);
             resizeCache.current.delete(elementId);
             resizeStartCache.current.delete(elementId);
             dragDeltaCache.current.delete(elementId);
             clearImagePreviewFlipVars(target);
+            if (originalStyle && isHTMLElement(target)) {
+                restoreResizeStyle(target, originalStyle);
+            }
             applyFinalTransform(target, layout?.rotation);
         });
         clearPerformanceHints();
@@ -553,7 +701,68 @@ export function useMoveableHandlers({
         endTransform();
     }, [clearPerformanceHints, clearSmartSnapGuides, endTransform, scheduleMoveableRectUpdate, selectedTargets]);
 
+    /**
+     * Escape during a drag, resize or rotate takes it back: the elements return to where they were
+     * and nothing is written. The help said so and nothing did it - Escape went to "select parent"
+     * while the drag carried on. Moveable keeps reporting the pointer until it comes up; those
+     * reports are ignored, and so is the end of the gesture.
+     */
+    const gestureRef = useRef<"drag" | "resize" | "rotate" | null>(null);
+    const cancelledRef = useRef(false);
+    /** Called first by every end handler; true when the gesture was cancelled and nothing is left to do. */
+    const endGesture = (): boolean => {
+        const cancelled = cancelledRef.current;
+        gestureRef.current = null;
+        cancelledRef.current = false;
+        if (cancelled) {
+            scheduleMoveableRectUpdate();
+        }
+        return cancelled;
+    };
+
+    const cancelDrag = useCallback(() => {
+        syncDuplicateGhosts(false);
+        selectedTargets.forEach(target => {
+            const elementId = target.dataset.uiElementId;
+            if (!elementId) {
+                return;
+            }
+            const layout = layoutCache.current.get(elementId);
+            layoutCache.current.delete(elementId);
+            dragDeltaCache.current.delete(elementId);
+            applyFinalTransform(target, layout?.rotation);
+        });
+        clearPerformanceHints();
+        clearSmartSnapGuides();
+        scheduleMoveableRectUpdate();
+        endTransform();
+    }, [clearPerformanceHints, clearSmartSnapGuides, endTransform, scheduleMoveableRectUpdate, selectedTargets, syncDuplicateGhosts]);
+
+    useEffect(() => {
+        // The window the canvas is in, which is not this module's `window` in a detached editor.
+        const view = selectedTargets[0]?.ownerDocument.defaultView ?? window;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || gestureRef.current === null || cancelledRef.current) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            cancelledRef.current = true;
+            if (gestureRef.current === "drag") {
+                cancelDrag();
+            } else if (gestureRef.current === "resize") {
+                cancelResize();
+            } else {
+                cancelRotate();
+            }
+        };
+        view.addEventListener("keydown", onKeyDown, true);
+        return () => view.removeEventListener("keydown", onKeyDown, true);
+    }, [cancelDrag, cancelResize, cancelRotate, selectedTargets]);
+
     const handleDragStart = useCallback((e: OnDragStart) => {
+        gestureRef.current = "drag";
+        cancelledRef.current = false;
         // Before the group guard: the origin has to be recorded whichever variant Moveable emits.
         gestureDeadzone.current.begin(e.clientX, e.clientY);
         if (isGroupSelection) {
@@ -567,13 +776,21 @@ export function useMoveableHandlers({
 
     const handleDrag = useCallback(
         (e: OnDrag) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
             if (!gestureDeadzone.current.update(e.clientX, e.clientY)) {
                 return;
             }
-            let [translateX, translateY] = e.beforeTranslate;
+            syncDuplicateGhosts(duplicateOnDrop != null && inputHas(e, "altKey"));
+            let [translateX, translateY] = constrainDragToAxis(
+                e.beforeTranslate[0] ?? 0,
+                e.beforeTranslate[1] ?? 0,
+                inputHas(e, "shiftKey"),
+            );
             if (smartSnap?.isEnabled() && !smartSnap.isSuspended()) {
                 ensureSmartSnapCandidateLines();
                 const doc = documentService.getDocument();
@@ -644,21 +861,28 @@ export function useMoveableHandlers({
                 dragDeltaCache.current.set(elementId, [translateX, translateY]);
             });
         },
-        [documentService, ensureSmartSnapCandidateLines, isGroupSelection, selectedTargets, smartSnap, viewportScale],
+        [documentService, duplicateOnDrop, ensureSmartSnapCandidateLines, isGroupSelection, selectedTargets, smartSnap, syncDuplicateGhosts, viewportScale],
     );
 
     const handleDragEnd = useCallback(
         (e: OnDragEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
-            finalizeDrag();
+            // Alt as the pointer comes up decides it, as Figma does: it can be pressed or let go
+            // anywhere along the drag.
+            finalizeDrag(inputHas(e, "altKey"));
         },
         [finalizeDrag, isGroupSelection],
     );
 
     const handleDragGroupStart = useCallback(
         (e: OnDragGroupStart) => {
+        gestureRef.current = "drag";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -673,12 +897,16 @@ export function useMoveableHandlers({
 
     const handleDragGroup = useCallback(
         (e: OnDragGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
             if (!gestureDeadzone.current.update(e.clientX, e.clientY)) {
                 return;
             }
+            syncDuplicateGhosts(duplicateOnDrop != null && inputHas(e, "altKey"));
             const doc = documentService.getDocument();
             const perEvent = e.events.map(event => {
                 const target = event.target;
@@ -689,7 +917,8 @@ export function useMoveableHandlers({
                 if (!elementId) {
                     return null;
                 }
-                const [tx, ty] = resolveGroupDragTranslate(e.beforeTranslate, event.beforeTranslate);
+                const [rawX, rawY] = resolveGroupDragTranslate(e.beforeTranslate, event.beforeTranslate);
+                const [tx, ty] = constrainDragToAxis(rawX, rawY, inputHas(e, "shiftKey"));
                 return { target, elementId, tx, ty };
             }).filter((row): row is NonNullable<typeof row> => row != null);
 
@@ -756,27 +985,65 @@ export function useMoveableHandlers({
                 dragDeltaCache.current.set(row.elementId, [tx, ty]);
             });
         },
-        [documentService, ensureSmartSnapCandidateLines, isGroupSelection, smartSnap, viewportScale],
+        [documentService, duplicateOnDrop, ensureSmartSnapCandidateLines, isGroupSelection, smartSnap, syncDuplicateGhosts, viewportScale],
     );
 
     const handleDragGroupEnd = useCallback(
         (e: OnDragGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
-            finalizeDrag();
+            finalizeDrag(inputHas(e, "altKey"));
         },
         [finalizeDrag, isGroupSelection],
     );
 
     const handleResizeStart = useCallback(
         (e: OnResizeStart) => {
+            gestureRef.current = "resize";
+            cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (isGroupSelection) {
                 return;
             }
             ensureSelectionLayoutsCached();
             rebuildSmartSnapCandidateLines();
+            // A Hug/Fill wrapper's rendered size can differ from its stored fallback width/height.
+            // Start the drag at what is on screen and temporarily borrow the size controls so the
+            // preview moves while the document still describes the auto layout result.
+            const target = isHTMLElement(e.target) ? e.target : null;
+            const targetId = target?.dataset.uiElementId;
+            if (target && targetId) {
+                const cachedForTarget = layoutCache.current.get(targetId);
+                if (cachedForTarget && hasDynamicAutoLayoutSizing(cachedForTarget)) {
+                    const measuredWidth = target.offsetWidth > 0 ? target.offsetWidth : Math.abs(cachedForTarget.width);
+                    const measuredHeight = target.offsetHeight > 0 ? target.offsetHeight : Math.abs(cachedForTarget.height);
+                    layoutCache.current.set(targetId, {
+                        ...cachedForTarget,
+                        width: measuredWidth,
+                        height: measuredHeight,
+                    });
+                    resizeOriginalStyleCache.current.set(targetId, {
+                        width: target.style.width,
+                        height: target.style.height,
+                        flexGrow: target.style.flexGrow,
+                        flexShrink: target.style.flexShrink,
+                        flexBasis: target.style.flexBasis,
+                        alignSelf: target.style.alignSelf,
+                        minWidth: target.style.minWidth,
+                        minHeight: target.style.minHeight,
+                    });
+                    target.style.width = `${measuredWidth}px`;
+                    target.style.height = `${measuredHeight}px`;
+                    target.style.flexGrow = "0";
+                    target.style.flexShrink = "0";
+                    target.style.flexBasis = "auto";
+                    target.style.alignSelf = "auto";
+                }
+            }
             selectionIds.forEach(elementId => {
                 const layout = cacheLayoutForElement(elementId);
                 if (!layout) {
@@ -803,6 +1070,9 @@ export function useMoveableHandlers({
 
     const handleResize = useCallback(
         (e: OnResize) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -838,7 +1108,12 @@ export function useMoveableHandlers({
                 translateX: tx0,
                 translateY: ty0,
             };
-            if (initialLayout.lockAspectRatio) {
+            // Shift keeps the proportions for this one gesture, as in every design tool; the stored
+            // lock keeps them always. Read from the live event, so pressing or releasing Shift
+            // mid-drag takes effect on the next move.
+            const keepRatio =
+                initialLayout.lockAspectRatio === true || Boolean((e.inputEvent as MouseEvent | undefined)?.shiftKey);
+            if (keepRatio) {
                 preview = applyLockedAspectToResizePreview(
                     true,
                     initialLayout,
@@ -860,7 +1135,10 @@ export function useMoveableHandlers({
                 ensureSmartSnapCandidateLines();
                 const { vertical, horizontal } = splitSnapLinesToAxes(snapLinesCacheRef.current);
                 const dir = startData.direction;
-                const resizeDirection: readonly [number, number] = [dir[0] ?? 0, dir[1] ?? 0];
+                const resizeDirection: readonly [number, number] = [
+                    (dir[0] ?? 0) * (hasResizeAxisCrossed(getResizeFlipBaseline(initialLayout, startData, "x"), signedWidth) ? -1 : 1),
+                    (dir[1] ?? 0) * (hasResizeAxisCrossed(getResizeFlipBaseline(initialLayout, startData, "y"), signedHeight) ? -1 : 1),
+                ];
                 // Snap layer interprets layout via min(0, width) for top-left, so it expects
                 // unnormalized layout semantics. Our (translateX/Y) already encodes the visual
                 // top-left, so feed positive width/height to keep both contributors consistent;
@@ -881,7 +1159,7 @@ export function useMoveableHandlers({
                     viewportScale,
                     smartSnap.surfaceId,
                     {
-                        preserveAspectRatio: initialLayout.lockAspectRatio === true,
+                        preserveAspectRatio: keepRatio,
                         aspectRatio:
                             Math.abs(initialLayout.width) > 0 && Math.abs(initialLayout.height) > 0
                                 ? Math.abs(initialLayout.width) / Math.abs(initialLayout.height)
@@ -941,6 +1219,9 @@ export function useMoveableHandlers({
 
     const handleResizeEnd = useCallback(
         (e: OnResizeEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -957,6 +1238,8 @@ export function useMoveableHandlers({
 
     const handleResizeGroupStart = useCallback(
         (e: OnResizeGroupStart) => {
+        gestureRef.current = "resize";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -971,6 +1254,9 @@ export function useMoveableHandlers({
 
     const handleResizeGroup = useCallback(
         (e: OnResizeGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1014,6 +1300,9 @@ export function useMoveableHandlers({
 
     const handleResizeGroupEnd = useCallback(
         (e: OnResizeGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1028,6 +1317,8 @@ export function useMoveableHandlers({
 
     const handleRotateStart = useCallback(
         (e: OnRotateStart) => {
+        gestureRef.current = "rotate";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (isGroupSelection) {
                 return;
@@ -1041,6 +1332,9 @@ export function useMoveableHandlers({
 
     const handleRotate = useCallback(
         (e: OnRotate) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1048,11 +1342,15 @@ export function useMoveableHandlers({
                 return;
             }
             clearSmartSnapGuides();
-            const rotation = Number.isFinite(e.beforeRotation)
+            const rawRotation = Number.isFinite(e.beforeRotation)
                 ? e.beforeRotation
                 : Number.isFinite(e.beforeRotate)
                     ? e.beforeRotate
                     : e.rotate;
+            // Shift turns in 15° steps, so 0, 45 and 90 are reachable on purpose rather than by luck.
+            const rotation = inputHas(e, "shiftKey") && Number.isFinite(rawRotation)
+                ? Math.round(rawRotation / ROTATION_SNAP_DEGREES) * ROTATION_SNAP_DEGREES
+                : rawRotation;
             const elementId = e.target.dataset.uiElementId;
             const fallbackRotation = Number.isFinite(rotation) ? rotation : 0;
             if (!elementId) {
@@ -1081,6 +1379,9 @@ export function useMoveableHandlers({
 
     const handleRotateEnd = useCallback(
         (e: OnRotateEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1095,6 +1396,8 @@ export function useMoveableHandlers({
 
     const handleRotateGroupStart = useCallback(
         (e: OnRotateGroupStart) => {
+        gestureRef.current = "rotate";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -1108,6 +1411,9 @@ export function useMoveableHandlers({
 
     const handleRotateGroup = useCallback(
         (e: OnRotateGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1150,6 +1456,9 @@ export function useMoveableHandlers({
 
     const handleRotateGroupEnd = useCallback(
         (e: OnRotateGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }

@@ -1,6 +1,8 @@
 /** `properties` - the Properties/Inspector panel and its per-type property editors. */
 export const properties = {
     saving: "Saving…",
+    saveFailed: "The change was not saved",
+    nameRequired: "A name is required",
     preview: "Preview",
     select: "Select",
     panel: {
@@ -11,6 +13,10 @@ export const properties = {
         scene: "Scene",
         component: "Component",
         character: "Character",
+        elements: {
+            one: "{count} element",
+            other: "{count} elements",
+        },
     },
     scene: {
         title: "Interface Properties",
@@ -64,16 +70,26 @@ export const properties = {
         size: "Size",
         position: "Position",
         rotation: "Rotation",
-        appearance: "Appearance",
         width: "Width",
         height: "Height",
         lockAspect: "Lock aspect ratio",
         unlockAspect: "Unlock aspect ratio",
         resetRotation: "Reset rotation",
-        toggleVisibility: "Toggle visibility",
+        hideInGame: "Hide in the game",
+        showInGame: "Show in the game",
+        mixed: "Mixed",
+        opacity: "Opacity",
         animation: "Animation",
         uiElement: "UI Element",
         linkedComponent: "Linked Component",
+        fixed: "Fixed",
+        hug: "Hug",
+        fill: "Fill",
+        sizingMode: "Sizing mode",
+        positioning: "Positioning",
+        positioningTip: "Auto layout keeps this layer in the parent's flow. Absolute position removes it from the flow and uses X and Y instead.",
+        positioningAuto: "Auto layout",
+        positioningAbsolute: "Absolute",
     },
     // How the player reaches an element with a keyboard or a gamepad.
     navigation: {
@@ -123,6 +139,7 @@ export const properties = {
         // A page's music row with no clip in it (it keeps what is playing), and the choice beside it.
         keep: "Keep current music",
         silent: "No music",
+        choose: "Choose",
         choosePage: "Choose page music",
         chooseScene: "Choose scene music",
         missing: "Missing music",
@@ -143,7 +160,8 @@ export const properties = {
     linkedComponent: {
         missing: "Missing component",
         info: "Linked instance. Only its params and its position, size and rotation can be changed before unlinking.",
-        reveal: "Show in Component Library",
+        reveal: "Show in library",
+        open: "Open",
     },
     componentParams: {
         title: "Params",
@@ -241,6 +259,14 @@ export const properties = {
             stretch: "Stretch",
             crop: "Crop",
             tile: "Tile",
+            nineSlice: "Nine-slice",
+        },
+        slice: {
+            label: "Slice",
+            top: "Top",
+            right: "Right",
+            bottom: "Bottom",
+            left: "Left",
         },
     },
     menu: {

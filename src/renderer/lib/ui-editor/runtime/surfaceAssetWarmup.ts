@@ -424,6 +424,7 @@ async function probePreloadKind(url: string): Promise<PreloadKind | null> {
 const HELD_IMAGE_PIXEL_BUDGET = 48_000_000;
 const heldImages = new Map<string, { image: HTMLImageElement; pixels: number }>();
 let heldPixels = 0;
+let holdGeneration = 0;
 
 /** Hold a loaded picture if the hold has room for it, and say whether it did. */
 function holdLoadedImage(url: string, image: HTMLImageElement): boolean {
@@ -444,20 +445,34 @@ export function heldWarmupImageUrlsForTest(): string[] {
     return [...heldImages.keys()];
 }
 
-/** Let go of every held picture. For tests, which share one module instance across cases. */
-export function resetHeldWarmupImagesForTest(): void {
+/**
+ * Let go of every held picture so its decoded bitmap can be collected.
+ *
+ * Called when the window is hidden or closing, where the hold would keep decoded pictures alive for
+ * a page nothing is looking at. Loads already in flight are not held when they land.
+ */
+export function releaseHeldWarmupImages(): void {
+    holdGeneration += 1;
     heldImages.clear();
     heldPixels = 0;
 }
 
+/** Let go of every held picture. For tests, which share one module instance across cases. */
+export function resetHeldWarmupImagesForTest(): void {
+    releaseHeldWarmupImages();
+}
+
 function preloadImage(url: string): Promise<void> {
+    const generation = holdGeneration;
     return new Promise((resolve, reject) => {
         const image = new Image();
         image.onload = () => {
+            const pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
             // Loaded means fetched: the bytes are in and the size has been read from the header,
-            // nothing decoded yet. A picture the hold has no room for stops here - a bitmap made for
-            // it would be one nothing keeps for the page that needs it.
-            if (!holdLoadedImage(url, image)) {
+            // nothing decoded yet. A picture the hold has no room for - or one landing after the
+            // hold was released or while the page is hidden - stops here: a bitmap made for it
+            // would be one nothing keeps for the page that needs it.
+            if (generation !== holdGeneration || pageHidden || !holdLoadedImage(url, image)) {
                 resolve();
                 return;
             }
@@ -467,7 +482,6 @@ function preloadImage(url: string): Promise<void> {
             // the tab is fronted, stalling the whole preload into its
             // timeout. The bytes are already loaded here, so when nothing
             // can paint anyway, loading is all that matters.
-            const pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
             if (typeof image.decode !== "function" || pageHidden) {
                 resolve();
                 return;

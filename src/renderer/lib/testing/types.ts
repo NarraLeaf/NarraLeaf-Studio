@@ -369,6 +369,9 @@ export type TestSelectParameterDefinition = {
      * **An empty list is a real answer**, not a failure - a project with no endings yet has nothing
      * to walk to. The host treats it as one: the whole test is greyed out naming this parameter,
      * rather than offering a dropdown with nothing in it and a Start that cannot work.
+     *
+     * Not asked of a plugin that runs in a frame of its own, which has an empty list for it: a test
+     * with a `select` cannot be started from there. Use a parameter of another kind.
      */
     options(ctx: TestAvailabilityContext): TestParameterOption[];
     /**
@@ -429,6 +432,9 @@ export type TestDefinition = {
      * available; the host still applies its own gates (a `windowed` test is unavailable while the
      * workspace is frozen, and no test runs at all in a project that is not trusted, no matter what
      * this returns).
+     *
+     * Not asked of a plugin that runs in a frame of its own, as every plugin does that does not come
+     * with Studio: the picker cannot wait for another frame to answer. Say so from `run` instead.
      */
     checkAvailability?(ctx: TestAvailabilityContext): TestAvailability;
     run(ctx: TestRunContext): Promise<TestVerdict> | TestVerdict;

@@ -53,6 +53,15 @@ export interface DocumentSource {
      * depends on it having run.
      */
     prewarm(paths?: readonly string[]): Promise<void>;
+
+    /**
+     * Whether `path` is one this source holds nothing about, so that the file on disk is what to
+     * show. Absent, a source answers for every path.
+     *
+     * Said here rather than by `read` answering with the file: where a source stands in for the
+     * disk, reading the disk goes through the source again.
+     */
+    leavesToDisk?(path: string): boolean;
 }
 
 /**

@@ -9,7 +9,7 @@
 - studio 入口必须是 ESM，默认导出 `definePlugin({ setup(app) {} })`，从 `narraleaf-studio/plugin` 导入 API。
 - runtime 入口必须是 ESM，默认导出 `defineRuntimePlugin({ setup(app) {} })`，从 `narraleaf-studio/runtime` 导入 API。
 - Studio 只加载 manifest 声明的 entry 文件；开发者必须自己打包源码和依赖，每个 entry 都是自包含单文件。
-- studio 入口的 React 相关包使用 Studio host external；runtime 入口不提供 React。
+- 两种入口的 React 相关包都使用宿主提供的 host external；runtime 入口不提供 `react-dom/client`。
 - 所有插件贡献的 ID、widget type、blueprint node type、action id、panel id、keybinding id 都必须以插件 ID 为前缀。
 - 不要 import `@/...`、preload、`getInterface()`、Electron API 或 Node API。studio 入口需要特权能力时用 `app.privileged`；runtime 入口没有特权能力。
 
@@ -149,6 +149,12 @@ type PluginInstallPermission =
 | capability | 说明 |
 | --- | --- |
 | `bash.execute` | 授权检查已接入；V1 handler 当前仍返回未实现。 |
+| `network.request` | 由主进程向作者允许过的地址发送请求；凭据由主进程封存并作为请求头注入。 |
+| `secrets.use` | 在主进程封存凭据，插件只知道「是否已存」，读不到值。 |
+| `agentTools.call` | 调用 Studio 的 Agent 工具；会改工程的调用由主进程在 Studio 窗口中逐条向作者确认。 |
+| `storage.use` | 在机器本地保存插件的 JSON 文档（不进工程、不进版本库），按当前打开的工程与插件隔离。 |
+
+`network.request`、`secrets.use`、`agentTools.call` 是给「插件自带 Agent」的（`app.privileged.agent`），用途与边界见下面「自带 Agent」一节；`storage.use` 对应 `app.privileged.storage`，见「机器本地存储」一节。
 
 以下 capability 是 Studio 内部权限窗口和后续能力保留项，不要让普通插件声明：
 
@@ -159,7 +165,12 @@ plugin.fs.grant
 plugin.install.approve
 ```
 
-文件系统权限的 `path` 是真实路径字符串。授权按 `pluginId@version` 保存；插件版本号改变后需要用户重新授权。
+文件系统权限的 `path` 是真实路径字符串。
+
+授权记的是作者批准过的**权限集合**，不是版本号：更新后的 manifest 要的不比已批准的多，就沿用原授权、不再询问，
+无论版本号怎么变；多出一项运行时能力、sidecar、构建依赖、外部链接、网络地址、Agent 工具（或把只读工具改成写入工具）
+或手写权限，就重新询问。作者拒绝则插件被停用。`blueprintNodes`、`widgets`、`runtimeData` 这类 id 清单不派生权限，
+增删它们不会引起询问。
 
 ### 插件名称与说明的翻译
 
@@ -268,7 +279,7 @@ export default definePlugin({
   setup(app) {
     const disposeKeybinding = app.services.ui.keybindings.register({
       id: `${app.plugin.id}.hello`,
-      key: "cmd+shift+h",
+      key: "mod+shift+h", // mod：macOS 上是 Cmd，其他平台是 Ctrl
       description: "Show plugin greeting",
       handler: () => {
         app.services.ui.notifications.success("Hello from plugin");
@@ -292,6 +303,8 @@ Promise<() => void | Promise<void>>
 ```
 
 ## 贡献界面控件（`app.services.widgets`）
+
+> **第三方插件不能再从 studio 入口注册控件。** 第三方插件的 studio 入口在自己的帧里运行（见 [plugin.md](./plugin.md#studio-entry-在自己的帧里运行)），而控件的编辑面画在 Studio 的界面编辑器里，只有 Studio 自己的页面做得到：`app.services.widgets.register` 在帧里调用即抛错。本节的 studio 一半只适用于内建插件；runtime 一半（`app.game.widgets`）不变。
 
 一个 widget type 由 studio 入口注册作者化的那一半，runtime 入口注册游戏里画它的那一半，两边都要在
 manifest 的 `contributes.widgets` 里声明这个 type：
@@ -644,6 +657,68 @@ app.services.agent.registerTools([{
 
 内建的 Gallery（`src/builtin-plugins/gallery/agentTools.ts` 与 `agent/guide.md`）是完整的参考实现。
 
+## 自带 Agent（`app.privileged.agent`）
+
+「给 AI Agent 的工具」是插件**向**外部 Agent 提供工具；这一节相反，是插件**自己**运行一个 Agent，让它改当前工程。
+工作区渲染进程被关在网络笼子里，插件存储是工程里的明文 JSON，`AgentManager` 也没有任何 IPC 入口，
+所以联网、凭据、调工具三件事都只能由主进程代做，并各自按插件身份校验。
+
+在 `permissions` 里声明需要的 capability（见上文表格），然后：
+
+```ts
+const { network, secrets, tools } = app.privileged.agent;
+
+// 1. 读工具表：与 MCP 端点给外部 Agent 的是同一张表
+const listed = await tools.list();          // { success, data?: { tools }, error? }
+
+// 2. 凭据：作者在 Studio 自己的窗口里输入；插件只拿得到「是否已存」
+await secrets.set({ name: "api.anthropic.com", label: "Anthropic API key" });
+const stored = await secrets.list();        // [{ name, available }]
+
+// 3. 调工具：会改工程的调用先由主进程在 Studio 窗口里问作者
+const result = await tools.call({ name: "story_show", args: { scene: "hallway" } });
+// result.data 是 { ok: true, content } 或 { ok: false, error: { code, message, hint } }；拒绝是结果，不是传输失败
+```
+
+发请求要自己拼一个 `fetch` 交给模型 SDK（`network.request` / `network.cancel` / `network.onFrame`）：
+请求体以流式帧推回窗口，主进程会剥掉请求里的所有认证头再注入封存的凭据。
+
+边界（都会让调用失败，失败原因在 `error` 里）：
+
+- **地址**要经作者允许，按「插件 × 地址」记，只到关闭 Studio 为止；只发 GET / POST，请求体 16 MB。
+- **不跟随重定向**。开启「使用系统代理」时，Chromium 会把重定向直接报成失败，不会返回 3xx。
+- **工程**永远取调用窗口自己的，插件不能指定别的工程。
+- **写入确认**：每个 `write: true` 的调用逐条在 Studio 窗口里确认；`tools.setFullAccess(true)` 之后不再逐条问
+  （打开时同样要作者确认）；`tools.cancel()` 收回本插件在该窗口里还没被回答的问题。
+- **确认窗口里的名字**由主进程按安装记录给出：第三方插件显示 manifest 的 `name`；`name` 为空，或与 Studio、任一内建插件的名字（任何语言）相同，
+  显示插件 ID。`localized` 里的名字在这里不用。内建插件显示「界面语言的名字（英文名）」。
+- **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
+
+内建的 Sidekick（`src/builtin-plugins/sidechat/`）是完整的参考实现。
+
+## 机器本地存储（`app.privileged.storage`）
+
+`storage.use` 给插件一块属于自己的机器本地 JSON 存储。它**不在工程目录里**：工程受版本控制，插件写进去的东西会跟着作者的提交一起走。文件在用户数据目录的 `plugin-storage/project-<hash>/<pluginId>/<namespace>.json`，`<hash>` 与 Dev Mode 存档用同一套工程身份，所以移动工程文件夹不会丢。
+
+```ts
+const ref = { namespace: "drafts", key: "current" };
+await app.privileged.storage.write(ref, { version: 1 });
+const answer = await app.privileged.storage.read(ref);
+if (answer.success && answer.data.found) {
+    // answer.data.value
+}
+await app.privileged.storage.list("drafts");  // { keys: string[] }
+await app.privileged.storage.remove(ref);           // { removed: boolean }
+```
+
+- **归谁**：插件 id 取自主进程解析的 actor，不在 payload 里，一个插件碰不到另一个插件的存储；工程永远是当前窗口打开的那个。
+- **值**：任意 JSON 值，序列化后最多 4 MB；一个 namespace 最多 64 个键。
+- **名字**：namespace 最多 64 字符、key 最多 128 字符，均为 `[A-Za-z0-9][A-Za-z0-9._-]*`。
+- **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
+- **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。文件损坏时，遇到它的那次调用失败，文件改名为 `<namespace>.json.unreadable-<时间>` 留在原处，之后的调用从空存储开始。
+
+一个 namespace 里放多少份文档由插件自己决定。Sidekick 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
+
 ## runtime.js（runtime entry）
 
 runtime 入口在 Dev Mode 窗口、Preview 和打包后的游戏中执行，用于注册蓝图节点的 `execute` 绑定和插件 widget 的游戏渲染器。它没有 Studio services、没有特权能力；`setup` 返回值被忽略（游戏环境没有卸载生命周期）。
@@ -854,16 +929,17 @@ export default defineConfig({
 
 ## 安装和验证
 
-1. 打开 Launcher。
-2. 进入 Plugins。
-3. 点击 Install Local。
-4. 选择包含 `manifest.json` 的插件目录。
-5. 点击 Approve Permissions。
-6. 如果授权成功，插件会自动启用；也可以手动 Enable。
-7. 打开 workspace。
-8. 检查 workspace notification 和 Launcher 插件状态。
+1. 打开 Launcher 的「插件」页（工作区左边栏的「插件」面板有同一份列表）。
+2. 选择「从文件夹安装」（Install from folder），选中包含 `manifest.json` 的插件目录（构建产物目录，例如 `dist/`）。
+3. 在弹出的权限窗口中批准。批准后插件自动启用。
+4. 打开项目，在插件面板中确认它显示「正在此处运行」。
 
-更新插件时提升 `manifest.version`，重新安装同一插件目录，然后重新授权。
+改完代码后的循环：重新构建，再「从文件夹安装」同一目录（同版本直接覆盖；权限没有扩大就沿用原授权），
+然后在工作区插件面板该插件行的菜单里选「在此工作区重新载入」。每次载入的 `import()` 都带一次性的查询参数，
+所以**同版本重装后重新载入跑的就是新代码**，不需要提升版本号，也不需要重开工作区。
+载入失败的插件在同一菜单里是「重试」。runtime 入口的改动在重新运行 Dev Mode 后生效。
+
+插件注册在 `window` 上的监听、打过的全局补丁收不回来；碰到这类残留时用插件面板横幅上的「重启」重启工作区。
 
 ## API 参考
 
@@ -880,10 +956,12 @@ export default definePlugin({
   async setup(app) {
     const prefix = app.plugin.id;
 
-    const disposeKeys = app.services.ui.keybindings.registerMany([
+    // 每个 register / registerMany 都返回 PluginCleanup，并由宿主记账：插件卸载时宿主会回收它们，
+    // 所以这里不必自己返回 cleanup。只有宿主不知道的资源（定时器、自己挂在 window 上的监听）才需要。
+    app.services.ui.keybindings.registerMany([
       {
         id: `${prefix}.command`,
-        key: "cmd+shift+p",
+        key: "mod+shift+p",
         description: "Run plugin command",
         handler: () => app.services.ui.notifications.info("Command executed"),
       },
@@ -897,10 +975,8 @@ export default definePlugin({
       order: 900,
     });
 
-    return () => {
-      disposeKeys();
-      app.services.ui.actions.unregister(`${prefix}.action`);
-    };
+    const timer = setInterval(() => { /* 宿主不知道的资源 */ }, 60_000);
+    return () => clearInterval(timer);
   },
 });
 ```
@@ -910,8 +986,10 @@ export default definePlugin({
 | 现象 | 检查 |
 | --- | --- |
 | 安装失败 | `manifest.json` 不是合法 JSON，或 `id` / `version` / `entries` 校验失败（`manifestVersion` 必须是 `2`，`entries` 至少声明一个 target，每个入口文件必须存在）。 |
-| 授权后仍不能启用 | `manifest.version` 已变更，需要重新批准当前版本。 |
-| workspace 不加载插件 | 插件不是 `enabled` 状态、没有声明 `entries.studio`，或上次有 `lastError`。改好代码后在插件面板按「重试」——它清掉 `lastError` 并在当前窗口重新载入。 |
+| 更新后仍不能启用 | 新版本的权限比已批准的多（新增运行时能力、网络地址、Agent 工具等），需要重新授权；拒绝会停用插件。 |
+| workspace 不加载插件 | 插件不是 `enabled` 状态、没有声明 `entries.studio`，或上次有 `lastError`。改好代码、重装后在插件面板该行的菜单里按「重试」，它清掉 `lastError` 并在当前窗口重新载入。 |
+| 重装后行为没变 | 还没重新载入。在插件面板该行的菜单里选「在此工作区重新载入」。 |
+| 快捷键只在 macOS 上生效 | `key` 写了 `cmd`，它在所有平台都表示 Meta 键。跨平台写 `mod`。 |
 | `import` 失败 | 入口不是 ESM，或打包后仍有未被处理的外部依赖。 |
 | `definePlugin` 不可用 | 插件不在 workspace plugin runtime 中运行，或导入名不是 `narraleaf-studio/plugin`。 |
 | `defineRuntimePlugin` 不可用 | 代码不在游戏执行环境（Dev Mode/Preview/Production）中运行，或导入名不是 `narraleaf-studio/runtime`。 |

@@ -8,8 +8,10 @@ top of them.
 
 1. **Escape is one exit ladder, one rung per press. It never commits and never destroys.**
    Candidates first, then the slot; an open property editor is its own rung. Leaving an *edit* saves
-   (it goes through history, so `Mod+Z` undoes it); leaving an *uncommitted slot* creates nothing;
-   closing an *inspector* keeps the row selected.
+   (it goes through history, so `Mod+Z` undoes it); leaving a *slot* keeps prose the author typed (a
+   slot looks exactly like the narration row whose Enter opened it, and Escape on that row saves) and
+   creates nothing from an empty line, a command line or a `#` line; closing an *inspector* keeps the
+   row selected.
 2. **The highlight is Enter's pointer.** Wherever a candidate is highlighted, Tab and Enter both take
    it — deliberately the same key. Where nothing is highlighted, Enter commits the line. This is why
    "must pick one" positions (command name, speaker name) highlight by default and "optional next
@@ -23,9 +25,9 @@ top of them.
 
 | | idle | text edit | insert slot |
 |---|---|---|---|
-| `Esc` | close inspector, if open | commit + exit | ① dismiss candidates, keep text ② discard slot |
+| `Esc` | close inspector, if open | commit + exit | ① dismiss candidates, keep text ② prose → narration row; anything else → discard slot |
 | `Enter` | text row → edit; action row → inspector (or its card-less op) | commit + new same-kind row (carries speaker); **narration → insert slot** | take highlight; else resolve line |
-| `Tab` | indent | style strip: open it, else step into it | take highlight |
+| `Tab` | indent (never into a condition or a choice, which hold only branches and options) | style strip: open it, else step into it | take highlight |
 | `Shift+Enter` | blank row after last selected | commit + blank row after | `#` line → invalid row; else resolve line |
 | `Shift+Tab` | outdent | style strip, entered from its far end | — |
 | `Backspace` | one leaf action row → blank line, caret in it; anything else → delete | at an empty line: dialogue → insert slot, else delete + step back | empty slot → dismiss, step back |
@@ -59,11 +61,77 @@ line can stay narration, turn into an action (`/`), or a line of dialogue (`#`).
 successor (a back-and-forth wants the same speaker) and still demotes to the slot on Backspace, so it
 is not a trap.
 
+**An empty dialogue row answers the three triggers itself.** Typed as the first character of an empty
+dialogue row, each opens a slot *in place of* that row, so `Escape` (or backspacing the trigger away)
+gives the line back rather than leaving a row nobody finished:
+
+- `@` (or `/`) opens the speaker's own actions, their name filled in. A verb their list does not have
+  (`@bg`) is shown from the whole vocabulary instead of an empty menu, since the line commits it
+  either way. `@@` asks for the whole vocabulary outright and leaves one `@` on the line; emptying the
+  line narrows it again. Only the `@` alias doubles: with `/` as the trigger, `//` is the note.
+- After a scoped slot commits, the caret goes back to a fresh line for the same speaker - unless the
+  row holds rows of its own or moves the story elsewhere (jump, goto, break, ending, quit, label),
+  after which a line of dialogue is never reached.
+- `#` (or `＃`) opens the speaker picker: the row becomes the picked speaker's, opening a new paragraph.
+
+**Narration takes a speaker where it stands.** Narration is dialogue nobody says, so it never has to
+be deleted and retyped to become dialogue:
+
+- `#` (or `＃`) typed at the very start of a narration row, written or empty, lands the words so far
+  (without the `#`) and opens the speaker picker in place of the row. A pick turns the row into that
+  speaker's line - same block id, text, formatting, translations (`textId`) and behaviour opt-out -
+  with the caret back where the `#` went. `Escape`, backspacing the `#` away, or `Enter` with no
+  speaker picked hands the narration back unchanged; it never becomes an invalid `#` row.
+- The row menu's speaker submenu is offered whenever the selection holds a line; narration rows in it
+  become dialogue spoken by the pick, dialogue rows change speaker, action rows are skipped. One undo
+  step brings every row back.
+
+**An offered row that is never used goes away.** The empty row Enter opens (and the one a scoped
+action hands the caret back to) is the editor's offer. Leaving it without a word - `Escape`, an
+arrow, a click elsewhere - removes it with no undo step of its own, so the scene does not collect
+blank dialogue the build skips. While a row is open, its "no text" finding is not shown either: an
+empty row the author is about to type into is not yet a problem.
+
 **Card-less action rows run their own operation, not a placeholder inspector.** Conditions and their
 branches have no card (`hasInspector`): the branch authors its condition inline on its header chip,
 and the container only manages branches. So Enter on a branch adds a line inside its body — the common
 next step when building an if/else — and Enter on the condition container folds it. Creating one never
-opens a card either (`isInspectorFirstCommand` excludes them).
+opens a card either (`isInspectorFirstCommand` excludes them). It puts the caret where the container's
+next line belongs instead: the option a menu was scaffolded with (its label, the same place the header's
+`+` puts it), the first branch's body for an `if`, or the body of a loop/group/NVL block. Not a slot
+*after* the container: that slot was drawn between the header and its first child while its line
+committed past the whole container, so Enter in a menu looked like it had added a row outside it.
+
+**Below an option or a branch is inside it.** A menu holds only options and a condition only branches;
+the compiler passes over any other row under them without a word. So "insert below" (`Shift+Enter`,
+the row menu) on an option opens the slot at the top of its body - with the option label's own
+`Enter` adding the next option, that is the one keyboard way into an option. A paste or any other
+insert whose position would land a plain row beside options or branches goes into the body of the
+one above instead (`fitTargetForRow`).
+
+On a branch row `Enter` already writes into the body, so `Shift+Enter` adds the next branch: the
+fallback (`else`) under the last branch of a condition without one, otherwise an `else if` directly
+below (on the `else`, just above it). A fallback opens its body; an `else if` opens its condition, and
+`Enter` in that editor closes it with the new branch active and the keys back on the rows.
+
+**An empty last line steps out of its block.** `Enter` on an empty slot at the very end of a body
+writes nothing and goes one level out (`emptyLineEnterAction`). Out of an option lands at the menu's
+own level, where the only thing a line can be is an option, so it becomes the menu's next option,
+caret in its label; out of a branch is out of its condition; out of anything else reopens the slot
+after that block. Anywhere else an empty line is still a blank row.
+
+So a menu is written without leaving the keys: label, `Shift+Enter` into it, its lines, `Enter` on
+the empty line for the next option, and `Enter` on an empty option to end the menu (it goes, unless
+it is the only one, and the slot opens after the menu; `Backspace` still steps back instead). There
+is no add line at the end of a menu - the header's `+` is the pointer's way to add one.
+
+The keys are named where they act, in the placeholders: an empty option reads
+「选项文本，⇧Enter 编写选项内容，Enter 结束菜单」, and an empty slot at the end of a body says what its
+Enter does (「Enter 新建选项」, 「Enter 跳出条件」).
+
+The condition command also answers to the word an author reaches for first: `story.command.<id>.alias`
+is read by the parser and the menu search but never written, so `@如果` (ja `@もし`) finds and builds
+`条件` while completion still teaches the label.
 
 ## The Backspace ladder
 

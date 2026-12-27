@@ -131,7 +131,11 @@ export function resolveInsertTargetParent(
 
 const MIN_INSERT_SIZE = 10;
 
-/** Layout for insert-tool drag rect (surface-space bounds). */
+/**
+ * Layout for insert-tool drag rect (surface-space bounds), in whole units: a rectangle drawn by hand on
+ * a zoomed canvas has no use for the fraction the pointer happened to land on, and 469.21 by 140.76 in
+ * the panel reads as something to be tidied.
+ */
 export function buildLayoutPatchForNewElementFromSurfaceRect(
     document: UIDocument,
     parentId: UIElementId,
@@ -141,13 +145,18 @@ export function buildLayoutPatchForNewElementFromSurfaceRect(
     if (!parent) {
         return {};
     }
-    const w = Math.max(MIN_INSERT_SIZE, bounds.width);
-    const h = Math.max(MIN_INSERT_SIZE, bounds.height);
+    const w = Math.max(MIN_INSERT_SIZE, Math.round(bounds.width));
+    const h = Math.max(MIN_INSERT_SIZE, Math.round(bounds.height));
     if (isUIFlowLayoutParentElement(parent)) {
         return { x: 0, y: 0, width: w, height: h };
     }
     const local = surfaceRectToParentLocalLayout(document, parentId, { ...bounds, width: w, height: h });
-    return { x: local.x, y: local.y, width: local.width, height: local.height };
+    return {
+        x: Math.round(local.x),
+        y: Math.round(local.y),
+        width: Math.round(local.width),
+        height: Math.round(local.height),
+    };
 }
 
 /** Layout for a context-menu / click placement at one surface point (size from widget defaults). */
@@ -165,8 +174,8 @@ export function buildLayoutPatchForPointInSurface(
     }
     const o = getElementSurfaceTopLeft(document, parentId);
     return {
-        x: Math.max(0, surfacePoint.x - o.x),
-        y: Math.max(0, surfacePoint.y - o.y),
+        x: Math.max(0, Math.round(surfacePoint.x - o.x)),
+        y: Math.max(0, Math.round(surfacePoint.y - o.y)),
     };
 }
 

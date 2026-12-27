@@ -232,7 +232,7 @@ export function ErrorScreen({ error, onRetry, title, allowRecovery = true, showS
                         <button
                             type="button"
                             onClick={() => void handleCopy()}
-                            className="absolute right-2 top-2 rounded-md p-1.5 text-danger/70 opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/40 group-hover:opacity-100 cursor-default"
+                            className="absolute right-2 top-2 rounded-md p-1.5 text-danger/70 opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100 cursor-default"
                             data-tip={t("workspace.shell.errorCopyDetails")}
                             aria-label={t("workspace.shell.errorCopyDetails")}
                         >
@@ -285,7 +285,7 @@ export function ErrorScreen({ error, onRetry, title, allowRecovery = true, showS
                             type="button"
                             onClick={() => void handleOpenOther()}
                             disabled={busy}
-                            className="rounded-md px-1 py-0.5 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong disabled:opacity-50 cursor-default"
+                            className="rounded-md px-1 py-0.5 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none disabled:opacity-50 cursor-default"
                         >
                             {t("workspace.shell.openOtherProject")}
                         </button>
@@ -294,7 +294,7 @@ export function ErrorScreen({ error, onRetry, title, allowRecovery = true, showS
                             type="button"
                             onClick={() => void handleExport()}
                             disabled={busy}
-                            className="rounded-md px-1 py-0.5 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong disabled:opacity-50 cursor-default"
+                            className="rounded-md px-1 py-0.5 underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none disabled:opacity-50 cursor-default"
                         >
                             {t("workspace.shell.errorExportLogs")}
                         </button>

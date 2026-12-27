@@ -5,7 +5,7 @@ import type { DependencyResolutionEntry } from "@shared/types/pluginDependencies
 import type { PluginListItem } from "@shared/types/plugins";
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
 import { ProjectDependencyService } from "@/lib/workspace/services/core/ProjectDependencyService";
-import { loadWorkspacePlugins } from "./pluginRuntime";
+import { loadWorkspacePlugins, type WorkspacePluginLoadResult } from "./pluginRuntime";
 import { workspacePluginSession } from "./workspacePluginSession";
 
 /**
@@ -114,12 +114,12 @@ export async function startCommandLinePlugins(
 
     let results: Awaited<ReturnType<typeof loadWorkspacePlugins>>;
     try {
-        const loaded = await withDeadline(loadWorkspacePlugins(context), PLUGIN_START_TIMEOUT_MS);
+        const loaded = await withDeadline(loadAndSettle(context), PLUGIN_START_TIMEOUT_MS);
         if (loaded === TIMED_OUT) {
             const activity = workspacePluginSession(context).getActivity();
             const pending = installed.filter(plugin => plugin.status === "enabled"
                 && plugin.manifest.entries.studio
-                && !activity.running.includes(plugin.pluginId)
+                && (!activity.running.includes(plugin.pluginId) || activity.starting.includes(plugin.pluginId))
                 && !(plugin.pluginId in activity.failed));
             return {
                 ok: false,
@@ -344,6 +344,15 @@ async function listInstalledPlugins(): Promise<InstalledPluginState[]> {
 }
 
 const TIMED_OUT = Symbol("timed out");
+
+/**
+ * Load the plugins and wait for every one of them to have finished setting up. An open workspace
+ * goes on without one that is slow; a run may be about what that plugin has yet to register.
+ */
+async function loadAndSettle(context: WorkspaceContext): Promise<WorkspacePluginLoadResult[]> {
+    const results = await loadWorkspacePlugins(context);
+    return Promise.all(results.map(async result => (result.ok ? await result.late ?? result : result)));
+}
 
 function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
     return new Promise<T | typeof TIMED_OUT>((resolve, reject) => {

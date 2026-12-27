@@ -8,8 +8,6 @@ import {
 } from "@shared/vcs/systemRevisionMessage";
 import { RAIL_SELECTOR_WIDTH } from "./dockLayoutModel";
 import {
-    UNKNOWN_SERVER,
-    NO_SERVER,
     VERSION_BRANCH_MAX_CHARS,
     VERSION_CHANGE_LIST_LIMIT,
     VERSION_RAIL_COLLAPSED_WIDTH,
@@ -24,9 +22,9 @@ import {
     flattenFirstParent,
     focusedRevision,
     hasMoreHistory,
+    hasSubmittedVersion,
     hiddenCheckpointCount,
     historyRowHeadline,
-    initialServerChoice,
     nextHistoryLimit,
     isCommitFormPresent,
     isVersionSurfaceVisible,
@@ -44,6 +42,7 @@ import {
     type VersionSurfaceInputs,
     type VersionSurfaceState,
 } from "./versionRailModel";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 const inputs = (overrides: Partial<VersionSurfaceInputs> = {}): VersionSurfaceInputs => ({
     availability: { available: true },
@@ -444,6 +443,37 @@ describe("focusedRevision / findRevisionRow", () => {
     });
 });
 
+describe("hasSubmittedVersion", () => {
+    const first: FlatHistoryEntry = { revision: "a", number: 1, message: "Create project", merge: false };
+    const checkpoint = (number: number): FlatHistoryEntry =>
+        ({ revision: `c${number}`, number, kind: "checkpoint", message: VCS_CHECKPOINT_MESSAGES.interval, merge: false });
+
+    it("is false while a project has only its first row and the checkpoints Studio took", () => {
+        expect(hasSubmittedVersion([])).toBe(false);
+        expect(hasSubmittedVersion([first])).toBe(false);
+        expect(hasSubmittedVersion([checkpoint(3), checkpoint(2), first])).toBe(false);
+        // The first revision carries no message in a repository started by an older Studio.
+        expect(hasSubmittedVersion([checkpoint(2), { revision: "a", number: 1, merge: false }])).toBe(false);
+    });
+
+    it("does not count going back to a checkpoint as submitting one", () => {
+        const restored: FlatHistoryEntry =
+            { revision: "r", number: 4, kind: "commit", message: composeRestoreMessage("#2"), merge: false };
+        expect(hasSubmittedVersion([restored, checkpoint(3), checkpoint(2), first])).toBe(false);
+    });
+
+    it("counts a version with a message, without one, and one another client recorded", () => {
+        for (const entry of [
+            { message: "Chapter one", kind: "commit" as const },
+            // What a submission records when the box was left empty.
+            { message: "Commit", kind: "commit" as const },
+            { message: "from the command line" },
+        ]) {
+            expect(hasSubmittedVersion([{ revision: "v", number: 3, merge: false, ...entry }, checkpoint(2), first])).toBe(true);
+        }
+    });
+});
+
 describe("collapseCheckpoints", () => {
     const flat = flattenFirstParent([
         entry(4, "d", ["c"], "commit"),
@@ -568,6 +598,22 @@ describe("buildChangeList", () => {
         // the top of the list.
         const files = [change("a.json"), change("z.json", { conflicted: true })];
         expect(buildChangeList(files).rows.map(row => row.path)).toEqual(["a.json", "z.json"]);
+    });
+
+    it("leaves out a file that differs only in Studio's own stamps", () => {
+        const view = buildChangeList([
+            change("editor/story/index.json", { stampsOnly: true }),
+            change("editor/story/stories/one/storydoc.json"),
+        ]);
+
+        expect(view.rows.map(row => row.path)).toEqual(["editor/story/stories/one/storydoc.json"]);
+        expect(view.total).toBe(1);
+        expect(view.hidden).toBe(0);
+    });
+
+    it("lists such a file when it is all there is", () => {
+        // A sync refuses until it is submitted, and the submit button is off while nothing is listed.
+        expect(buildChangeList([change("editor/story/index.json", { stampsOnly: true })]).total).toBe(1);
     });
 
     it("orders everything else by path, so one folder's files stay together", () => {
@@ -870,6 +916,11 @@ describe("filterHistoryRows", () => {
         expect(filterHistoryRows(rows, "kai", t).map(row => row.revision)).toEqual(["ccc3333"]);
     });
 
+    it("does not match the name recorded when no author was set, which no row shows", () => {
+        const unsigned = rows.map(row => ({ ...row, author: UNCONFIGURED_IDENTITY }));
+        expect(filterHistoryRows(unsigned, "narraleaf", t)).toEqual([]);
+    });
+
     it("matches the number, with or without the hash the row prints", () => {
         expect(filterHistoryRows(rows, "#25", t).map(row => row.revision)).toEqual(["aaa1111"]);
         expect(filterHistoryRows(rows, "3", t).map(row => row.revision)).toEqual(["ccc3333"]);
@@ -1025,36 +1076,3 @@ describe("versionFace", () => {
     });
 });
 
-describe("which server the connect dialog opens on", () => {
-    const servers = [{ remoteOrigin: "lore://one.example.lan:41337" }, { remoteOrigin: "lore://two.example.lan:41337" }];
-
-    it("opens on the server this project already uses", () => {
-        // The remote a connected project carries: the origin with the name it has there on
-        // the end of it. Matched on the origin, or a project that is plainly connected opens
-        // as though this installation had never heard of its server.
-        expect(initialServerChoice(servers, "lore://two.example.lan:41337/my-game"))
-            .toBe("lore://two.example.lan:41337");
-    });
-
-    it("opens on that server for a remote with no name on it", () => {
-        expect(initialServerChoice(servers, "lore://two.example.lan:41337")).toBe("lore://two.example.lan:41337");
-    });
-
-    it("opens on nothing for a project with no server", () => {
-        // Not on the first server in the list: the dialog decides where work is sent, and
-        // a preselected destination nobody named is one press away from being used.
-        expect(initialServerChoice(servers, null)).toBe(NO_SERVER);
-        expect(initialServerChoice(servers, "   ")).toBe(NO_SERVER);
-    });
-
-    it("says so where the project's server is not one this machine has an account on", () => {
-        // A copy somebody sent, or a server that was signed out of. It used to open on an
-        // address field with the address in it, which read as an invitation to retype it; the
-        // only thing that can be done about it is adding the server.
-        expect(initialServerChoice(servers, "lore://plain.example.lan:41337/my-game")).toBe(UNKNOWN_SERVER);
-    });
-
-    it("opens on nothing when no server has been added", () => {
-        expect(initialServerChoice([], null)).toBe(NO_SERVER);
-    });
-});

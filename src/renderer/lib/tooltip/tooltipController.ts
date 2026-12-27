@@ -83,12 +83,48 @@ type Publish = (target: TooltipTarget | null) => void;
  * (`ui.tooltipDelay`), applied by the appearance bootstrap in every Studio window.
  */
 let delayMs = TOOLTIP_DELAY_DEFAULT_MS;
+const delayListeners = new Set<(ms: number) => void>();
 
 export function setTooltipDelay(ms: number): void {
     if (!Number.isFinite(ms)) {
         return;
     }
-    delayMs = Math.min(TOOLTIP_DELAY_MAX_MS, Math.max(TOOLTIP_DELAY_MIN_MS, Math.round(ms)));
+    const next = Math.min(TOOLTIP_DELAY_MAX_MS, Math.max(TOOLTIP_DELAY_MIN_MS, Math.round(ms)));
+    if (next === delayMs) {
+        return;
+    }
+    delayMs = next;
+    for (const listener of [...delayListeners]) {
+        listener(next);
+    }
+}
+
+/**
+ * Hear the delay change. For a copy of this controller that runs somewhere the preference does
+ * not reach on its own - a plugin's frame - and has to be told.
+ */
+export function onTooltipDelayChange(listener: (ms: number) => void): () => void {
+    delayListeners.add(listener);
+    return () => {
+        delayListeners.delete(listener);
+    };
+}
+
+/**
+ * `instanceof`, against the classes of the window the node belongs to.
+ *
+ * A document other than this script's own - a plugin view's, which this controller watches from
+ * the plugin's frame - builds its elements from its own window's classes, and none of them is an
+ * instance of the `HTMLElement` this script sees. Asking the node's own window is right in both
+ * cases, and the same question as before for a node of this window.
+ */
+function isOf<K extends "Element" | "HTMLElement">(node: unknown, kind: K): node is InstanceType<(typeof globalThis)[K]> {
+    if (typeof node !== "object" || node === null) {
+        return false;
+    }
+    const view = (node as Partial<Node>).ownerDocument?.defaultView as (Window & typeof globalThis) | null | undefined;
+    const Kind = view?.[kind] ?? (globalThis as Partial<typeof globalThis>)[kind];
+    return typeof Kind === "function" && node instanceof Kind;
 }
 
 export function getTooltipDelay(): number {
@@ -97,7 +133,7 @@ export function getTooltipDelay(): number {
 
 /** The text an element declares, or null when it declares none. */
 export function tooltipTextOf(element: Element | null): string | null {
-    if (!(element instanceof HTMLElement)) {
+    if (!isOf(element, "HTMLElement")) {
         return null;
     }
     const text = element.getAttribute(TOOLTIP_ATTRIBUTE);
@@ -106,7 +142,7 @@ export function tooltipTextOf(element: Element | null): string | null {
 
 /** The chord an element declares beside its tooltip, or null when it declares none. */
 export function tooltipShortcutOf(element: Element | null): string | null {
-    const shortcut = element instanceof HTMLElement ? element.getAttribute(TOOLTIP_SHORTCUT_ATTRIBUTE) : null;
+    const shortcut = isOf(element, "HTMLElement") ? element.getAttribute(TOOLTIP_SHORTCUT_ATTRIBUTE) : null;
     return shortcut ? shortcut : null;
 }
 
@@ -249,7 +285,7 @@ export function startTooltipTracking(doc: Document, publish: Publish): () => voi
             hide(true);
             return;
         }
-        const direct = resolveTooltipElement(event.target instanceof Element ? event.target : null);
+        const direct = resolveTooltipElement(isOf(event.target, "Element") ? event.target : null);
         if (direct) {
             // No early exit on "same element as last time": the walk above is the whole cost, and
             // skipping the rest would leave a control that has relabelled itself under a resting
@@ -283,7 +319,7 @@ export function startTooltipTracking(doc: Document, publish: Publish): () => voi
      */
     const onFocusIn = (event: FocusEvent): void => {
         const target = event.target;
-        if (!(target instanceof HTMLElement)) {
+        if (!isOf(target, "HTMLElement")) {
             return;
         }
         const text = tooltipTextOf(target);

@@ -22,9 +22,9 @@ const YOUTUBE_PATH = "M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 1
 /**
  * The closing screen's only content: the way to the manual, and where NarraLeaf posts.
  *
- * Not a tutorial. Setup owns two preferences and nothing else it could teach, so the last screen
- * points rather than explains - the same reason there is no tips dialog anywhere in Studio
- * (docs/help-system.md §5).
+ * Not a tutorial. Setup owns preferences and nothing else it could teach, so the last screen
+ * points rather than explains. The optional guided tour is offered by the launcher after setup
+ * finishes, and can be replayed from Help > Tutorial (docs/help-system.md §5).
  *
  * It pointed at three help topics inside Studio and now points at the site instead. One manual
  * link rather than three: a list of three at the end of a run of eight screens is a fourth decision

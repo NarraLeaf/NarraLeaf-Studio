@@ -195,6 +195,7 @@ const NODE_PARAM_SLOTS = [
     ["blueprint.local.get", "variableId", VERBATIM],
     ["blueprint.local.set", "variableId", VERBATIM],
     ["blueprint.localization.getText", "key", VERBATIM],
+    ["blueprint.localization.keyText", "key", VERBATIM],
     ["blueprint.log", "value", TEXT],
     ["blueprint.page.go", "surfaceId", VERBATIM],
     ["blueprint.page.replace", "surfaceId", VERBATIM],

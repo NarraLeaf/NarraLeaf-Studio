@@ -43,16 +43,25 @@ export const HELP_TOPIC_IDS = [
     "search",
     "undo",
     "studioSettings",
+    "agents",
     "storyScene",
     "storyCommands",
+    "customStoryCommands",
     "storyVariables",
+    "renameRefactor",
     "storyExpressions",
     "storyFlow",
     "storyScript",
     "storyPaste",
+    "storyManuscript",
     "sceneSnapshot",
+    "sceneHistory",
     "storyMotion",
+    "stageTimeline",
+    "stagePlacement",
     "dictionary",
+    "storyComments",
+    "storyInlineExpression",
     "dictionaryMarks",
     "assets",
     "assetSources",
@@ -61,6 +70,7 @@ export const HELP_TOPIC_IDS = [
     "mediaConversion",
     "characters",
     "appearances",
+    "characterBehaviours",
     "puppetRuntimes",
     "audio",
     "audioClips",
@@ -69,6 +79,7 @@ export const HELP_TOPIC_IDS = [
     "localization",
     "brand",
     "uiSurfaces",
+    "pageOverview",
     "inputActions",
     "inputActionBindings",
     "inputActionAnswering",
@@ -77,6 +88,7 @@ export const HELP_TOPIC_IDS = [
     "focusNavigationSettings",
     "pageMusic",
     "uiComponents",
+    "designImport",
     "blueprints",
     "scripts",
     "uiBindings",
@@ -84,6 +96,7 @@ export const HELP_TOPIC_IDS = [
     "spellcheck",
     "lint",
     "tests",
+    "projectCleanup",
     "dashboard",
     "recovery",
     "versionControl",
@@ -92,8 +105,10 @@ export const HELP_TOPIC_IDS = [
     "versionRestore",
     "versionConflicts",
     "versionServer",
+    "teamProject",
     "freeze",
     "build",
+    "playerExport",
     "saveLocation",
     "olderSaves",
     "saveSameStory",
@@ -140,6 +155,22 @@ export interface HelpTopic {
     related?: readonly HelpTopicId[];
     /** An http(s) page carrying the version that would not fit the eight-line budget. */
     learnMore?: string;
+    /**
+     * The topic has a short recording of the thing it describes, shown above the body. There is one
+     * per recorded interface language, `src/renderer/public/help/<en|zh>/<id>.webp` (an animated
+     * WebP, served from `app://public`), and `helpTopics.test.ts` fails both for a flag missing a
+     * file and for a file with no flag.
+     */
+    clip?: true;
+}
+
+/** The interface languages the recordings were made in; every other language shows the English one. */
+export const HELP_CLIP_LOCALES = ["en", "zh"] as const;
+
+/** Where a topic's recording is served from, relative to the window. */
+export function helpClipUrl(id: HelpTopicId, locale: string): string {
+    const folder = HELP_CLIP_LOCALES.find(code => code === locale) ?? "en";
+    return `/help/${folder}/${id}.webp`;
 }
 
 const DOCS_URL = "https://www.narraleaf.com/docs/studio";
@@ -151,12 +182,14 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "gettingHelp",
         section: "start",
+        clip: true,
         shortcuts: ["workspace-context-help", "workspace-command-palette"],
         related: ["workspaceLayout", "keyboard", "search"],
     },
     {
         id: "workspaceLayout",
         section: "start",
+        clip: true,
         shortcuts: ["editor-split-right", "editor-split-down", "workspace.split.reset", "workspace-editor-quick-switch-next"],
         related: ["keyboard", "search", "undo"],
     },
@@ -168,37 +201,48 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "runModes",
         section: "start",
+        clip: true,
         shortcuts: ["run:dev-mode", "run:preview", "run:stop"],
         related: ["tests", "build", "freeze", "sceneSnapshot"],
     },
     {
         id: "keyboard",
         section: "start",
+        clip: true,
         shortcuts: ["workspace-keybinding-cheatsheet", "workspace-command-palette"],
         related: ["workspaceLayout", "studioSettings"],
     },
     {
         id: "search",
         section: "start",
+        clip: true,
         shortcuts: ["workspace-command-palette", "workspace-quick-open", "story.find", "search.undo", "search.redo"],
         related: ["storyScene"],
     },
     {
         id: "undo",
         section: "start",
+        clip: true,
         shortcuts: ["workspace.undo", "workspace.redo", "workspace-reopen-closed-tab"],
         related: ["workspaceLayout", "versionControl"],
     },
     {
         id: "studioSettings",
         section: "start",
-        related: ["keyboard", "plugins"],
+        clip: true,
+        related: ["keyboard", "plugins", "agents"],
+    },
+    {
+        id: "agents",
+        section: "start",
+        related: ["studioSettings", "undo", "runModes"],
     },
 
     // --- Story ----------------------------------------------------------------
     {
         id: "storyScene",
         section: "story",
+        clip: true,
         shortcuts: [
             "story.edit-active",
             "story.edit-line",
@@ -213,12 +257,24 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "storyCommands",
         section: "story",
-        related: ["storyScene", "storyVariables", "storyExpressions"],
+        clip: true,
+        related: ["storyScene", "storyVariables", "storyExpressions", "customStoryCommands"],
+    },
+    {
+        id: "customStoryCommands",
+        section: "story",
+        related: ["storyCommands", "characterBehaviours", "lint"],
     },
     {
         id: "storyVariables",
         section: "story",
-        related: ["storyCommands", "storyExpressions", "sceneSnapshot"],
+        clip: true,
+        related: ["storyCommands", "storyExpressions", "sceneSnapshot", "renameRefactor"],
+    },
+    {
+        id: "renameRefactor",
+        section: "story",
+        related: ["storyVariables", "storyExpressions", "undo"],
     },
     {
         id: "storyExpressions",
@@ -228,6 +284,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "storyFlow",
         section: "story",
+        clip: true,
         related: ["storyScene", "lint"],
     },
     {
@@ -243,15 +300,39 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         shortcuts: ["story.paste-plain"],
         related: ["storyScene", "characters", "storyScript"],
     },
+    // Script documents: Word, Fountain and spreadsheet scripts in, a readable PDF or Word script out.
+    {
+        id: "storyManuscript",
+        section: "story",
+        related: ["storyPaste", "storyScript", "voice"],
+    },
     {
         id: "sceneSnapshot",
         section: "story",
+        clip: true,
         related: ["storyVariables", "runModes"],
+    },
+    {
+        id: "sceneHistory",
+        section: "story",
+        related: ["storyScene", "studioSettings"],
     },
     {
         id: "dictionary",
         section: "story",
+        clip: true,
         related: ["dictionaryMarks", "spellcheck", "storyScene"],
+    },
+    {
+        id: "storyComments",
+        section: "story",
+        related: ["storyScene", "versionControl"],
+    },
+    // The expression change a dialogue line carries inline, and its cross-fade - F1 inside its settings.
+    {
+        id: "storyInlineExpression",
+        section: "story",
+        related: ["storyScene", "characters", "appearances"],
     },
     {
         id: "dictionaryMarks",
@@ -261,6 +342,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "storyMotion",
         section: "story",
+        clip: true,
         shortcuts: [
             "story-motion.play-pause",
             "story-motion.prev-keyframe",
@@ -272,11 +354,23 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         ],
         related: ["storyCommands", "characters"],
     },
+    {
+        id: "stageTimeline",
+        section: "story",
+        clip: true,
+        related: ["storyScene", "voice", "storyMotion"],
+    },
+    {
+        id: "stagePlacement",
+        section: "story",
+        related: ["storyScene", "storyMotion", "undo"],
+    },
 
     // --- Content --------------------------------------------------------------
     {
         id: "assets",
         section: "content",
+        clip: true,
         shortcuts: ["assets.rename", "assets.copy", "assets.paste", "assets.range-select", "assets.up"],
         related: ["assetSources", "assetSets", "characters", "audio", "lint"],
     },
@@ -303,7 +397,13 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "characters",
         section: "content",
+        clip: true,
         related: ["appearances", "assets", "storyScene"],
+    },
+    {
+        id: "characterBehaviours",
+        section: "content",
+        related: ["characters", "storyCommands", "lint"],
     },
     {
         id: "appearances",
@@ -323,6 +423,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "audioClips",
         section: "content",
+        clip: true,
         shortcuts: [
             "assets.audio.play-pause",
             "assets.audio.audition-seam",
@@ -355,6 +456,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "localization",
         section: "content",
+        clip: true,
         related: ["storyScene", "voice", "build"],
     },
 
@@ -364,13 +466,20 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "brand",
         section: "interface",
+        clip: true,
         related: ["uiSurfaces", "uiComponents", "lint"],
     },
     {
         id: "uiSurfaces",
         section: "interface",
+        clip: true,
         shortcuts: ["ui-editor.pan", "ui-editor.zoom", "ui-editor.select-inside", "ui-editor.edit-text", "ui-editor.suspend-snap", "ui-editor.snap-to-grid"],
         related: ["uiComponents", "blueprints", "inputActions", "focusNavigation"],
+    },
+    {
+        id: "pageOverview",
+        section: "interface",
+        related: ["uiSurfaces", "blueprints", "undo"],
     },
     // Four topics rather than one card. The feature has four separate things an author has to know
     // and no way to show a heading inside a topic, so each is its own and they carry each other.
@@ -415,12 +524,19 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "uiComponents",
         section: "interface",
+        clip: true,
         shortcuts: ["ui-editor.group", "ui-editor.dup"],
         related: ["uiSurfaces", "uiBindings"],
     },
     {
+        id: "designImport",
+        section: "interface",
+        related: ["uiSurfaces", "uiComponents", "brand"],
+    },
+    {
         id: "blueprints",
         section: "interface",
+        clip: true,
         shortcuts: [
             "blueprint.add-node",
             "blueprint.add-connected-node",
@@ -428,6 +544,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
             "blueprint.pan",
             "blueprint.copy",
             "blueprint.paste",
+            "blueprint.copy-as-text",
             "blueprint.undo",
         ],
         related: ["scripts", "uiBindings", "uiSurfaces", "storyVariables"],
@@ -460,6 +577,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "lint",
         section: "quality",
+        clip: true,
         related: ["tests", "build"],
     },
     {
@@ -467,9 +585,16 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         section: "quality",
         related: ["lint", "runModes", "build"],
     },
+    // The Run menu's clean-up dialog: which tasks touch what, and which of them undo.
+    {
+        id: "projectCleanup",
+        section: "quality",
+        related: ["blueprints", "storyComments", "localization", "lint"],
+    },
     {
         id: "dashboard",
         section: "quality",
+        clip: true,
         related: ["storyScene", "localization"],
     },
     {
@@ -482,7 +607,8 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "versionControl",
         section: "version",
-        related: ["versionChanges", "versionViewing", "versionRestore", "versionServer"],
+        clip: true,
+        related: ["versionChanges", "versionViewing", "versionRestore", "versionServer", "teamProject"],
     },
     {
         id: "versionChanges",
@@ -502,12 +628,17 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "versionConflicts",
         section: "version",
-        related: ["versionServer", "versionChanges", "freeze"],
+        related: ["versionServer", "versionChanges", "freeze", "teamProject"],
     },
     {
         id: "versionServer",
         section: "version",
-        related: ["versionControl", "versionConflicts", "newProject"],
+        related: ["versionControl", "versionConflicts", "newProject", "teamProject"],
+    },
+    {
+        id: "teamProject",
+        section: "version",
+        related: ["versionServer", "versionControl", "newProject"],
     },
     {
         id: "freeze",
@@ -519,8 +650,16 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "build",
         section: "ship",
+        clip: true,
         related: ["patches", "icons", "signing", "assetProtection"],
         learnMore: DOCS_URL,
+    },
+    // The build target that is not an installer: a multi-game launcher reads one package, so its
+    // identity, tile art and start behaviour are answered here rather than in the platform rows.
+    {
+        id: "playerExport",
+        section: "ship",
+        related: ["build", "icons", "saveLocation"],
     },
     // Where those saves are in the first place. Its own topic rather than a note under the two
     // below: it is answered once per project and the answer is what a player has to be able to find
@@ -613,6 +752,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     {
         id: "plugins",
         section: "ship",
+        clip: true,
         related: ["uiSurfaces", "storyCommands", "studioSettings"],
         learnMore: DOCS_URL,
     },

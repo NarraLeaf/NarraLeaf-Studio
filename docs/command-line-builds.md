@@ -28,8 +28,8 @@ running the command twice. One variant, one platform, one format, one exit code.
 | --- | --- | --- |
 | `--build` | A project folder, or the name of a recently-opened project | — (required) |
 | `--build-variant` | A build variant's name | `main`, the release variant |
-| `--build-target` | `windows`, `macos`, `linux`, `web`, `android`, `ios` | the host's own platform |
-| `--build-format` | One format of that platform | the platform's first (`zip` for the desktops and the web, `apk`, `ipa`) |
+| `--build-target` | `windows`, `macos`, `linux`, `web`, `player`, `android`, `ios` | the host's own platform |
+| `--build-format` | One format of that platform | the platform's first (`zip` for the desktops and the web, `nlgame` for Player, `apk`, `ipa`) |
 | `--build-arch` | `x64`, `arm64`, `universal`; desktop only | the host's arch for a host build, `universal` for macOS built elsewhere, `x64` otherwise |
 | `--build-output` | Where the artifacts land; relative to the working directory | `<project>/dist` |
 | `--build-report` | Where to write the JSON report | no report file |
@@ -166,7 +166,8 @@ overrides the project's selection for those platforms.
     "notaryKeyId": "ABCD1234",
     "notaryIssuerId": "6a0e1111-2222-3333-4444-555566667777"
   },
-  "linux": { "kind": "linux-gpg", "keyId": "8A1C0000" }
+  "linux": { "kind": "linux-gpg", "keyId": "8A1C0000" },
+  "player": { "kind": "player-ed25519", "keyFile": "certs/player-publisher.pem" }
 }
 ```
 
@@ -183,8 +184,14 @@ A file that holds secrets inline is a file with the same weight as the key besid
 logs it, never copies it, and writes no part of it into the report — but it cannot enforce its
 permissions, so that is the job's business.
 
+The `player` entry is the NarraLeaf Player publisher key that signs a `.nlgame`: an Ed25519 private
+key as PKCS#8 PEM, with no password. Only the file is named; its public half and fingerprint are read
+from it when the package is signed, and the fingerprint is printed in the build log.
+
 Whichever route it came from, a target that could carry a signature and has no credential reports an
-`unsigned` finding, and the run stops on it. The Build dialog shows that to an author before they
+`unsigned` finding, and the run stops on it. A Player package is the exception: its signature is a
+publisher signature the Player pins, not a code signature, and an unsigned `.nlgame` installs
+everywhere, so `unsigned-player` is printed as a warning and the run goes on. The Build dialog shows that to an author before they
 commit; a command line has nobody to show, so the acceptance has to be stated with
 `--build-allow-unsigned`.
 

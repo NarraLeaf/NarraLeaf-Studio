@@ -1,6 +1,7 @@
 import { protocol } from "electron";
 import { FileSystemHandler, FileSystemHashHandler } from "./protocol/fileSystemHandler";
 import { PluginApiHandler, PluginEntryHandler } from "./protocol/pluginHandler";
+import { PluginFrameHandler } from "./protocol/pluginFrame";
 import { createProjectCodePolicy } from "./protocol/projectCodePolicy";
 import { APP_SCHEME_PRIVILEGES, ProtocolHandler, ProtocolManager as IProtocolManager } from "./protocol/types";
 import { App } from "@/app/app";
@@ -200,6 +201,16 @@ export class ProtocolManager implements IProtocolManager {
         this.registerHandler(pluginEntryHandler);
 
         this.registerHandler(new PluginApiHandler());
+
+        // The frame a third-party plugin's Studio entry runs in. Its script is Studio's own, built
+        // beside the windows rather than under them: nothing a frame may load lives in `windows/`.
+        this.registerHandler(new PluginFrameHandler(
+            AppProtocol,
+            APP_SCHEME_PRIVILEGES,
+            this.app.pluginManager,
+            () => path.resolve(this.app.getDistDir(), "plugin-frame", "index.js"),
+            () => path.resolve(this.app.getDistDir(), "windows", "workspace", "index.css"),
+        ));
     }
 
     private setupProtocolHandler(): void {

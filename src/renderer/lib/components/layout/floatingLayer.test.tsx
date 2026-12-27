@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import React, { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FLOATING_OWN_KEYS_ATTRIBUTE, openFloatingLayerCount, useFloatingLayer, type FloatingFocusScope } from "./floatingLayer";
+import { FLOATING_OWN_KEYS_ATTRIBUTE, FLOATING_TAB_END_ATTRIBUTE, focusFirstInLayer, openFloatingLayerCount, useFloatingLayer, type FloatingFocusScope } from "./floatingLayer";
+import { HostWindowProvider } from "./hostWindow";
 
 /**
  * The contract every floating layer keeps (see `useFloatingLayer`): focus moves in on open, Escape
@@ -287,5 +288,90 @@ describe("a popover whose focus stayed on its trigger", () => {
         fireEvent.keyDown(trigger, { key: "Escape" });
         expect(view.queryByTestId("panel")).toBeNull();
         expect(inspector).not.toHaveBeenCalled();
+    });
+});
+
+describe("a layer in another window", () => {
+    function DetachedLayer({ ownKeys, onCancel }: { ownKeys?: boolean; onCancel: () => void }) {
+        const [open, setOpen] = useState(false);
+        const panelRef = useRef<HTMLDivElement | null>(null);
+        useFloatingLayer({ open, onClose: () => setOpen(false), panelRef, scope: "trap" });
+        return (
+            <>
+                <button type="button" onClick={() => setOpen(true)}>open detached layer</button>
+                {open ? (
+                    <div ref={panelRef}>
+                        <input
+                            aria-label="detached draft"
+                            {...(ownKeys ? { [FLOATING_OWN_KEYS_ATTRIBUTE]: "" } : {})}
+                            onKeyDown={event => {
+                                if (event.key === "Escape" && ownKeys) {
+                                    event.stopPropagation();
+                                    onCancel();
+                                    setOpen(false);
+                                }
+                            }}
+                        />
+                    </div>
+                ) : null}
+            </>
+        );
+    }
+
+    it.each([false, true])("returns focus and lets the input handle its own Escape: %s", ownKeys => {
+        const frame = document.createElement("iframe");
+        document.body.appendChild(frame);
+        const hostWindow = frame.contentWindow!;
+        const doc = hostWindow.document;
+        const onCancel = vi.fn();
+        const view = render(createPortal(
+            <HostWindowProvider window={hostWindow} windowKey="detached">
+                <DetachedLayer ownKeys={ownKeys} onCancel={onCancel} />
+            </HostWindowProvider>,
+            doc.body,
+        ));
+        const trigger = doc.querySelector("button")!;
+        trigger.focus();
+        fireEvent.click(trigger);
+        const input = doc.querySelector("input")!;
+        expect(doc.activeElement).toBe(input);
+
+        fireEvent.keyDown(input, { key: "Escape" });
+
+        expect(doc.querySelector("input")).toBeNull();
+        expect(onCancel).toHaveBeenCalledTimes(ownKeys ? 1 : 0);
+        expect(doc.activeElement).toBe(trigger);
+        view.unmount();
+        frame.remove();
+    });
+});
+
+describe("a dialog that ends in a frame", () => {
+    function open() {
+        const view = render(
+            <Popover scope="trap" initiallyOpen>
+                <button data-testid="close">close</button>
+                <iframe data-testid="frame" title="contents" />
+                <span data-testid="end" tabIndex={0} {...{ [FLOATING_TAB_END_ATTRIBUTE]: "" }} onFocus={event => focusFirstInLayer(event.currentTarget)} />
+            </Popover>,
+        );
+        return { close: view.getByTestId("close"), frame: view.getByTestId("frame"), end: view.getByTestId("end") };
+    }
+
+    it("lets Tab go on into the frame, and comes to it backwards from the top", () => {
+        const { close, frame } = open();
+        close.focus();
+        // Left to the browser, which goes from here to what is in the frame.
+        const forwards = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+        close.dispatchEvent(forwards);
+        expect(forwards.defaultPrevented).toBe(false);
+        press("Tab", { shiftKey: true });
+        expect(document.activeElement).toBe(frame);
+    });
+
+    it("goes round to the top when Tab leaves the frame, where no key is heard", () => {
+        const { close, end } = open();
+        end.focus();
+        expect(document.activeElement).toBe(close);
     });
 });

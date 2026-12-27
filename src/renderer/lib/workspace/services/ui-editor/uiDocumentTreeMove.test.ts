@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement } from "@shared/types/ui-editor/document";
 import {
     applyGroupElements,
@@ -11,6 +12,10 @@ import {
     planMoveElementsInSurface,
 } from "./uiDocumentTreeMove";
 import { COMPONENT_EDITOR_VIRTUAL_ROOT_PREFIX } from "@/lib/ui-editor/componentEditorRoot";
+
+afterEach(() => {
+    document.body.innerHTML = "";
+});
 
 function element(
     id: string,
@@ -440,6 +445,205 @@ describe("uiDocumentTreeMove group", () => {
         expect(document.elements.g.childrenIds).toEqual(["load", "quit"]);
         // Two 60-high buttons and one 16 gap, as wide as the wider one.
         expect(document.elements.g.layout).toMatchObject({ x: 0, y: 0, width: 300, height: 136 });
+    });
+
+    it("uses rendered flow sizes and keeps Fill/Hug on a group inside an auto layout parent", () => {
+        const document = makeDocument({
+            root: element("root", "nl.root", null, ["menu"]),
+            menu: element("menu", "nl.container", "root", ["a", "b", "tail"], {
+                layout: { x: 0, y: 0, width: 500, height: 200 },
+                props: {
+                    layoutKind: "stack",
+                    stackDirection: "horizontal",
+                    stackGap: 10,
+                },
+            }),
+            a: element("a", "nl.text", "menu", [], {
+                layout: { x: 0, y: 0, width: 40, height: 20, widthSizing: "fill", heightSizing: "hug" },
+            }),
+            b: element("b", "nl.text", "menu", [], {
+                layout: { x: 0, y: 0, width: 40, height: 20, widthSizing: "fill", heightSizing: "hug" },
+            }),
+            tail: element("tail", "nl.text", "menu", [], {
+                layout: { x: 0, y: 0, width: 40, height: 20 },
+            }),
+        });
+        const shell = window.document.createElement("div");
+        shell.dataset.uiSurfaceId = "surface";
+        for (const [id, width] of [["a", 196], ["b", 196]] as const) {
+            const node = window.document.createElement("div");
+            node.dataset.uiElementId = id;
+            Object.defineProperty(node, "offsetWidth", { configurable: true, value: width });
+            Object.defineProperty(node, "offsetHeight", { configurable: true, value: 44 });
+            shell.append(node);
+        }
+        window.document.body.append(shell);
+
+        const plan = planGroupElements(document, "surface", ["a", "b"]);
+
+        expect(plan?.groupLayout).toMatchObject({
+            width: 402,
+            height: 44,
+            widthSizing: "fill",
+            heightSizing: "hug",
+        });
+    });
+
+    it("keeps absolute children in place by making their group an absolute free container", () => {
+        const document = makeDocument({
+            root: element("root", "nl.root", null, ["menu"]),
+            menu: element("menu", "nl.container", "root", ["start", "badge", "note"], {
+                layout: { x: 0, y: 0, width: 300, height: 200 },
+                props: { layoutKind: "stack", stackDirection: "vertical", stackGap: 16 },
+            }),
+            start: element("start", "nl.button", "menu", [], {
+                layout: { x: 0, y: 0, width: 300, height: 60 },
+            }),
+            badge: element("badge", "nl.text", "menu", [], {
+                layout: { x: 20, y: 30, width: 40, height: 20, positioning: "absolute" },
+            }),
+            note: element("note", "nl.text", "menu", [], {
+                layout: { x: 70, y: 40, width: 50, height: 10, positioning: "absolute" },
+            }),
+        });
+        const plan = planGroupElements(document, "surface", ["badge", "note"]);
+
+        expect(plan?.flow).toBeNull();
+        applyGroupElements(document, plan!, group("g"));
+        expect(document.elements.menu.childrenIds).toEqual(["start", "g"]);
+        expect(document.elements.g.layout).toMatchObject({
+            x: 20,
+            y: 30,
+            width: 100,
+            height: 20,
+            positioning: "absolute",
+        });
+        expect(document.elements.badge.layout).toMatchObject({ x: 0, y: 0, positioning: "absolute" });
+        expect(document.elements.note.layout).toMatchObject({ x: 50, y: 10, positioning: "absolute" });
+    });
+
+    it("refuses to group an absolute child with in-flow siblings", () => {
+        const document = makeDocument({
+            root: element("root", "nl.root", null, ["menu"]),
+            menu: element("menu", "nl.container", "root", ["start", "badge"], {
+                layout: { x: 0, y: 0, width: 300, height: 200 },
+                props: { layoutKind: "stack", stackDirection: "vertical", stackGap: 16 },
+            }),
+            start: element("start", "nl.button", "menu", [], {
+                layout: { x: 0, y: 0, width: 300, height: 60 },
+            }),
+            badge: element("badge", "nl.text", "menu", [], {
+                layout: { x: 20, y: 30, width: 40, height: 20, positioning: "absolute" },
+            }),
+        });
+
+        expect(planGroupElements(document, "surface", ["start", "badge"])).toBeNull();
+        expect(document.elements.badge.layout).toMatchObject({ x: 20, y: 30, positioning: "absolute" });
+    });
+
+    it("keeps a flow child's rendered position and freezes Fill when moved to a free parent", () => {
+        const document = makeDocument({
+            root: element("root", "nl.root", null, ["stack", "free"]),
+            stack: element("stack", "nl.container", "root", ["child"], {
+                layout: { x: 0, y: 0, width: 300, height: 200 },
+                props: { layoutKind: "stack", stackDirection: "vertical" },
+            }),
+            child: element("child", "nl.text", "stack", [], {
+                layout: { x: 0, y: 0, width: 40, height: 20, widthSizing: "fill", heightSizing: "fill" },
+            }),
+            free: element("free", "nl.container", "root", [], {
+                layout: { x: 100, y: 50, width: 260, height: 180 },
+                props: { layoutKind: "free" },
+            }),
+        });
+        const shell = window.document.createElement("div");
+        shell.dataset.uiSurfaceId = "surface";
+        const stackNode = window.document.createElement("div");
+        const childNode = window.document.createElement("div");
+        const freeNode = window.document.createElement("div");
+        stackNode.dataset.uiElementId = "stack";
+        childNode.dataset.uiElementId = "child";
+        freeNode.dataset.uiElementId = "free";
+        for (const [node, left, top, width, height, parent] of [
+            [stackNode, 100, 50, 300, 200, shell],
+            [childNode, 24, 36, 120, 30, stackNode],
+            [freeNode, 100, 50, 260, 180, shell],
+        ] as const) {
+            Object.defineProperty(node, "offsetLeft", { configurable: true, value: left });
+            Object.defineProperty(node, "offsetTop", { configurable: true, value: top });
+            Object.defineProperty(node, "offsetWidth", { configurable: true, value: width });
+            Object.defineProperty(node, "offsetHeight", { configurable: true, value: height });
+            Object.defineProperty(node, "offsetParent", { configurable: true, value: parent === shell ? shell : parent });
+        }
+        stackNode.append(childNode);
+        shell.append(stackNode, freeNode);
+        window.document.body.append(shell);
+
+        const planned = planMoveElementsInSurface(document, "surface", ["child"], "free", null);
+        if (!planned.ok) {
+            throw new Error(`expected move to plan, got ${planned.reason}`);
+        }
+        applyPlannedMove(document, planned.plan, "surface");
+
+        expect(document.elements.child.parentId).toBe("free");
+        expect(document.elements.child.layout).toMatchObject({
+            x: 24,
+            y: 36,
+            width: 120,
+            height: 30,
+            widthSizing: "fixed",
+            heightSizing: "fixed",
+        });
+    });
+
+    it("ungroups an absolute child without losing the flow group's rendered offset", () => {
+        const document = makeDocument({
+            root: element("root", "nl.root", null, ["stack"]),
+            stack: element("stack", "nl.container", "root", ["group"], {
+                layout: { x: 0, y: 0, width: 300, height: 200 },
+                props: { layoutKind: "stack", stackDirection: "vertical" },
+            }),
+            group: element("group", "nl.container", "stack", ["badge"], {
+                layout: { x: 0, y: 0, width: 80, height: 40 },
+                props: { layoutKind: "stack", stackDirection: "vertical" },
+            }),
+            badge: element("badge", "nl.text", "group", [], {
+                layout: { x: 5, y: 7, width: 30, height: 20, positioning: "absolute" },
+            }),
+        });
+        const shell = window.document.createElement("div");
+        shell.dataset.uiSurfaceId = "surface";
+        const stackNode = window.document.createElement("div");
+        const groupNode = window.document.createElement("div");
+        const badgeNode = window.document.createElement("div");
+        stackNode.dataset.uiElementId = "stack";
+        groupNode.dataset.uiElementId = "group";
+        badgeNode.dataset.uiElementId = "badge";
+        Object.defineProperty(stackNode, "offsetLeft", { configurable: true, value: 0 });
+        Object.defineProperty(stackNode, "offsetTop", { configurable: true, value: 0 });
+        Object.defineProperty(groupNode, "offsetLeft", { configurable: true, value: 10 });
+        Object.defineProperty(groupNode, "offsetTop", { configurable: true, value: 20 });
+        Object.defineProperty(badgeNode, "offsetLeft", { configurable: true, value: 5 });
+        Object.defineProperty(badgeNode, "offsetTop", { configurable: true, value: 7 });
+        for (const node of [stackNode, groupNode, badgeNode]) {
+            Object.defineProperty(node, "offsetWidth", { configurable: true, value: 30 });
+            Object.defineProperty(node, "offsetHeight", { configurable: true, value: 20 });
+        }
+        Object.defineProperty(stackNode, "offsetParent", { configurable: true, value: shell });
+        Object.defineProperty(groupNode, "offsetParent", { configurable: true, value: stackNode });
+        Object.defineProperty(badgeNode, "offsetParent", { configurable: true, value: groupNode });
+        groupNode.append(badgeNode);
+        stackNode.append(groupNode);
+        shell.append(stackNode);
+        window.document.body.append(shell);
+
+        expect(applyUngroupContainer(document, "surface", "group")).toEqual(["badge"]);
+        expect(document.elements.badge.parentId).toBe("stack");
+        expect(document.elements.badge.layout).toMatchObject({
+            x: 15,
+            y: 27,
+            positioning: "absolute",
+        });
     });
 
     it("does not wrap elements that do not share a parent, a surface root, or a list's template", () => {

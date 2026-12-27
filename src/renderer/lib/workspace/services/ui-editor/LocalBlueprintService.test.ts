@@ -14,7 +14,7 @@ import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement } from "@sh
 import type { Blueprint, BlueprintDocument } from "@shared/types/blueprint/document";
 import { HistoryService } from "../history/HistoryService";
 import { Services } from "../services";
-import { LocalBlueprintService } from "./LocalBlueprintService";
+import { LocalBlueprintService, VARIABLE_PANEL_HISTORY_SCOPE_ID } from "./LocalBlueprintService";
 
 function graphBlueprint(id = "bp-main"): Blueprint {
     return {
@@ -122,7 +122,7 @@ type MockRegistryEntry = {
 };
 
 function createHarness(options: { filesOnDisk?: string[] } = {}) {
-    const graphDocument = { blueprintDocument: blueprintDocument() };
+    let graphDocument = { blueprintDocument: blueprintDocument() };
     const graphMutations = { count: 0 };
     let nextId = 0;
     // In-memory stand-in for VariableRegistryService: persistent-variable CRUD now lives there, and
@@ -131,22 +131,32 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
     // Same idea for SaveSchemaService: the save-field popover lives on a blueprint node card, so its
     // document is captured into blueprint history and restored with the same undo.
     const saveSchema: { schemaVersion: number; fields: Record<string, unknown> } = { schemaVersion: 1, fields: {} };
+    let saveSchemaRevision = 0;
     const saveSchemaService = {
         getSchema() {
             return saveSchema;
         },
+        getRevision() {
+            return saveSchemaRevision;
+        },
         replaceSchema(next: { schemaVersion: number; fields: Record<string, unknown> }) {
             saveSchema.schemaVersion = next.schemaVersion;
             saveSchema.fields = next.fields;
+            saveSchemaRevision += 1;
         },
     };
+    let registryRevision = 0;
     const registryService = {
         getRegistry() {
             return registry;
         },
+        getRevision() {
+            return registryRevision;
+        },
         replaceRegistry(next: { schemaVersion: number; entries: Record<string, MockRegistryEntry> }) {
             registry.schemaVersion = next.schemaVersion;
             registry.entries = next.entries;
+            registryRevision += 1;
         },
         listEntries() {
             return Object.values(registry.entries).sort((a, b) => a.name.localeCompare(b.name));
@@ -165,21 +175,25 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
                 defaultValue: input?.defaultValue,
             };
             registry.entries[id] = entry;
+            registryRevision += 1;
             return entry;
         },
         renameEntry(id: string, name: string) {
             if (registry.entries[id]) {
                 registry.entries[id].name = name;
+                registryRevision += 1;
             }
         },
         setEntryValueType(id: string, valueType: string) {
             if (registry.entries[id]) {
                 registry.entries[id].valueType = valueType;
+                registryRevision += 1;
             }
         },
         setEntryDefault(id: string, defaultValue: unknown) {
             if (registry.entries[id]) {
                 registry.entries[id].defaultValue = defaultValue;
+                registryRevision += 1;
             }
         },
         // True outside a live session, which is what this harness stands for. The real service
@@ -194,6 +208,7 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
         },
         deleteEntry(id: string) {
             delete registry.entries[id];
+            registryRevision += 1;
             return true;
         },
     };
@@ -222,6 +237,11 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
             return { ok: true, data: undefined };
         },
     };
+    let graphRevision = 0;
+    const reloadGraph = (document: BlueprintDocument) => {
+        graphDocument = { blueprintDocument: document };
+        graphRevision = 0;
+    };
     const context = {
         project: { resolve: (segments: string[]) => ["/project", ...segments].join("/") } as any,
         services: {
@@ -237,9 +257,13 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
                         getDocument() {
                             return graphDocument;
                         },
+                        getRevision() {
+                            return graphRevision;
+                        },
                         applyGraphMutation(mutator: (document: typeof graphDocument) => void) {
                             graphMutations.count += 1;
                             mutator(graphDocument);
+                            graphRevision += 1;
                         },
                     };
                 }
@@ -262,7 +286,7 @@ function createHarness(options: { filesOnDisk?: string[] } = {}) {
     };
     historyService.setContext(context);
     service.setContext(context);
-    return { service, historyService, graphDocument, uidoc, registryService, graphMutations, written };
+    return { service, historyService, get graphDocument() { return graphDocument; }, uidoc, registryService, saveSchemaService, graphMutations, reloadGraph, written };
 }
 
 describe("LocalBlueprintService persistent variables (M-VAR registry)", () => {
@@ -290,6 +314,30 @@ describe("LocalBlueprintService persistent variables (M-VAR registry)", () => {
         expect(registryService.listEntries()).toEqual([]);
         service.undoBlueprint("bp-main");
         expect(registryService.listEntries().map(e => e.name)).toEqual(["Gold"]);
+    });
+
+    it("takes back only its own variable edits, not ones made from another stack since", () => {
+        const { service, registryService } = createHarness();
+        const panel = VARIABLE_PANEL_HISTORY_SCOPE_ID;
+        const gold = service.createPersistentVariable(panel, { name: "Gold", valueType: "int", defaultValue: 0 });
+        service.setPersistentVariableDefault(panel, gold.id, 5);
+
+        // Meanwhile a blueprint declares one of its own and renames the panel's.
+        const trust = service.createSavedRegistryVariable("bp-main", { name: "Trust", valueType: "int" });
+        service.renamePersistentVariable("bp-main", gold.id, "Coins");
+
+        expect(service.undoBlueprint(panel)).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Coins", defaultValue: 0 });
+        expect(registryService.getRegistry().entries[trust.id]).toBeDefined();
+        expect(service.redoBlueprint(panel)).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Coins", defaultValue: 5 });
+
+        // And the other way round: the blueprint's undo leaves the panel's newer value alone.
+        service.setPersistentVariableDefault(panel, gold.id, 9);
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Gold", defaultValue: 9 });
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(Object.keys(registryService.getRegistry().entries)).toEqual([gold.id]);
     });
 
     it("retypes through the registry, on the same undo stack", () => {
@@ -387,9 +435,83 @@ describe("LocalBlueprintService saved variables (M-VAR registry)", () => {
         // A different scope's node param is a different identity space; it must not be touched.
         expect(nodes?.getPersistent?.params?.persistentVariableId).toBe(persistent.id);
     });
+
+    it("restores references in another blueprint when a saved-variable deletion is undone", () => {
+        const { service, graphDocument, registryService } = createHarness();
+        const saved = service.createSavedRegistryVariable("bp-main", { name: "Route" });
+        const other = graphBlueprint("bp-other");
+        other.owner = { kind: "surfaceMain", surfaceId: "other-page" };
+        other.graphs.events.mouseClick.graph!.nodes = {
+            get: { id: "get", type: BLUEPRINT_NODE_TYPE_SAVED_GET, params: { savedVariableId: saved.id } },
+        };
+        graphDocument.blueprintDocument.blueprints[other.id] = other;
+        graphDocument.blueprintDocument.ownerRecords["surfaceMain:other-page"] = { blueprintId: other.id };
+
+        service.deleteSavedRegistryVariable("bp-main", saved.id);
+        expect(other.graphs.events.mouseClick.graph?.nodes?.get.params?.savedVariableId).toBeUndefined();
+        other.graphs.events.mouseClick.graph!.nodes!.get = {
+            ...other.graphs.events.mouseClick.graph!.nodes!.get,
+            params: { ...other.graphs.events.mouseClick.graph!.nodes!.get.params, note: "edited after deletion" },
+        };
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(graphDocument.blueprintDocument.blueprints[other.id].graphs.events.mouseClick.graph?.nodes?.get.params?.savedVariableId)
+            .toBe(saved.id);
+        expect(graphDocument.blueprintDocument.blueprints[other.id].graphs.events.mouseClick.graph?.nodes?.get.params?.note)
+            .toBe("edited after deletion");
+        expect(registryService.getRegistry().entries[saved.id]).toBeDefined();
+        expect(service.redoBlueprint("bp-main")).toBe(true);
+        expect(graphDocument.blueprintDocument.blueprints[other.id].graphs.events.mouseClick.graph?.nodes?.get.params?.savedVariableId)
+            .toBeUndefined();
+        expect(registryService.getRegistry().entries[saved.id]).toBeUndefined();
+    });
+
+    it("undoes a persistent deletion without replacing unrelated variable or node edits", () => {
+        const { service, graphDocument, registryService } = createHarness();
+        const deleted = service.createPersistentVariable("bp-main", { name: "Volume" });
+        const retained = service.createPersistentVariable("bp-main", { name: "Other" });
+        const other = graphBlueprint("bp-other");
+        other.owner = { kind: "surfaceMain", surfaceId: "other-page" };
+        other.graphs.events.mouseClick.graph!.nodes = {
+            get: { id: "get", type: BLUEPRINT_NODE_TYPE_PERSISTENT_GET, params: {
+                persistentVariableId: deleted.id,
+                [BLUEPRINT_NODE_PARAM_VARIABLE_VALUE_TYPE]: "number",
+            } },
+        };
+        graphDocument.blueprintDocument.blueprints[other.id] = other;
+        graphDocument.blueprintDocument.ownerRecords["surfaceMain:other-page"] = { blueprintId: other.id };
+        service.deletePersistentVariable("bp-main", deleted.id);
+        registryService.renameEntry(retained.id, "Changed elsewhere");
+        other.graphs.events.mouseClick.graph!.nodes!.get = {
+            ...other.graphs.events.mouseClick.graph!.nodes!.get,
+            params: { note: "later" },
+        };
+
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(registryService.getRegistry().entries[retained.id].name).toBe("Changed elsewhere");
+        expect(other.graphs.events.mouseClick.graph?.nodes?.get.params).toEqual({
+            note: "later",
+            persistentVariableId: deleted.id,
+            [BLUEPRINT_NODE_PARAM_VARIABLE_VALUE_TYPE]: "number",
+        });
+        expect(service.redoBlueprint("bp-main")).toBe(true);
+        expect(other.graphs.events.mouseClick.graph?.nodes?.get.params).toEqual({ note: "later" });
+        expect(registryService.getRegistry().entries[retained.id].name).toBe("Changed elsewhere");
+    });
 });
 
 describe("LocalBlueprintService history", () => {
+    it("registers blueprint history again after the workspace is reopened", () => {
+        const { service, historyService } = createHarness();
+        service.createBlueprintVariable("bp-main", { name: "First" });
+        service.dispose({} as never);
+        historyService.dispose({} as never);
+
+        service.createBlueprintVariable("bp-main", { name: "Second" });
+        expect(service.canUndoBlueprint("bp-main")).toBe(true);
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(Object.values(service.getBlueprintDocument().blueprints["bp-main"].members!.variables).map(variable => variable.name))
+            .toEqual(["First"]);
+    });
     it("seeds widget value blueprints with an init layer only", () => {
         const { service, graphDocument } = createHarness();
 
@@ -904,5 +1026,60 @@ describe("a new script's file", () => {
         const { service, written } = createHarness({ filesOnDisk: ["/project/scripts/surface-a.ts"] });
         await expect(createStarterScriptFile(service, "Surface A")).resolves.toBe("scripts/surface-a-2.ts");
         expect([...written.keys()]).toEqual(["/project/scripts/surface-a-2.ts"]);
+    });
+
+    it("types a component widget's starter for the widget it belongs to", async () => {
+        const { service, uidoc, written } = createHarness();
+        uidoc.document.components = [{
+            id: "component-a",
+            name: "Card",
+            rootElementId: "component-button",
+            elements: { "component-button": { ...buttonElement(), id: "component-button", parentId: null } },
+        }];
+        const create = (service as unknown as {
+            createStarterScriptFile(owner: { kind: "componentWidgetMain"; componentId: string; elementId: string }, name: string): Promise<string>;
+        }).createStarterScriptFile.bind(service);
+        await create({ kind: "componentWidgetMain", componentId: "component-a", elementId: "component-button" }, "Card");
+        expect(written.get("/project/scripts/card.ts")).toContain('ComponentWidgetCtx<"nl.button">');
+    });
+});
+
+describe("LocalBlueprintService snapshot memory sharing", () => {
+    it("reuses unchanged registry and save-schema snapshots until their revisions move", () => {
+        const { service, registryService, saveSchemaService, reloadGraph } = createHarness();
+
+        const first = service.captureBlueprintHistorySnapshot("bp-main");
+        const second = service.captureBlueprintHistorySnapshot("bp-main");
+        // Nothing moved between captures, so all four documents share their previous immutable copy.
+        expect(second.blueprint).toBe(first.blueprint);
+        expect(second.ownerRecord).toBe(first.ownerRecord);
+        expect(second.registry).toBe(first.registry);
+        expect(second.saveSchema).toBe(first.saveSchema);
+
+        const created = service.createPersistentVariable("bp-main", { name: "shared", valueType: "number" });
+        expect(registryService.getRevision()).toBeGreaterThan(0);
+        saveSchemaService.replaceSchema({ schemaVersion: 1, fields: { hp: { id: "hp" } } });
+
+        const third = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(third.blueprint).toBe(second.blueprint);
+        expect(third.registry).not.toBe(second.registry);
+        expect(third.registry.entries[created.id]?.name).toBe("shared");
+        expect(second.registry.entries[created.id]).toBeUndefined();
+        expect(third.saveSchema).not.toBe(second.saveSchema);
+        expect(third.saveSchema.fields.hp).toBeDefined();
+        expect(second.saveSchema.fields.hp).toBeUndefined();
+
+        service.ensureSurfaceMain("surface-a", "Renamed");
+        const fourth = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(fourth.blueprint).not.toBe(third.blueprint);
+        expect(fourth.blueprint?.name).toBe("Renamed");
+        expect(third.blueprint?.name).toBe("Main");
+
+        const reloaded = blueprintDocument();
+        reloaded.blueprints["bp-main"].name = "Reloaded";
+        reloadGraph(reloaded);
+        const fifth = service.captureBlueprintHistorySnapshot("bp-main");
+        expect(fifth.blueprint).not.toBe(fourth.blueprint);
+        expect(fifth.blueprint?.name).toBe("Reloaded");
     });
 });

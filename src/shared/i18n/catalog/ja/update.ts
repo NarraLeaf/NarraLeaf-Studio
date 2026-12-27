@@ -17,6 +17,9 @@ export const update = {
     },
     errors: {
         connection: "ダウンロードサーバーに接続できなかった（{reason}）",
+        unsigned: "{host} の更新には署名がないため、ダウンロードしなかった",
+        badSignature: "{host} の更新は署名が無効なため、ダウンロードしなかった",
+        noVerificationKey: "このビルドには更新を検証する鍵がないため、何もダウンロードしなかった",
     },
     versions: "使用中 {current}",
     readyHint: "Studio の終了時にも適用される",
@@ -35,7 +38,9 @@ export const update = {
         openDownloadPage: "ダウンロードページを開く",
     },
     unsupported: {
-        macos: "macOS では Studio 自身が更新をインストールできない。新しいバージョンをダウンロードしてアプリを置き換える",
+        macos: "この Studio は自身で更新をインストールできない。新しいバージョンをダウンロードしてアプリを一度置き換えると、以降の更新は自動でインストールされる",
+        macosLocation: "現在の場所では Studio 自身を置き換えられない。NarraLeaf Studio を「アプリケーション」フォルダに移動してから開き直す",
+        linuxAppImage: "書き込み可能なフォルダーの AppImage から Studio を起動した場合だけ、更新を自動でインストールできる。AppImage を書き込み可能なフォルダーへ移動して開き直すか、リリースページから新しいバージョンをダウンロードする",
         development: "開発ビルドは自身を更新できない",
         platform: "このビルドは自身で更新をインストールできない。リリースページから新しいバージョンをダウンロードする",
     },

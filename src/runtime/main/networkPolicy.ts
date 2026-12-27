@@ -132,15 +132,23 @@ export function buildRuntimeCsp(
         : sources === null
             ? " http: https: ws: wss:"
             : sources.length > 0 ? ` ${sources.join(" ")}` : "";
+    /*
+     * Code comes from two hosts and is named by them, not by the scheme. The scheme also has a host
+     * that answers the game's assets, and an asset is data: bytes a patch may replace, typed by what
+     * they look like. Under a scheme-wide source any of them was a script the page could be pointed
+     * at, so the list of places code may come from was every file in the game.
+     */
+    const runtimeHost = `${scheme}//runtime`;
+    const pluginApiHost = `${scheme}//plugin-api`;
     return [
         `default-src 'self' ${scheme} data: blob:${remote}`,
-        `script-src 'self' ${scheme} 'nonce-${nonce}'`,
+        `script-src 'self' ${runtimeHost} ${pluginApiHost} 'nonce-${nonce}'`,
         `style-src 'self' ${scheme} 'unsafe-inline'`,
         `img-src 'self' ${scheme} data: blob:${remote}`,
         `media-src 'self' ${scheme} data: blob:${remote}`,
         `font-src 'self' ${scheme} data: blob:${remote}`,
         `connect-src 'self' ${scheme} data: blob:${remote}`,
-        `worker-src 'self' ${scheme} blob:`,
+        `worker-src 'self' ${runtimeHost} blob:`,
         "object-src 'none'",
         `base-uri 'self' ${scheme}`,
         "form-action 'none'",
@@ -197,8 +205,8 @@ export type RuntimeNetworkPolicyOptions = {
 };
 
 /**
- * Install the main-process request block on the given session. No-op only when
- * HTTP is allowed with no allowlist to enforce and no test block in force. Must
+ * Install the main-process request block on the given session. Never a no-op:
+ * even "any address" refuses the local network. Must
  * be called before the window loads so the initial document and every subsequent
  * request is governed. The runtime process runs only the game, so the block
  * applies to the whole session (no per-webContents scoping).
@@ -211,10 +219,6 @@ export type RuntimeNetworkPolicyOptions = {
  */
 export function installRuntimeNetworkPolicy(session: Session, options: RuntimeNetworkPolicyOptions): void {
     const { allowHttp, allowlist, blockAll } = options;
-    const narrowed = networkAllowlistCspSources(allowlist) !== null;
-    if (allowHttp && !narrowed && !blockAll) {
-        return;
-    }
     session.webRequest.onBeforeRequest({ urls: BLOCKED_REMOTE_URL_PATTERNS }, (details, callback) => {
         // Without allowHttp the game is confined to `nlgame:` and every pattern
         // above is cancelled outright - unchanged shipped behaviour, loopback
@@ -229,7 +233,9 @@ export function installRuntimeNetworkPolicy(session: Session, options: RuntimeNe
             callback({ cancel: isNetworkBlockedUrl(details.url) });
             return;
         }
-        // The allowlist. Second of the two layers over the same list - the CSP is the first - because
+        // The allowlist - or, with none, the refusal of the local network that
+        // "any address" still carries (see `isLocalNetworkHost`). Second of the two layers over the
+        // same list - the CSP is the first - because
         // a `connect-src` governs what the page's own script may ask for and this governs the
         // session, which is what catches a subresource load the page never wrote down.
         callback({ cancel: !isNetworkAddressAllowed(details.url, allowlist) });

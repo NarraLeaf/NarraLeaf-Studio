@@ -53,6 +53,8 @@ type EngineSoundToken = {
     /** Ramps the gain. Present since the sound backend's first release. */
     fade?: (from: number, to: number, duration: number) => { finished?: Promise<void> } | unknown;
     seek?: (time: number) => unknown;
+    /** Fires "ended" when the clip runs out, and "stop" when it is stopped or reaches its out point. */
+    once?: (event: string, callback: () => void) => unknown;
 };
 
 /** `LiveGame.playSound` and the per-bus mixer, both feature-detected. */
@@ -178,6 +180,7 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
      */
     const clips = new Map<string, AudioClipRegion | undefined>();
     let nextId = 0;
+    let generation = 0;
 
     const engine = (): EngineSoundHost | null => {
         const liveGame = getLiveGame();
@@ -198,11 +201,6 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
         return handle ? tokens.get(handle.id) ?? null : null;
     };
 
-    /**
-     * A token that has finished playing stays in the map until something touches
-     * it: there is no completion callback on the engine side, so this is the
-     * only sweep point. Bounded by how many clips one screen starts.
-     */
     const forget = (handle: BlueprintSoundHandle | null): void => {
         if (handle) {
             tokens.delete(handle.id);
@@ -212,7 +210,11 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
 
     return {
         async play(input) {
+            const startedIn = generation;
             const host = await arrivingEngine();
+            if (startedIn !== generation) {
+                return null;
+            }
             if (!host?.playSound) {
                 // No running game (editor preview) or an engine dist without the
                 // API. Warn once per call and let the graph continue silently -
@@ -221,6 +223,9 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
                 return null;
             }
             const url = await resolveAssetUrl(input.assetId, "audio");
+            if (startedIn !== generation) {
+                return null;
+            }
             if (typeof url !== "string" || !url.trim()) {
                 log("warning", `Play Sound: audio asset ${input.assetId} could not be resolved.`);
                 return null;
@@ -234,6 +239,10 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
             const sound = createSound({ src: url, busId: playback.busId, loop: playback.loop, ...config });
             const token = await host.playSound(sound);
             if (!token) {
+                return null;
+            }
+            if (startedIn !== generation) {
+                token.stop?.();
                 return null;
             }
             // `LiveGame.playSound` forwards to `AudioManager.playSoundToken` with its default
@@ -256,6 +265,11 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
             }
             tokens.set(handle.id, token);
             clips.set(handle.id, clip);
+            // A finished clip cannot be started again through its token, so its handle answers the same
+            // without one: not playing, and nothing to change. Kept, each interface click of a session
+            // held its token and audio nodes until the session ended.
+            token.once?.("ended", () => forget(handle));
+            token.once?.("stop", () => forget(handle));
             return handle;
         },
 
@@ -263,6 +277,7 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
             // No handle means "everything this family started", which is what a
             // Page's exit handler wants: it does not track what it played.
             if (!handle) {
+                generation += 1;
                 for (const token of tokens.values()) {
                     token.stop?.(fadeMs > 0 ? { fadeDuration: fadeMs } : undefined);
                 }
@@ -339,6 +354,7 @@ export function createSoundTransport(options: SoundTransportOptions): SoundTrans
         },
 
         dispose() {
+            generation += 1;
             for (const token of tokens.values()) {
                 token.stop?.();
             }

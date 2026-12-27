@@ -2,6 +2,7 @@ import type { TranslationKey } from "@shared/i18n";
 import { i18nStore } from "@/lib/i18n";
 import { missingCoreParams, parseCommandLine, type StoryCommandIssue, type StoryCommandLine } from "./storyCommandParser";
 import { paramHintKey, paramTypes } from "./storyCommandGrammar";
+import { customParamNameOfHint } from "./commands/customCommandState";
 import { localizedCommandToken, suggestCommandDef } from "./commands/registry";
 import type { StoryExpressionIssue } from "@shared/utils/storyExpressionParser";
 import { ownerCharacterId, resolveCommandLine, type StoryCommandContext, type StoryCommandResolutionIssue } from "./storyCommandResolution";
@@ -159,14 +160,24 @@ export function getCommandLineDraftReason(source: string, context: StoryCommandC
         return live;
     }
     const line = parseCommandLine(source);
-    if (line.kind !== "command" || !line.def) {
+    if (line.kind !== "command") {
         return null;
+    }
+    // A committed line is not on its way to anything, so its command word needs no space after it to
+    // be judged.
+    if (!line.def) {
+        const unknown = line.issues.find(issue => issue.code === "unknownCommand");
+        return unknown ? parserReason(line, unknown) : null;
     }
     const missing = missingCoreParams(line);
     if (missing.length === 0) {
         return null;
     }
     const hint = paramHintKey(missing[0]);
+    const custom = customParamNameOfHint(hint);
+    if (custom !== null) {
+        return { key: "storyExpr.reason.missingCore" as TranslationKey, params: { token: line.token ?? "", slot: custom } };
+    }
     return {
         key: "storyExpr.reason.missingCore" as TranslationKey,
         params: { token: line.token ?? "", slot: hint },
@@ -245,7 +256,7 @@ function parserReason(line: Extract<StoryCommandLine, { kind: "command" }>, issu
 }
 
 /** The expression language's own issues, which carry their own params. */
-function expressionReason(issue: StoryExpressionIssue): StoryCommandReason {
+export function expressionReason(issue: StoryExpressionIssue): StoryCommandReason {
     const key = `storyExpr.issue.${issue.code}` as TranslationKey;
     switch (issue.code) {
         case "unexpectedToken":

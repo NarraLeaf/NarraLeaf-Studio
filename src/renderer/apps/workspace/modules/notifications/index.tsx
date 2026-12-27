@@ -6,7 +6,11 @@ import { NotificationsPanel } from "./NotificationsPanel";
 
 export const NOTIFICATIONS_PANEL_ID = "narraleaf-studio:notifications";
 
-/** Right-dock notification center: the persisted toast history with one-click clear. */
+/**
+ * Right-dock notifications: what the Team server holds for this account, and below it the
+ * messages this workspace has raised - saves, builds, imports. One inbox and one badge, reached
+ * from the status bar or the rail.
+ */
 export const notificationsPanelModule: PanelModule = {
     metadata: {
         id: NOTIFICATIONS_PANEL_ID,

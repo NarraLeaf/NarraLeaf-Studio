@@ -1,4 +1,5 @@
 import type { CharacterAppearanceSummary, CharacterAvatarSummaryEntry, DevModeCharacterSummary } from "@shared/types/devMode";
+import type { StoryAssetVariants } from "@shared/types/story";
 import { resolveTagSelection } from "@shared/utils/characterVariant";
 
 /**
@@ -36,6 +37,18 @@ export function characterAvatarAssetId(characterId: string, key: string): string
     return `${CHARACTER_AVATAR_ASSET_ID_PREFIX}${encodeURIComponent(characterId)}:${encodeURIComponent(key)}`;
 }
 
+/**
+ * Whether one half of an avatar id is a name, which is all either half ever is.
+ *
+ * Each becomes one segment of a path inside the project (`characterAvatarBakePath`), and an id
+ * arrives from wherever a game names an asset - a Dev Mode preview resolves the ids its page asks
+ * for. A half that is a path of its own would turn "this character's avatar" into "that file",
+ * so one is not an avatar id at all.
+ */
+function isAvatarIdPart(value: string): boolean {
+    return value !== "." && value !== ".." && !/[\\/\0]/.test(value);
+}
+
 export function parseCharacterAvatarAssetId(assetId: string): { characterId: string; key: string } | null {
     if (!assetId.startsWith(CHARACTER_AVATAR_ASSET_ID_PREFIX)) {
         return null;
@@ -48,7 +61,7 @@ export function parseCharacterAvatarAssetId(assetId: string): { characterId: str
     try {
         const characterId = decodeURIComponent(rest.slice(0, separator));
         const key = decodeURIComponent(rest.slice(separator + 1));
-        return characterId && key ? { characterId, key } : null;
+        return characterId && key && isAvatarIdPart(characterId) && isAvatarIdPart(key) ? { characterId, key } : null;
     } catch {
         return null;
     }
@@ -137,6 +150,28 @@ export function characterAvatarKeyFromTags(
     return characterAvatarKey(appearance, { tags: selection });
 }
 
+/**
+ * What the author calls the look an avatar key stands for: its pose, or its tags. Null when no part
+ * of the key is known any more - the entry of a pose since deleted, say - because the ids it is made
+ * of are not something to show anybody.
+ */
+export function characterAvatarKeyLabel(
+    appearance: {
+        poses: readonly { id: string; name: string }[];
+        axes: readonly { tags: readonly { id: string; name: string }[] }[];
+    },
+    key: string,
+): string | null {
+    const pose = appearance.poses.find(candidate => candidate.id === key);
+    if (pose) {
+        return pose.name;
+    }
+    const names = new Map(appearance.axes.flatMap(axis => axis.tags.map(tag => [tag.id, tag.name] as const)));
+    return key.split(AVATAR_KEY_SEPARATOR)
+        .flatMap(tagId => names.get(tagId) ?? [])
+        .join(` ${AVATAR_KEY_SEPARATOR} `) || null;
+}
+
 /** One differential the baker has to render: its key, and the selection that draws it. */
 export type CharacterAvatarTarget = {
     key: string;
@@ -189,6 +224,44 @@ function avatarEntry(
     return appearance.avatars?.[key];
 }
 
+/** An avatar asset plus the language members of the set that supplied it, when applicable. */
+export type CharacterAvatarAssetReference = {
+    assetId: string;
+    assetVariants?: StoryAssetVariants;
+};
+
+function avatarReference(
+    assetId: string | null | undefined,
+    assetVariants?: StoryAssetVariants,
+): CharacterAvatarAssetReference | null {
+    const id = assetId?.trim();
+    return id
+        ? { assetId: id, ...(assetVariants ? { assetVariants } : {}) }
+        : null;
+}
+
+/**
+ * Resolve one differential while retaining the asset-set answers attached to that differential.
+ * The id-only helper below remains the public answer for callers that cannot carry a carrier.
+ */
+export function resolveCharacterAvatarReference(
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
+    key: string | null,
+): CharacterAvatarAssetReference | null {
+    if (!character) {
+        return null;
+    }
+    const entry = avatarEntry(character.appearance, key);
+    const override = avatarReference(entry?.overrideAssetId, entry?.assetVariants);
+    if (override) {
+        return override;
+    }
+    if (entry?.baked && key) {
+        return avatarReference(characterAvatarAssetId(character.id, key), entry.assetVariants);
+    }
+    return avatarReference(character.defaultAvatarAssetId, character.assetVariants);
+}
+
 /**
  * The asset id to show for one differential: the author's override first, then the bake, then the
  * character's default, then nothing.
@@ -197,21 +270,17 @@ function avatarEntry(
  * image in a 96px box, and for a layered character there is no sprite to fall back to at all.
  */
 export function resolveCharacterAvatarAssetId(
-    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId"> | undefined,
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
     key: string | null,
 ): string | null {
-    if (!character) {
-        return null;
-    }
-    const entry = avatarEntry(character.appearance, key);
-    const override = entry?.overrideAssetId?.trim();
-    if (override) {
-        return override;
-    }
-    if (entry?.baked && key) {
-        return characterAvatarAssetId(character.id, key);
-    }
-    return character.defaultAvatarAssetId?.trim() || null;
+    return resolveCharacterAvatarReference(character, key)?.assetId ?? null;
+}
+
+/** The default differential with any asset-set carrier it owns. */
+export function resolveDefaultCharacterAvatarReference(
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
+): CharacterAvatarAssetReference | null {
+    return resolveCharacterAvatarReference(character, characterAvatarKey(character?.appearance, {}));
 }
 
 /**
@@ -230,12 +299,20 @@ export function resolveCharacterAvatarAssetId(
  * character depending on which panel asked.
  */
 export function resolveDefaultCharacterAvatarAssetId(
-    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId"> | undefined,
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
 ): string | null {
+    return resolveDefaultCharacterAvatarReference(character)?.assetId ?? null;
+}
+
+/** The off-stage avatar reference, retaining the profile or default-look asset-set carrier. */
+export function resolveOffStageCharacterAvatarReference(
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
+): CharacterAvatarAssetReference | null {
     if (!character) {
         return null;
     }
-    return resolveCharacterAvatarAssetId(character, characterAvatarKey(character.appearance, {}));
+    return avatarReference(character.defaultAvatarAssetId, character.assetVariants)
+        ?? resolveDefaultCharacterAvatarReference(character);
 }
 
 /**
@@ -247,7 +324,7 @@ export function resolveDefaultCharacterAvatarAssetId(
  * does not show.
  */
 export function resolveOffStageCharacterAvatarAssetId(
-    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId"> | undefined,
+    character: Pick<DevModeCharacterSummary, "id" | "appearance" | "defaultAvatarAssetId" | "assetVariants"> | undefined,
 ): string | null {
-    return character?.defaultAvatarAssetId?.trim() || resolveDefaultCharacterAvatarAssetId(character);
+    return resolveOffStageCharacterAvatarReference(character)?.assetId ?? null;
 }

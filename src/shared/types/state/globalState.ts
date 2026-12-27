@@ -18,6 +18,7 @@ import { AGENT_FOLLOW_DEFAULT, AGENT_FOLLOW_KEY } from "@shared/agent/follow";
 import { SPELLCHECK_LANGUAGE_DEFAULT } from "@shared/types/spellcheck";
 import { PersistentState } from "@shared/utils/persistentState";
 import type { VcsServerSession, VcsSessionUse } from "@shared/types/vcs";
+import type { TutorialSession } from "@shared/constants/tutorial";
 import { RecentlyOpenedProject } from "./appStateTypes";
 
 export interface GlobalStateType extends Record<string, any> {
@@ -40,6 +41,17 @@ export interface GlobalStateType extends Record<string, any> {
      * those absences buy.
      */
     "app.onboardingVersion": number;
+    /**
+     * Which revision of the optional newcomer tour this installation has answered; absent until
+     * the one-time offer is skipped or started. Installation state like `app.onboardingVersion`,
+     * so it deliberately has no settings row or entries in `GLOBAL_STATE_DEFAULTS`.
+     */
+    "app.tutorialVersion": number;
+    /**
+     * The live newcomer tour session, shared by the launcher, project wizard and workspace.
+     * Absent when no tour is running. Cleared on exit, completion and app start-up.
+     */
+    "app.tutorialSession": TutorialSession;
     /**
      * Developer options: context menus grow a section that copies the identifier of whatever was
      * right-clicked (a page, an element, an asset, a character, a scene, a row).
@@ -161,6 +173,10 @@ export interface GlobalStateType extends Record<string, any> {
     "ui.statusBar.hiddenItems": string[];
     /** The search pill in the title bar. With it hidden the command palette grows its own input. */
     "ui.titleBarSearch.visible": boolean;
+    /** Whether the signed-in Team account is drawn in the workspace title bar while connected. */
+    "ui.teamAvatar.visible": boolean;
+    /** Whether the round trip to the Team server is shown in the status bar's Team cell. */
+    "ui.teamLatency.visible": boolean;
     /**
      * Watermark background. `ui.backgroundImage` is a *file name* inside the userData/backgrounds
      * cache, never a path - the main process resolves it by basename so a renderer cannot steer
@@ -254,22 +270,16 @@ export interface GlobalStateType extends Record<string, any> {
     "editor.storyRowHighlight": "none" | "script" | "command";
     /**
      * How the cast is arranged wherever a character is picked: filed under its groups the way the
-     * Characters panel files it, or one flat list of every character.
-     *
-     * Grouped by default, and a project with no cast groups cannot tell the two apart - with nothing
-     * to file under, the grouped list is the flat one. See lib/settings/characterListOptions.
-     */
-    "editor.characterListGrouping": "grouped" | "all";
-    /**
-     * Whether the story editor's candidate menus show each cast group and asset folder as one entry
-     * whose contents open in a column beside it, or list everything in one column.
+     * Characters panel files it, or one flat list of every character. `submenus` files it and shows
+     * each cast group and asset folder in the story editor's candidate menus as one entry whose
+     * contents open in a column beside it.
      *
      * Submenus by default: a sizeable cast or library is the reason a project files it, and a menu is
      * opened to pick one name. Typing a name lists every match regardless, since a search that
-     * stopped at a folder would answer "nothing" about something that is there. See
-     * lib/settings/characterListOptions.
+     * stopped at a folder would answer "nothing" about something that is there. A project with no cast
+     * groups and no asset folders cannot tell the three apart. See lib/settings/characterListOptions.
      */
-    "editor.groupSubmenus": boolean;
+    "editor.characterListGrouping": "submenus" | "grouped" | "all";
     /**
      * How tall, in CSS pixels, the story inspector draws the preview of a character's appearance.
      *
@@ -327,6 +337,24 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "workspace.reopenLastProject": boolean;
     /**
+     * Closing a workspace window - the close box, the macOS red light, Cmd+W - brings the home
+     * screen up when it was the last workspace on screen.
+     *
+     * Read by `App.handleWorkspaceExitRequest` for the `"close"` intent only; File ▸ Back to
+     * Launcher always goes home, and a quit never does. Off, the close stands on its own and the
+     * last-window handling takes over: Studio stays resident (the Dock on macOS, the tray
+     * elsewhere) rather than quitting.
+     *
+     * Off by default: closing a window is not asking for another one, and File ▸ Back to Launcher is
+     * there for that. With a second workspace still open the home screen is not raised whatever
+     * this says - the author already has somewhere to work, and a launcher appearing beside it is
+     * a window they did not ask for.
+     *
+     * A new key rather than the retired `workspace.closeShowsLauncher`, which was on by default in
+     * 2.0.0-Beta and is therefore on in every profile that ran it, chosen or not.
+     */
+    "workspace.launcherAfterLastClose": boolean;
+    /**
      * Open a workspace window maximized rather than at the frame it was placed at.
      *
      * Read by `App.launchWorkspace` as each window is built. Off by default: the frame a workspace
@@ -354,10 +382,10 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "dashboard.openOnWorkspaceOpen": boolean;
     /**
-     * Base URL electron-builder downloads the Electron dist from during a game build;
-     * "" = official source. A *source*, not a rewrite: electron-builder composes
-     * `<mirror><version>/<file>` onto it, so it cannot be expressed as a prefix
-     * substitution (see `network.downloadRewrites`).
+     * Base URL a game build downloads the Electron dist from; "" = official source. A
+     * *source*, not a rewrite: the build composes `<mirror>v<version>/<file>` onto it
+     * (`planElectronRelease`), so it cannot be expressed as a prefix substitution (see
+     * `network.downloadRewrites`). Must be https.
      */
     "build.electronMirror": string;
     /**
@@ -443,6 +471,8 @@ export interface GlobalStateType extends Record<string, any> {
      * the author wants Studio interrupting to record, which is a habit rather than a
      * property of any one project.
      */
+    /** Automatic scene content snapshots (SceneHistoryService). */
+    "story.autoSnapshot.enabled": boolean;
     "versionControl.checkpointIntervalMinutes": number;
     /**
      * Record a checkpoint when a workspace window is closed.
@@ -534,6 +564,13 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "versionControl.serverTokens": Record<string, string>;
     /**
+     * The sealed refresh token for each server signed in to through the browser, keyed
+     * like the tokens. Spent and replaced on every renewal; see `vcs/serverOAuth.ts`.
+     *
+     * **Never leaves the main process.** Nothing over IPC reads it.
+     */
+    "versionControl.serverRefreshTokens": Record<string, string>;
+    /**
      * What this installation of Studio calls itself to a Team server.
      *
      * A random id, minted the first time a session is opened and never again, and the
@@ -561,20 +598,21 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "team.machineLabel": string;
     /**
-     * The live session a window was hosting when it went away, by repository id.
+     * Which Team account the launcher's face shows, and when the author picked it there.
      *
-     * **The one thing about a session that has to survive a window, and only for a minute.** A room
-     * lives in a server's memory and belongs to the window that opened it, so the moment that window
-     * goes - a reload, a crash, a laptop closing - the server ends it, and everybody in it is told.
-     * Nothing left anywhere else says the collaboration was meant to carry on, so a reload used to
-     * be indistinguishable from a goodbye.
-     *
-     * Written when a window becomes a host and cleared when its author leaves on purpose, so what is
-     * here means "this stopped without anybody asking". `at` is what keeps it from meaning anything
-     * else: a record older than a couple of minutes is a session that ended some time ago, and a
-     * workspace opening on it must not start a room around an author who came back tomorrow.
+     * Null until somebody picks one, which reads as the server signed in to last. A pick
+     * stands until a later sign-in, so an account just added is the one shown without a
+     * second step; see `activeSignIn` in `TeamAccountMenu.tsx`. Only which face to draw:
+     * nothing is sent as this account because of it, since every project already carries
+     * its own answer about which sign-in it uses.
      */
-    "team.hostedLiveSessions": Record<string, { story: string; at: number }>;
+    "team.activeAccount": { remoteOrigin: string; chosenAt: number } | null;
+    /**
+     * Where the launcher lists the projects on a Team server: in the Projects tab beside the
+     * ones on this disk, or in the Team tab on their own. See
+     * lib/settings/teamProjectsPlacement.
+     */
+    "team.projectsPlacement": "projects" | "team";
     /**
      * Follow mode: each write an agent makes opens the tab it landed in, brings it to the front and
      * outlines the change. Studio-wide rather than per project, and on by default - see
@@ -616,6 +654,8 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "ui.statusBar.visible": true,
     "ui.statusBar.hiddenItems": [],
     "ui.titleBarSearch.visible": true,
+    "ui.teamAvatar.visible": true,
+    "ui.teamLatency.visible": true,
     // The `ui.background*` keys deliberately have no defaults here. Persisted values are untrusted
     // (opacity has to be clamped, fill/anchor whitelisted), so the renderer normalizes them through
     // readBackgroundSettings - which necessarily carries the fallbacks. Repeating them here would
@@ -629,12 +669,12 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "editor.localizedCommands": true,
     "editor.hideParamNames": false,
     "editor.storyRowHighlight": "none",
-    "editor.characterListGrouping": "grouped",
-    "editor.groupSubmenus": true,
+    "editor.characterListGrouping": "submenus",
     "editor.spellcheckLanguage": SPELLCHECK_LANGUAGE_DEFAULT,
     "editor.detachedEditorOnClose": "restoreTab",
     "workspace.confirmBeforeClose": false,
     "workspace.reopenLastProject": false,
+    "workspace.launcherAfterLastClose": false,
     "workspace.maximizeOnOpen": false,
     "workspace.recentProjectsLimit": 10,
     "dashboard.openOnWorkspaceOpen": true,
@@ -646,6 +686,7 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "plugins.registryUrl": "",
     "uiTemplates.registryUrl": "",
     "project.defaultAuthor": "",
+    "story.autoSnapshot.enabled": true,
     "versionControl.checkpointIntervalMinutes": 15,
     "versionControl.checkpointOnClose": true,
     [QUIT_CHECKPOINT_TIMEOUT_KEY]: QUIT_CHECKPOINT_TIMEOUT_DEFAULT_SECONDS,
@@ -654,11 +695,13 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "versionControl.serverSessions": [],
     "versionControl.serverSessionProjects": [],
     "versionControl.serverTokens": {},
+    "versionControl.serverRefreshTokens": {},
     // `team.installationId` deliberately has no default; see its declaration above. A
     // default would be written to disk on first read and every installation would then
     // be calling itself the same thing.
     "team.machineLabel": "",
-    "team.hostedLiveSessions": {},
+    "team.activeAccount": null,
+    "team.projectsPlacement": "projects",
     [AGENT_FOLLOW_KEY]: AGENT_FOLLOW_DEFAULT,
 };
 
@@ -677,7 +720,9 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
  * `workspace.returnToLauncherOnClose` is the switch that used to make closing a workspace and
  * returning to the home screen the same exit. Both are now available at once - the close box and
  * File ▸ Back to Launcher - so nothing reads it, and every profile that predates the split is
- * carrying it.
+ * carrying it. Its successor was `workspace.closeShowsLauncher`, on by default for one beta; the
+ * question is asked again under `workspace.launcherAfterLastClose`, off by default. Both are fresh
+ * keys so that the value an old profile carries is not read as the author's answer to the new one.
  *
  * Swept off disk once, at startup, by `GlobalStateManager.sweepRetiredKeys`.
  */
@@ -693,6 +738,7 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     "workspace.autoSave",
     "workspace.confirmOnClose",
     "workspace.returnToLauncherOnClose",
+    "workspace.closeShowsLauncher",
     "sync.autoBackup",
     "sync.backupIntervalMinutes",
     "sync.backupPath",
@@ -704,6 +750,13 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     // plus `ui.backgroundEditorOpacity`. A value the author lowered is carried there first (see
     // `carriedRetiredValues`); the default of 100 most profiles hold is the new plate's default too.
     "editor.surfaceOpacity",
+    // How often a scene is snapshotted and how many are kept: Studio's own numbers now, with only
+    // the switch left to the author.
+    "story.autoSnapshot.intervalMinutes",
+    "story.autoSnapshot.keepRecent",
+    // Half of one question about how groups are shown; folded into `editor.characterListGrouping`
+    // (see `carriedRetiredValues`).
+    "editor.groupSubmenus",
 ];
 
 /**
@@ -735,6 +788,14 @@ export function carriedRetiredValues(stored: Readonly<Record<string, unknown>>):
             carried["ui.backgroundEditorFill"] = true;
             carried["ui.backgroundEditorOpacity"] = Math.round(surfaceOpacity);
         }
+    }
+
+    // `editor.groupSubmenus` was a switch beside `editor.characterListGrouping`, whose "grouped" now
+    // means headings alone. Both were written into every profile as defaults, so the pair is read
+    // together: a flat list stays flat, and grouped goes to whichever of the two forms was showing.
+    const groupSubmenus = stored["editor.groupSubmenus"];
+    if (typeof groupSubmenus === "boolean" && stored["editor.characterListGrouping"] !== "all") {
+        carried["editor.characterListGrouping"] = groupSubmenus ? "submenus" : "grouped";
     }
 
     return carried;

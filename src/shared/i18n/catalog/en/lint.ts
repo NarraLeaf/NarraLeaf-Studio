@@ -157,11 +157,13 @@ export const lint = {
             title: "Unplayable format",
             description: "A codec some selected build targets cannot play",
             message: "{asset} does not play on {platform}",
+            messageSomeSafari: "{asset} does not play in some versions of Safari ({platform})",
             help:
                 "An audio or video asset in the Ogg format, judged by its extension and checked against the "
                 + "platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, "
                 + ".opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A "
-                + "project that has never been built is not checked.\n"
+                + "project that has never been built is not checked. A file nothing uses is left out of a build "
+                + "and is not reported.\n"
                 + "\n"
                 + "Some versions of Safari do not play Ogg audio, so the sound is silent in the iOS build and "
                 + "in a Web build opened in Safari. Ogg video plays its sound over a black picture on every "
@@ -459,6 +461,21 @@ export const lint = {
                 + "- Pick a page on the row\n"
                 + "- Delete the row if the page is gone for good",
         },
+        storyCustomCommandBroken: {
+            title: "Custom command that cannot play",
+            description: "A call to a custom command that was deleted, misses a required parameter, or calls itself",
+            message: "The command this row calls is no longer in the project, so the row plays nothing",
+            missingArgs: "This row leaves out {params}, which has no default, so the row plays nothing",
+            recursion: "The command {name} ends up calling itself, so the row plays nothing",
+            help:
+                "A row that calls one of the project's own story commands, where the call cannot be played.\n"
+                + "\n"
+                + "The row compiles to nothing, so the staging it stands for does not happen.\n"
+                + "\n"
+                + "- Recreate the command, or delete the row\n"
+                + "- Give the missing parameter a value on the row, or a default in the command\n"
+                + "- Remove the call that loops back from the command's rows",
+        },
         storyQuitPageMissing: {
             title: "Quit with no page",
             description: "A /quit row that names no page, or one the project no longer has",
@@ -677,6 +694,22 @@ export const lint = {
                 + "\n"
                 + "- Rename one of the two tags in the character editor.",
         },
+        storyBehaviourConflict: {
+            title: "Row overrides a character behaviour",
+            description: "A row sets what a character behaviour also sets at the same line",
+            message: "A behaviour of \"{character}\" also sets what this row sets; this row is used here",
+            help:
+                "The line below this row sets off a character behaviour, and that behaviour sets the same thing this row does, "
+                + "such as the same character's zoom or expression.\n"
+                + "\n"
+                + "The row written in the script wins: at this line the behaviour leaves that change out\n"
+                + "\n"
+                + "To resolve it, do one of the following:\n"
+                + "\n"
+                + "- Remove the row if the behaviour already does what you want\n"
+                + "- Turn off \"Trigger character behaviours\" on the line if this line should be staged by hand\n"
+                + "- Change the behaviour in the character's properties",
+        },
         storyParallelSameTarget: {
             title: "One object in two parallel branches",
             description: "A /parallel group whose branches act on the same stage object",
@@ -821,6 +854,23 @@ export const lint = {
                 + "- Install or enable the plugin in the plugins panel. Project ▸ App ▸ Dependencies lists the "
                 + "plugins this project uses and the state of each.\n"
                 + "- Delete the node if the plugin is no longer used.",
+        },
+        blueprintValueTextUntranslated: {
+            title: "Untranslated text in a value blueprint",
+            description: "Words typed into a blueprint that gives a widget its text, in a project that has a second language",
+            message: "{text} shows as written in every language",
+            help:
+                "In a project with a second language, a text or button takes its words from a value blueprint, and "
+                + "words typed into that blueprint reach its Return Value: in a String node, or on the card of a "
+                + "node such as Concat or Format. Those words have no row in the translation table. Each "
+                + "blueprint is reported once, with the first such words.\n"
+                + "\n"
+                + "The widget shows the words as written, in every language.\n"
+                + "\n"
+                + "- For words that should follow the language, add a translation key and read it with Translation "
+                + "Key Text. Format fills a value into a translated sentence.\n"
+                + "- For words that read the same in every language, set this rule to Off in Project ▸ Project ▸ "
+                + "Project check.",
         },
         blueprintAssembledAssetName: {
             title: "Asset name assembled at run time",
@@ -1683,6 +1733,7 @@ export const lint = {
         started: "Check started",
         // `{errors}` and `{warnings}` are whole counts with their nouns, from `common.count.*`.
         finishedCounts: "{errors}, {warnings} in {duration}",
+        durationSeconds: "{seconds}s",
         // Site first, then what is wrong, then the rule that says so - a compiler's line, and the
         // order a reader scans in. No severity slot: the console prints the level in its own column
         // beside every line, and this used to repeat it inside the sentence.

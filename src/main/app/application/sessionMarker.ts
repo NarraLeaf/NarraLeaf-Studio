@@ -67,3 +67,27 @@ export function markSessionRunning(facts: SessionMarkerFacts, host: SessionMarke
     });
     return marker;
 }
+
+/**
+ * Claim the profile for this process, and mark the session only once it is this process's.
+ *
+ * A second launch of a running Studio - its shortcut again, a project file double-clicked - hands
+ * over to the first and exits. The marker it finds is the running session's, so a second launch that
+ * read it would report a crash that never happened, and replace the time the running session wrote.
+ *
+ * `claimProfile` is asked exactly once: a claim that fails is also what tells the running Studio what
+ * this launch was for, so asking again would open the same project twice.
+ *
+ * Returns whether the profile is this process's.
+ */
+export function claimProfileAndMarkSession(
+    claimProfile: () => boolean,
+    facts: SessionMarkerFacts,
+    host: SessionMarkerHost,
+): boolean {
+    if (!claimProfile()) {
+        return false;
+    }
+    markSessionRunning(facts, host);
+    return true;
+}

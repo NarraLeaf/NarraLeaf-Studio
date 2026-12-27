@@ -55,7 +55,6 @@ const workspace = {
     context: {
         services: {
             get: (id: unknown) => {
-                if (id === Services.Live) return { ownsStory: () => false, onChanged: () => () => undefined };
                 if (id === Services.Story) return storyService;
                 if (id === Services.PanelState) {
                     return {
@@ -71,6 +70,12 @@ const workspace = {
         },
     },
 };
+
+// The outline marks the scene the editor area is showing; no editor area here.
+vi.mock("@/apps/workspace/hooks/useUIService", async importOriginal => ({
+    ...(await importOriginal<typeof import("@/apps/workspace/hooks/useUIService")>()),
+    useActiveEditorTab: () => ({ tab: null, tabId: null }),
+}));
 
 vi.mock("@/apps/workspace/context", () => ({
     useWorkspace: () => workspace,
@@ -108,25 +113,25 @@ describe("the story outline's chapters", () => {
     it("opens a story with every chapter expanded", async () => {
         render(<StoryPanel panelId="story" />);
 
-        expect(await chapterIsExpanded("first chapter (1)")).toBe(true);
+        expect(await chapterIsExpanded("first chapter")).toBe(true);
     });
 
     it("keeps them expanded after switching to another story", async () => {
         render(<StoryPanel panelId="story" />);
-        await screen.findByText("first chapter (1)");
+        await screen.findByText("first chapter");
 
         fireEvent.click(screen.getByText("Second story"));
         await waitFor(async () => {
-            expect(await chapterIsExpanded("second chapter (1)")).toBe(true);
+            expect(await chapterIsExpanded("second chapter")).toBe(true);
         });
     });
 
     it("does not write the switched-to story an empty set of open chapters", async () => {
         render(<StoryPanel panelId="story" />);
-        await screen.findByText("first chapter (1)");
+        await screen.findByText("first chapter");
 
         fireEvent.click(screen.getByText("Second story"));
-        await screen.findByText("second chapter (1)");
+        await screen.findByText("second chapter");
 
         await waitFor(() => {
             const state = savedPanelState as { chapterOpenItemsByStoryId?: Record<string, string[]> };
@@ -145,6 +150,6 @@ describe("the story outline's chapters", () => {
         // The first story's stored list names no chapter, which is not a state worth restoring: an
         // outline with nothing under any heading is what the older switch bug left behind, and it is
         // indistinguishable from an author having shut every section by hand.
-        expect(await chapterIsExpanded("first chapter (1)")).toBe(true);
+        expect(await chapterIsExpanded("first chapter")).toBe(true);
     });
 });

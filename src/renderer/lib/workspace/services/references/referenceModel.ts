@@ -1,9 +1,11 @@
-import type { StoryAnimationAsset, StoryBlock, StoryDocument } from "@shared/types/story";
+import type { StoryAnimationAsset, StoryBlock, StoryDocument, StoryTextSegment } from "@shared/types/story";
 import { listSceneBlocksInDocumentOrder, listScenesInDocumentOrder } from "@shared/types/story";
 import type { BlueprintDocument, BlueprintGraphIr } from "@shared/types/blueprint/document";
 import type { BlueprintAssetPinKind } from "@shared/types/blueprint/valueTypes";
 import { hasScriptLayer } from "@shared/blueprint/blueprintLayers";
 import type { UIDocument, UIElement } from "@shared/types/ui-editor/document";
+import type { StoryCustomCommand } from "@shared/types/story/customCommands";
+import type { CharacterBehaviours } from "@shared/story/characterBehaviours";
 import type { VoiceDocument } from "@shared/types/voice";
 import { isAppearanceModel, type AppearanceVariant } from "@shared/types/ui-editor/appearance";
 import { readUIPageMusic } from "@shared/types/ui-editor/pageMusic";
@@ -366,11 +368,11 @@ export function splitAssetSetReferences(
     /**
      * Whether this particular site may name a set at all.
      *
-     * Absent means every site in the slice may, which is true of stories and characters. The
-     * interface has one field that may not - a typeface, see `uiAssetSlotAcceptsSets` - and leaving
-     * that site unexpanded is what keeps `assets/missing` pointed at it: a set id there is a
-     * reference the build cannot resolve, and it has to stay reported as one rather than be quietly
-     * counted as a use of the set's files.
+     * Absent means every site in the slice may, which is true of stories. The interface has one
+     * field that may not - a typeface, see `uiAssetSlotAcceptsSets` - and so does a character: its
+     * model, see {@link CHARACTER_MODEL_FIELD}. Leaving such a site unexpanded is what keeps
+     * `assets/missing` pointed at it: a set id there is a reference the build cannot resolve, and it
+     * has to stay reported as one rather than be quietly counted as a use of the set's files.
      */
     accepts?: (reference: AssetReference) => boolean,
 ): { references: AssetReference[]; setReferences: AssetReference[] } {
@@ -429,19 +431,51 @@ export interface StoryBlockAssetSite {
  * asset-carrying action be added to one and be silently invisible to the other.
  */
 export function listBlockAssetSites(block: StoryBlock): StoryBlockAssetSite[] {
-    if (block.kind === "nodeAction" && block.payload.action === "dialogue") {
-        return [{ field: "dialogue.voiceAssetId", assetId: block.payload.voiceAssetId }];
+    const sites: StoryBlockAssetSite[] = [];
+    // Inline images and reveal-time sound effects live inside a text segment's rich runs. They are
+    // collected here, beside the flat payload fields, so the reference index, the unused-asset rule
+    // and the foreign-paste asset transfer all see them. A note is editor-only, but its text still
+    // owns the picture the author picked and must keep it from looking unused.
+    const pushSegmentSites = (prefix: string, segment: StoryTextSegment | undefined): void => {
+        if (!segment?.rich) {
+            return;
+        }
+        segment.rich.forEach((run, index) => {
+            if ("image" in run) {
+                sites.push({ field: `${prefix}.rich[${index}].image`, assetId: run.image.assetId });
+            } else if ("event" in run && run.event.sound) {
+                sites.push({ field: `${prefix}.rich[${index}].event.sound`, assetId: run.event.sound.assetId });
+            }
+        });
+    };
+    if (block.kind === "note") {
+        pushSegmentSites("note.text", block.payload.text);
+        return sites;
+    }
+    if (block.kind === "nodeAction") {
+        const payload = block.payload;
+        if (payload.action === "dialogue") {
+            sites.push({ field: "dialogue.voiceAssetId", assetId: payload.voiceAssetId });
+            pushSegmentSites("dialogue.text", payload.text);
+        } else if (payload.action === "narration") {
+            pushSegmentSites("narration.text", payload.text);
+        } else if (payload.action === "choice") {
+            pushSegmentSites("choice.prompt", payload.prompt);
+        } else if (payload.action === "choiceOption") {
+            pushSegmentSites("choiceOption.text", payload.text);
+        }
+        return sites;
     }
     // A jump is its own block kind, not an action, so the switch below never sees it - and it
     // carries a transition, which since 0.30.0 can name a rule image.
     if (block.kind === "jump") {
-        return [{ field: "transition.ruleAssetId", assetId: block.payload.transition?.ruleAssetId }];
+        sites.push({ field: "transition.ruleAssetId", assetId: block.payload.transition?.ruleAssetId });
+        return sites;
     }
     if (block.kind !== "action") {
-        return [];
+        return sites;
     }
     const payload = block.payload;
-    const sites: StoryBlockAssetSite[] = [];
     // Every transition-carrying payload can name a rule image, and it is the one asset a row uses
     // without the id sitting on the payload itself. Collected before the switch so a new
     // transition-carrying action cannot forget it.
@@ -1278,25 +1312,48 @@ export function extractVoiceAssetReferences(document: VoiceDocument): AssetRefer
 // Character
 // ---------------------------------------------------------------------------
 
+/** One place a character names an asset. */
+export interface ReferenceScannableCharacterAsset {
+    /** Names the place within its character, and stays the same across renames. */
+    slot: string;
+    /** What the author calls the place. Shown as is, so never an id. */
+    detail: string;
+    assetId: string | null | undefined;
+    /** The field holding the id, where it is not one of the appearance's own pictures. */
+    field?: string;
+}
+
+/**
+ * The field a character's model is reported under.
+ *
+ * Its own name because it is the one place in a character that may not name an asset set: the build
+ * leaves a model alone when it resolves sets (`characterAssetSets`), so a set id there reaches the
+ * game as an asset nobody has.
+ */
+export const CHARACTER_MODEL_FIELD = "appearance.model";
+
 /** The slice of a character the extractor needs; matches `Character` structurally. */
 export interface ReferenceScannableCharacter {
     id: string;
     name: string;
     /**
-     * Every image the appearance uses, with a slot key that stays stable across renames and a
-     * human-readable detail. Flattened by the caller because the two appearance kinds address their
-     * images differently — a preset character by pose, a layered one by layer and tag — and a
-     * reference does not care which.
+     * Every asset the appearance and the dialog avatars use, with a slot key that stays stable
+     * across renames and a human-readable detail. Flattened by the caller because the appearance
+     * kinds address their assets differently — a preset character by pose, a layered one by layer
+     * and tag, one drawn by a runtime by its single model — and a reference does not care which.
      */
-    appearanceAssets: ReadonlyArray<{ slot: string; detail: string; assetId: string | null | undefined }>;
+    appearanceAssets: readonly ReferenceScannableCharacterAsset[];
+    /** The rows its behaviours play, by the event that plays them: a line's speaking pose, its sound. */
+    behaviours?: CharacterBehaviours;
 }
 
 /**
- * Character slice: every image the appearance uses.
+ * Character slice: every asset the appearance and the dialog avatars use, and every asset its
+ * behaviours' rows name.
  *
- * The profile thumbnail is not one of them. It is a crop Studio writes to the editor's own files,
- * not an asset in the library, so it has no library entry to find and nothing an asset rename or
- * delete could break.
+ * The profile thumbnail and the avatars Studio bakes are not among them. They are crops Studio
+ * writes to files of its own, not assets in the library, so they have no library entry to find and
+ * nothing an asset rename or delete could break.
  */
 export function extractCharacterAssetReferences(
     characters: readonly ReferenceScannableCharacter[],
@@ -1304,7 +1361,7 @@ export function extractCharacterAssetReferences(
     const references: AssetReference[] = [];
 
     for (const character of characters) {
-        // The character's own editor, which is where every one of these pictures is chosen.
+        // The character's own editor, which is where every one of these assets is chosen.
         const target: SearchJumpTarget = { kind: "character", characterId: character.id };
         for (const entry of character.appearanceAssets) {
             if (!isLibraryAssetId(entry.assetId)) {
@@ -1316,13 +1373,56 @@ export function extractCharacterAssetReferences(
                 kind: "character",
                 label: character.name,
                 detail: entry.detail,
-                field: "appearance",
+                field: entry.field ?? "appearance",
                 target,
             });
+        }
+        for (const [event, blocks] of Object.entries(character.behaviours ?? {})) {
+            for (const block of blocks ?? []) {
+                for (const site of listBlockAssetSites(block)) {
+                    if (isLibraryAssetId(site.assetId)) {
+                        references.push({
+                            id: `char:${character.id}:behaviour:${event}:${block.id}:${site.field}`,
+                            assetId: site.assetId.trim(),
+                            kind: "character",
+                            label: character.name,
+                            field: site.field,
+                            target,
+                        });
+                    }
+                }
+            }
         }
     }
 
     return references;
+}
+
+// ---------------------------------------------------------------------------
+// Custom commands
+// ---------------------------------------------------------------------------
+
+/**
+ * Custom command slice: the assets named by the rows of the project's own commands.
+ *
+ * A call in a scene names the command and its arguments, never the files its rows use, so the story
+ * scan does not see them. An argument is no reference either: no parameter can stand for a file.
+ */
+export function extractCustomCommandAssetReferences(
+    commands: readonly StoryCustomCommand[],
+    detail: string,
+): AssetReference[] {
+    return commands.flatMap(command => command.rows.flatMap(({ block }) => listBlockAssetSites(block).flatMap((site): AssetReference[] =>
+        isLibraryAssetId(site.assetId)
+            ? [{
+                id: `storyCommand:${command.id}:${block.id}:${site.field}`,
+                assetId: site.assetId.trim(),
+                kind: "story",
+                label: command.name,
+                detail,
+                field: site.field,
+            }]
+            : [])));
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,11 @@ interface OriginStepProps {
      * left is the one question this page still asks, which is what it is made from.
      */
     settled?: boolean;
+    /**
+     * Guided tour lock: the skeleton template and every one of its parts stay in place while the
+     * page (and its spotlight targets) remain visible.
+     */
+    tutorialActive?: boolean;
 }
 
 /**
@@ -43,10 +48,12 @@ export function OriginStep({
     onFlowChange,
     templates,
     settled = false,
+    tutorialActive = false,
 }: OriginStepProps) {
     const { t } = useTranslation();
 
     const handleTemplateSelect = (template: ProjectTemplate) => {
+        if (tutorialActive) return;
         updateProjectData({
             template: template.id,
             // Cleared, not left behind: picking the blank entry after a template must not still
@@ -68,7 +75,10 @@ export function OriginStep({
             <TemplatePartsPicker
                 parts={selectedTemplate.parts}
                 leaveOut={projectData.leaveOutParts}
-                onChange={leaveOutParts => updateProjectData({ leaveOutParts })}
+                disabled={tutorialActive}
+                onChange={leaveOutParts => {
+                    if (!tutorialActive) updateProjectData({ leaveOutParts });
+                }}
             />
         </InputGroup>
     ) : null;
@@ -77,12 +87,15 @@ export function OriginStep({
         return (
             <div className="h-full overflow-y-auto p-5">
                 <div className="max-w-xl">
-                    <TemplateList
-                        templates={templates}
-                        selectedId={projectData.template}
-                        onSelect={handleTemplateSelect}
-                    />
-                    {partsPicker}
+                    <div data-tour="wizard-template">
+                        <TemplateList
+                            templates={templates}
+                            selectedId={projectData.template}
+                            onSelect={handleTemplateSelect}
+                            disabled={tutorialActive}
+                        />
+                        {partsPicker}
+                    </div>
                 </div>
             </div>
         );
@@ -98,11 +111,17 @@ export function OriginStep({
                         <button
                             key={origin.flow}
                             type="button"
-                            onClick={() => onFlowChange(origin.flow)}
+                            onClick={() => {
+                                if (!tutorialActive) onFlowChange(origin.flow);
+                            }}
+                            disabled={tutorialActive}
+                            aria-disabled={tutorialActive || undefined}
                             aria-pressed={selected}
                             className={cn(
                                 "flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors duration-150",
                                 selected ? "bg-fill text-fg" : "text-fg-muted hover:bg-fill hover:text-fg",
+                                tutorialActive && "cursor-not-allowed",
+                                tutorialActive && !selected && "opacity-60",
                             )}
                         >
                             <OriginIcon className="mt-0.5 h-4 w-4 shrink-0" />
@@ -119,14 +138,15 @@ export function OriginStep({
 
             <div className="min-w-0 flex-1 overflow-y-auto p-4">
                 {flow === "create" ? (
-                    <>
+                    <div data-tour="wizard-template">
                         <TemplateList
                             templates={templates}
                             selectedId={projectData.template}
                             onSelect={handleTemplateSelect}
+                            disabled={tutorialActive}
                         />
                         {partsPicker}
-                    </>
+                    </div>
                 ) : (
                     <p className="text-sm text-fg-muted">
                         {t(flow === "import" ? "wizard.origin.import.next" : "wizard.origin.clone.next")}
@@ -148,26 +168,35 @@ function TemplateList({
     templates,
     selectedId,
     onSelect,
+    disabled = false,
 }: {
     templates: ProjectTemplate[];
     selectedId: string;
     onSelect: (template: ProjectTemplate) => void;
+    disabled?: boolean;
 }) {
     const { t } = useTranslation();
     return (
-        <div className="overflow-hidden rounded-md border border-edge">
+        <div className="overflow-hidden rounded-md border border-edge" data-tour="wizard-template-list">
             {templates.map((template, index) => {
                 const selected = template.id === selectedId;
                 return (
                     <button
                         key={template.id}
                         type="button"
-                        onClick={() => onSelect(template)}
+                        onClick={() => {
+                            if (!disabled) onSelect(template);
+                        }}
+                        disabled={disabled}
+                        aria-disabled={disabled || undefined}
                         aria-pressed={selected}
+                        data-template-id={template.id}
                         className={cn(
                             "flex w-full items-baseline justify-between gap-3 px-3 py-2.5 text-left transition-colors duration-150",
                             index > 0 && "border-t border-edge",
                             selected ? "bg-primary/10" : "hover:bg-fill",
+                            disabled && "cursor-not-allowed",
+                            disabled && !selected && "opacity-60",
                         )}
                     >
                         <span className="min-w-0">

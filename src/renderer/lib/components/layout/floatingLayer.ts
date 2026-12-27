@@ -96,13 +96,22 @@ const FOCUS_RETRY_FRAMES = 20;
 /** Every open layer in every window, oldest first. A window only ever consults its own. */
 const layers: Layer[] = [];
 
+/**
+ * On an element that is a stop for the browser's own Tab and not one of the layer's: the last thing
+ * in a dialog that ends in a frame. Tab pressed inside a frame is never heard here, so it cannot be
+ * turned around; it lands on this, which sends it back to the top ({@link focusFirstInLayer}).
+ */
+export const FLOATING_TAB_END_ATTRIBUTE = "data-floating-tab-end";
+
 const TABBABLE_SELECTOR = [
     "a[href]",
     "button:not([disabled])",
     "input:not([disabled]):not([type=\"hidden\"])",
     "select:not([disabled])",
     "textarea:not([disabled])",
-    "[tabindex]",
+    `[tabindex]:not([${FLOATING_TAB_END_ATTRIBUTE}])`,
+    // Its contents take the keyboard from here, and give it back at either end.
+    "iframe",
     "[contenteditable=\"true\"]",
     "[contenteditable=\"\"]",
 ].join(", ");
@@ -316,8 +325,17 @@ function layerHolding(doc: Document, node: Node | null): Layer | undefined {
     return undefined;
 }
 
+/** Put focus on the first stop of the layer `node` is in, as Tab past its last does. */
+export function focusFirstInLayer(node: HTMLElement): void {
+    const panel = layerHolding(node.ownerDocument, node)?.panel();
+    if (panel) {
+        focusElement(tabbablesIn(panel)[0]);
+    }
+}
+
 function ownsKeys(target: EventTarget | null): boolean {
-    return target instanceof Element && !!target.closest(`[${FLOATING_OWN_KEYS_ATTRIBUTE}]`);
+    const node = target as Node | null;
+    return node?.nodeType === 1 && !!(node as Element).closest(`[${FLOATING_OWN_KEYS_ATTRIBUTE}]`);
 }
 
 /**
@@ -464,7 +482,7 @@ export function useFloatingLayer(options: FloatingLayerOptions): void {
         // Where focus goes back to: whatever had focus the moment the layer opened - for a layer opened
         // by a button, that button - unless it lies outside the owners, in which case the owners'
         // first focusable control (an owner is often a wrapper around the trigger, not the trigger).
-        const opener = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body
+        const opener = doc.defaultView && doc.activeElement instanceof doc.defaultView.HTMLElement && doc.activeElement !== doc.body
             ? doc.activeElement
             : null;
         const returnTarget = (): HTMLElement | null => {

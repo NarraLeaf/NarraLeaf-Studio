@@ -19,7 +19,7 @@ import { en } from "./en";
  * a shipped built-in locale has to be in, whatever the incremental type allows during
  * the work.
  *
- * The one legitimate divergence is plural forms. Neither zh nor ja has a
+ * The one legitimate divergence is plural forms. Neither zh, zh-Hant nor ja has a
  * singular/plural distinction, so they translate `.other` only and let `.one` fall
  * back. That exception is encoded structurally - a `.one` leaf whose plural group also
  * has an `.other` leaf - rather than as a list of key names, so new plurals are covered

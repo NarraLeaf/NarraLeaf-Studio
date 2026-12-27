@@ -1,15 +1,35 @@
 name: Release
 
-# Cuts a downloadable, versioned GitHub Release from a version tag. Push a tag
-# like v0.1.1 and this builds the desktop installers — Windows x64 and macOS
-# Apple Silicon — and attaches them to a Release named for the tag, marked as
-# the latest stable.
+# Cuts a downloadable, versioned GitHub Release from a version tag, in two runs with a signature
+# made between them.
+#
+#   1. Push a tag like v0.1.1. This builds the desktop installers — Windows x64, Linux x64 and
+#      macOS Apple Silicon — and attaches them to a *draft* Release named for the tag. Nobody
+#      outside the repository can see a draft, and no installed Studio is offered it.
+#   2. On the machine that holds the update key, sign the draft's feeds and attach the
+#      signatures (the `gh` commands answer for a draft to anyone who can push):
+#        gh release download vX.Y.Z -p "latest*.yml" -D <dir>
+#        node scripts/sign-update-manifest.mjs sign --tag vX.Y.Z --key <private key> <dir>/latest.yml \
+#          <dir>/latest-linux.yml <dir>/latest-mac.yml
+#        gh release upload vX.Y.Z <dir>/latest.yml.sig <dir>/latest-linux.yml.sig \
+#          <dir>/latest-mac.yml.sig
+#   3. Run this workflow again from the tag, asking it to publish:
+#        gh workflow run release.yml --ref vX.Y.Z -f publish=true
+#      The `publish` job checks that every feed is the one this tag's build produced and that
+#      every signature is the one an installed Studio will accept, and only then takes the release
+#      out of draft; the copy to GitCode and the plugin types package follow it.
+#
+# RELEASING.md has the same steps for whoever cuts a release, with what to check afterwards and
+# what to do when a step fails.
+#
+# A version without a suffix is marked as the latest stable; one with a pre-release suffix
+# (2.0.0-Beta) is marked as a pre-release.
 #
 # This release is also what installed copies of Studio update from: alongside the installers it
-# carries `latest.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
+# carries `latest*.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
 # Two consequences for whoever cuts a release: the tag must match `version` in package.json
-# exactly, and the release must not be left as a draft — an installed Studio cannot see either
-# one, and fails quietly rather than loudly.
+# exactly, and step 3 must not be forgotten — an installed Studio cannot see a draft, and says
+# nothing about one.
 #
 # There is deliberately no macOS x64 installer: Studio is not shipped for Intel
 # Macs. Three of its subsystems have no Intel-Mac implementation and two of them
@@ -30,21 +50,48 @@ name: Release
 # an older tag, or a copy that failed for some other reason, run "Mirror to GitCode" by hand once
 # whatever stopped it is fixed.
 #
-# Nothing here is code-signed, so every installer is unsigned and the OS will
-# quarantine it on first launch — the same caveat as the nightly builds.
+# Update signatures: an installed Studio reads an update only from a feed signed by a key compiled
+# into it (src/main/app/application/managers/updateManifestKeys.ts), and the private key is kept
+# offline - it is not a secret of this repository and this workflow never sees it. That is why the
+# release waits as a draft: a published release whose feeds are not signed yet is one every
+# installed copy refuses, with an error, until somebody signs it. Published only through the
+# `publish` job, a release is never in that state. Publishing a draft by hand on the release page
+# skips the check, the GitCode copy and the types package; run step 3 afterwards and it does all
+# three for a release that is already public.
 #
-# workflow_dispatch is offered for a dry run: dispatched from a branch there is
-# no tag, so the `release` job is skipped and only the installers are produced
-# as run artifacts. A real Release is published only for a pushed v* tag.
+# Provenance: the signature is made on a file downloaded from the draft, and anyone who can edit the
+# draft can replace that file between the build and the signing. So the build attests each feed
+# (the "Attest the update feed" step: a record, kept by GitHub and signed through Sigstore, that
+# these exact bytes came out of this workflow at this ref), `sign --tag` asks for that record
+# before it signs, and the `publish` job asks again before it publishes. A feed without one is
+# neither signed nor published; there is no way round the second check short of publishing by hand.
+#
+# Signing: the Windows installer is unsigned. The macOS app is signed with the project's own
+# self-signed certificate ("NarraLeaf Studio Self-Signed", repository secrets MAC_SIGNING_P12 and
+# MAC_SIGNING_P12_PASSWORD) - not for Gatekeeper, which still asks on first open because the
+# certificate is not Apple's, but because Squirrel.Mac only lets an installed Studio replace itself
+# with a bundle signed by the same certificate. That certificate must therefore sign every release
+# from now on: losing it, or replacing it, strands every installed Mac copy on its version until
+# someone downloads the next one by hand. A tag build without the secrets fails rather than
+# publishing an unsigned Mac app that could never update again; a dispatched dry run only warns.
+#
+# workflow_dispatch has two uses. With `publish` it is step 3 above and builds nothing. Without
+# it, it is a dry run: only the installers are produced, as run artifacts, and no release is
+# touched whichever ref it was dispatched from.
 on:
   push:
     tags:
       - "v*.*.*"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the draft release of the tag this is run from (its feeds must be signed)"
+        type: boolean
+        default: false
 
-# The publish job creates the Release and uploads assets; the token needs write.
-# `packages: read` is for the install step instead: the @narraleaf scope comes
-# from GitHub Packages, which asks for a credential on every package it holds.
+# The draft and publish jobs create and edit the Release; the token needs write.
+# `packages: read` is for `yarn install:private`, which fetches the private
+# @narraleaf/bindings package from GitHub Packages.
 permissions:
   contents: write
   packages: read
@@ -56,6 +103,8 @@ concurrency:
 
 jobs:
   build:
+    # Not when publishing: that run takes the draft as it was built and signed.
+    if: ${{ !inputs.publish }}
     strategy:
       # One broken target must not hide the results of the other.
       fail-fast: false
@@ -65,6 +114,10 @@ jobs:
             os: windows-latest
             args: --win --x64
             electron_arch: x64
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux --x64
+            electron_arch: x64
           - name: macos-arm64
             os: macos-latest
             args: --mac --arm64
@@ -73,6 +126,14 @@ jobs:
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Narrower than the workflow's: a build reads the repository and never writes to it. The last
+    # two are for the attestation: an OIDC token to get a signing certificate with, and leave to
+    # store the result.
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +144,21 @@ jobs:
 
       - name: Enable Corepack
         run: corepack enable
+
+      # A Studio built with no update key refuses every update, including the one that would give
+      # it a key, so it must never be published. Same shape as the certificate check below: a tag
+      # build fails, a dispatched dry run only warns.
+      - name: Check the update keys
+        shell: bash
+        run: |
+          if node scripts/sign-update-manifest.mjs keys --require; then
+            exit 0
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::updateManifestKeys.ts lists no update key. A Studio released without one can never update again."
+            exit 1
+          fi
+          echo "::warning::updateManifestKeys.ts lists no update key; this dry run packages a Studio that refuses every update."
 
       # npm_config_arch pins the Electron runtime to the *target's* architecture
       # rather than the runner's: prepare-preview-runner.js stages
@@ -107,10 +183,71 @@ jobs:
         env:
           npm_config_arch: ${{ matrix.electron_arch }}
 
-      # --publish never: the separate `release` job attaches the installers, so
+      - name: Install private bindings
+        run: yarn install:private
+
+      # The certificate goes into a keychain of its own that exists for this job
+      # only, unlocked and usable by codesign without a prompt. electron-builder is
+      # not handed the .p12 (CSC_LINK) because it would import it into a keychain
+      # it then cannot trust: a self-signed leaf is only a *valid* code-signing
+      # identity once its certificate is trusted for code signing, and
+      # `security find-identity -v` - the list electron-builder and codesign pick
+      # from - leaves it out until then. The admin trust domain is the one a
+      # runner can write without a dialog (passwordless sudo); `-k` must name the
+      # keychain or macOS accepts the call and records nothing.
+      - name: Import the macOS signing certificate
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
+          MAC_SIGNING_P12_PASSWORD: ${{ secrets.MAC_SIGNING_P12_PASSWORD }}
+          IDENTITY: NarraLeaf Studio Self-Signed
+        run: |
+          set -euo pipefail
+          if [ -z "${MAC_SIGNING_P12}" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::MAC_SIGNING_P12 is not set. A release must be signed with the project certificate, or installed Macs can never update to it."
+              exit 1
+            fi
+            echo "::warning::MAC_SIGNING_P12 is not set; this dry run packages an unsigned Mac app that cannot update itself."
+            exit 0
+          fi
+          keychain="${RUNNER_TEMP}/nls-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          p12="${RUNNER_TEMP}/nls-signing.p12"
+          pem="${RUNNER_TEMP}/nls-signing.pem"
+          printf '%s' "${MAC_SIGNING_P12}" | base64 --decode > "${p12}"
+          security create-keychain -p "${keychain_password}" "${keychain}"
+          security set-keychain-settings -lut 21600 "${keychain}"
+          security unlock-keychain -p "${keychain_password}" "${keychain}"
+          security import "${p12}" -k "${keychain}" -P "${MAC_SIGNING_P12_PASSWORD}" -f pkcs12 -T /usr/bin/codesign
+          rm -f "${p12}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${keychain_password}" "${keychain}" > /dev/null
+          # Put it first in the search list, keeping the runner's own keychains after it.
+          # (The runner's keychain paths have no spaces, so word splitting is safe here.)
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "${keychain}" $(security list-keychains -d user | tr -d '"')
+          # A .p12 exported from Keychain Access's "Keys" list holds the private key alone; it has to
+          # be exported from "My Certificates", where the certificate carries its key.
+          if ! security find-certificate -c "${IDENTITY}" -p "${keychain}" > "${pem}"; then
+            echo "::error::MAC_SIGNING_P12 has no certificate named \"${IDENTITY}\". Export it again from Keychain Access > My Certificates (certificate and private key together)."
+            exit 1
+          fi
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "${pem}"
+          rm -f "${pem}"
+          if ! security find-identity -v -p codesigning "${keychain}" | grep -q "\"${IDENTITY}\""; then
+            security find-identity -p codesigning "${keychain}"
+            echo "::error::The certificate was imported but is not a valid code-signing identity."
+            exit 1
+          fi
+          echo "NLS_MAC_IDENTITY=${IDENTITY}" >> "${GITHUB_ENV}"
+
+      # --publish never: the separate `draft` job attaches the installers, so
       # electron-builder must not try to reach a release itself.
       # CSC_IDENTITY_AUTO_DISCOVERY=false stops it hunting for a signing identity
-      # the runner does not have.
+      # of its own; the Mac identity, when the step above imported one, is named
+      # explicitly instead (electron-builder.yml leaves `mac.identity` null so a
+      # local pack stays unsigned).
       #
       # NLS_REQUIRE_FFMPEG turns prepare-ffmpeg.js's skips into failures. Every
       # one of them is the right answer on a developer's machine and the wrong
@@ -119,10 +256,33 @@ jobs:
       # line in a green log. It matters most on macOS, where the binary is
       # compiled from source on the runner rather than downloaded.
       - name: Package
-        run: yarn pack-electron ${{ matrix.args }} --publish never
+        shell: bash
+        run: |
+          sign=()
+          if [ -n "${NLS_MAC_IDENTITY:-}" ]; then
+            sign=("-c.mac.identity=${NLS_MAC_IDENTITY}")
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          yarn pack-electron ${{ matrix.args }} --publish never "${sign[@]}"
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
           NLS_REQUIRE_FFMPEG: "1"
+          NLS_REQUIRE_PRIVATE_BINDINGS: "1"
+
+      # What makes the next update installable: Squirrel.Mac compares the new
+      # bundle against this designated requirement, so it has to name the
+      # certificate, not a cdhash (an ad-hoc signature, which nothing else can
+      # ever match). Checked on the .app the zip was made from.
+      - name: Verify the macOS signature
+        if: runner.os == 'macOS' && env.NLS_MAC_IDENTITY != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find build -maxdepth 2 -name '*.app' -type d | head -n 1)"
+          codesign --verify --deep --strict --verbose=2 "${app}"
+          requirement="$(codesign -d -r- "${app}" 2>&1)"
+          echo "${requirement}"
+          grep -Eq 'certificate (root|leaf)' <<< "${requirement}"
 
       # The other half of the gate above. Staging into resources/ and getting
       # into the installer are two different steps, and the second one —
@@ -134,16 +294,26 @@ jobs:
         shell: bash
         run: bash project/build/verify-packaged-ffmpeg.sh
 
+      # What the signing and the publishing later ask GitHub for (see "Provenance" at the top). Of
+      # the feed alone: it names each installer with its SHA-512, so a feed known to be this run's
+      # vouches for the installers it lists. In a dry run too, so that one rehearses the step; an
+      # attestation made from a branch carries that branch's ref and passes neither check, which
+      # both ask for the tag's.
+      - name: Attest the update feed
+        uses: actions/attest@v4
+        with:
+          subject-path: build/latest*.yml
+
       # Only the installers and the update metadata — the unpacked app directories in build/ are
       # hundreds of megabytes of intermediate output. if-no-files-found: error because a
       # packaging step that silently produces nothing must not read as a pass.
       #
-      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`
-      # (`latest-mac.yml` on macOS) is the feed an installed Studio polls, and the blockmap is what
-      # turns a 270 MB update into a delta. Dropping them does not fail anything here or look wrong
-      # on the release page — it just means every installed copy checks for updates against a 404,
-      # forever, and says so only in its log. This is the one step in the chain with no visible
-      # failure.
+      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`,
+      # `latest-linux.yml` and `latest-mac.yml` are the feeds installed copies poll, and the
+      # blockmap is what turns a 270 MB update into a delta. Dropping them does not fail anything
+      # here or look wrong on the release page — it just means every installed copy checks for
+      # updates against a 404, forever, and says so only in its log. This is the one step in the
+      # chain with no visible failure.
       #
       # `latest*.yml` and not `*.yml`: build/ also holds electron-builder's own `builder-debug.yml`,
       # which is a debug dump rather than update metadata, and every platform writes one under that
@@ -157,16 +327,17 @@ jobs:
           path: |
             build/*.exe
             build/*.dmg
+            build/*.AppImage
             build/*.zip
             build/latest*.yml
             build/*.blockmap
           if-no-files-found: error
 
-  # Collect every platform's installers and publish them as one Release for the
-  # tag. Skipped on workflow_dispatch (there is no tag to release).
-  release:
+  # Collect every platform's installers and attach them to one draft Release for the tag. Only for
+  # a pushed tag: a dispatched run is a dry run or a publish, and neither builds a release.
+  draft:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -177,9 +348,11 @@ jobs:
           path: dist-artifacts
 
       # gh is preinstalled on the runner, so no third-party action is pulled in to
-      # touch the release. Re-running against an existing tag refreshes its assets
-      # in place rather than failing.
-      - name: Publish GitHub Release
+      # touch the release. Re-running against a tag whose release is still a draft
+      # refreshes its assets in place, and takes away the signatures made for the
+      # files they replace. A published release is left alone: its feeds are signed
+      # for the files it holds, and a rebuild never produces the same bytes twice.
+      - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -187,7 +360,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms contributing the same
@@ -197,22 +370,132 @@ jobs:
           # rather than through xargs, which would split on them.
           dupes=$(for f in "${files[@]}"; do basename "$f"; done | sort | uniq -d)
           test -z "$dupes" || { echo "::error::two platforms produced the same asset name: $(printf '%s' "$dupes" | tr '\n' ' ')"; exit 1; }
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+          # A suffix marks a beta: publishing it as a pre-release keeps an installed stable
+          # Studio from picking it up as an update.
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if is_draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::$TAG is already published. Replacing its files would leave its signed feeds describing installers that are no longer there, and every installed Studio would refuse it. Cut a new version instead."
+              exit 1
+            fi
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+            stale=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name | select(test("^latest.*\\.yml\\.sig$"))')
+            while IFS= read -r name; do
+              if [ -n "$name" ]; then
+                echo "removing $name: it signed the feed this run replaced"
+                gh release delete-asset "$TAG" "$name" --repo "$REPO" --yes
+              fi
+            done <<< "$stale"
+            if [[ "$TAG" == *-* ]]; then
+              gh release edit "$TAG" --repo "$REPO" --prerelease
+            fi
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
               --title "$TAG" \
               --generate-notes \
+              --draft \
+              "${prerelease[@]}" \
               --verify-tag
           fi
+          echo "::notice::$TAG is a draft. Sign latest*.yml, attach their .sig files, then: gh workflow run release.yml --ref $TAG -f publish=true"
 
-  # Copy the release to GitCode. After `release` so the copy is of what GitHub actually serves, and
-  # beside `plugin-types` rather than before it: GitCode being slow or down must not hold anything
-  # else back. See mirror-gitcode.yml.
+  # Step 3: take the signed draft public. Dispatched from the tag, so the checkout below is the
+  # released commit and the keys the signatures are checked against are the ones compiled into the
+  # Studio being released.
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    # `attestations: read` is for asking GitHub what the build attested.
+    permissions:
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Dispatched from a branch, every job below would be skipped and the run would look like a
+      # success that published nothing.
+      - name: Require a release tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "::error::Publishing runs from the release's tag: gh workflow run release.yml --ref vX.Y.Z -f publish=true"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download the feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$REPO" --dir release-feeds -p 'latest*.yml' -p 'latest*.yml.sig'
+          mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
+          test "${#feeds[@]}" -gt 0 || { echo "::error::$TAG has no latest*.yml to publish"; exit 1; }
+
+      # That each feed on the draft is the one this tag's build produced, by the attestation the
+      # build made for its bytes. The same question, with the same answers required, that
+      # `sign-update-manifest.mjs sign --tag` asks before it signs (provenanceArguments there; a
+      # test holds the two to each other). Every feed is asked about before the step fails, so one
+      # run names all that are wrong.
+      - name: Check the feeds are this build's
+        shell: bash
+        run: |
+          set -uo pipefail
+          mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
+          failed=0
+          for feed in "${feeds[@]}"; do
+            if ! gh attestation verify "$feed" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG" --deny-self-hosted-runners; then
+              echo "::error::$feed is not a file release.yml built at $TAG. It was replaced after the build, or the build made no attestation for it. Nothing was published."
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # The gate the whole arrangement exists for. `verify` is the check an installed Studio makes:
+      # each feed against the `.sig` beside it, under the keys in updateManifestKeys.ts. A feed
+      # with no signature, or one signed before a rebuild replaced it, stops the release here,
+      # still a draft.
+      - name: Check the feeds are signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
+          node scripts/sign-update-manifest.mjs verify "${feeds[@]}"
+
+      # A stable release is named the latest one outright, since `releases/latest` is what an
+      # installed Studio asks GitHub for. A pre-release never is. Already public (published by hand,
+      # or this job run twice), the release is left as it is and the jobs after this one still run.
+      - name: Publish the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "$TAG is already published."
+            exit 0
+          fi
+          latest=()
+          if [[ "$TAG" != *-* ]]; then
+            latest=(--latest)
+          fi
+          gh release edit "$TAG" --repo "$REPO" --draft=false "${latest[@]}"
+
+  # Copy stable releases to GitCode. Pre-release tags stay on GitHub so GitCode's latest-release API
+  # cannot offer a beta to installed stable builds. After `publish` so the copy is of what GitHub
+  # actually serves, and beside `plugin-types` rather than before it: GitCode being slow or down
+  # must not hold anything else back. See mirror-gitcode.yml.
   gitcode:
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     uses: ./.github/workflows/mirror-gitcode.yml
     with:
       tag: ${{ github.ref_name }}
@@ -230,16 +513,14 @@ jobs:
   # only as long as the publish. The same exchange attaches a provenance statement to the package.
   # Renaming this file breaks that trust, which is set on the package's settings page on npmjs.com.
   #
-  # It runs after `release` rather than beside the builds so the declarations never reach npm for a
+  # It runs after `publish` rather than beside the builds so the declarations never reach npm for a
   # Studio nobody can download yet. Re-running it after a success is harmless: a version already on
   # the registry is skipped, since npm refuses a second publish of the same version anyway.
   plugin-types:
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -253,12 +534,7 @@ jobs:
         run: corepack enable
 
       # The declarations are generated from Studio's source by the package's prepack script, which
-      # needs the repository's own dependencies - the same install the builds above do.
-      - name: Authenticate to GitHub Packages
-        run: node .github/scripts/write-packages-credential.mjs
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+      # needs only the public root dependencies and the workspace shim.
       - name: Install dependencies
         run: yarn install --no-immutable
 
@@ -292,9 +568,17 @@ jobs:
           esac
 
       # Trusted publishing needs npm 11.5.1 or later; Node 22 bundles npm 10.
+      # npm refuses a pre-release version without a dist-tag; publish a beta under `beta` so
+      # `latest` stays on the last stable release.
       - name: Publish narraleaf-studio
         if: steps.published.outputs.done == 'false'
         working-directory: packages/plugin-types
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           npm install --global npm@^11.5.1
-          npm publish
+          tag=()
+          if [[ "$VERSION" == *-* ]]; then
+            tag=(--tag beta)
+          fi
+          npm publish "${tag[@]}"

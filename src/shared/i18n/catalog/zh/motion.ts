@@ -2,6 +2,13 @@ import type { LocaleNamespace } from "../types";
 
 export const motion = {
     storyMotion: "故事动效",
+    previewKind: {
+        character: "角色",
+        text: "文本",
+        layer: "图层",
+        camera: "镜头",
+        image: "图片",
+    },
     editMotion: "编辑动效",
     clearMotion: "清除动效",
     fallbackLabel: "动效",

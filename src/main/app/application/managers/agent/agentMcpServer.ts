@@ -5,6 +5,7 @@ import {
     AGENT_MCP_PATH,
     AGENT_MCP_PROTOCOL_VERSIONS,
     AGENT_MCP_SERVER_NAME,
+    agentRefusalContent,
     type AgentCallResult,
 } from "@shared/agent/protocol";
 import {
@@ -74,6 +75,24 @@ export interface AgentMcpHost {
 export type AgentCallContext = {
     /** `clientInfo.name` from `initialize`, when the client's session is known. */
     clientName: string | null;
+    /**
+     * The author has already answered for this call's write, one call at a time, in Studio's own
+     * agent access window. Absent for every MCP call, whose writes are governed by the author's
+     * Settings switch alone, and for every read.
+     *
+     * It lets exactly one refusal past - `writes_disabled`, the switch that governs agents
+     * connected from outside. Pause, a frozen workspace, an untrusted project, a read-only Team
+     * role and a write that names no project are all checked after it and refuse as they always
+     * have.
+     */
+    writesConfirmed?: boolean;
+    /**
+     * This client asks the author about each write itself, in Studio's own window, so
+     * `writes_disabled` does not describe it: its writes are governed by that question, not by the
+     * Settings switch. Set by the plugin's agent runner, whose windows are the question; every MCP
+     * call leaves it unset.
+     */
+    writesAskPerCall?: boolean;
 };
 
 export type AgentMcpServerOptions = {
@@ -104,7 +123,7 @@ const STREAM_KEEP_ALIVE_MS = 25_000;
 
 export const AGENT_MCP_INSTRUCTIONS = [
     "This server is NarraLeaf Studio, a visual-novel editor, running on the author's machine with their project open.",
-    "Your edits land live in the editor the author is watching; each write is one undo step for them, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets, which have no undo in Studio's own editors either.",
+    "Your edits land live in the editor the author is watching; each write is one undo step for them, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets, which have no undo in Studio's own editors either (in a team project only project settings lack one).",
     "Start by calling agent_status, then read the `workflow` chapter with agent_guide (also served as the resource narraleaf://guide/workflow) before you change anything.",
     "Read before you write: the show tools return a revision that every write must carry back.",
 ].join(" ");
@@ -612,11 +631,7 @@ export function toToolResult(result: AgentCallResult) {
     if (result.ok) {
         return { content: result.content, isError: false };
     }
-    const { code, message, hint } = result.error;
-    return {
-        content: [{ type: "text", text: `${code}: ${message}${hint ? `\nHint: ${hint}` : ""}` }],
-        isError: true,
-    };
+    return { content: agentRefusalContent(result), isError: true };
 }
 
 export function missingGuideText(chapter: string): string {

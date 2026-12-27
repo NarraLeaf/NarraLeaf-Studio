@@ -10,15 +10,13 @@ import {
 } from "@shared/types/ui-editor/container";
 import { buildDividerPreset, buildVerticalStackPreset } from "./dockerPresets";
 import { getContainerProps } from "./helpers";
+import { switchContainerLayoutKind } from "./layoutMode";
 
 export function createContainerDockerBarItems(ctx: DockerBarContext): DockerBarItem[] {
     const { element, documentService } = ctx;
     const props = getContainerProps(element);
     const patch = (partial: Record<string, unknown>) => {
-        documentService.updateElementProps(element.id, {
-            ...element.props,
-            ...partial,
-        });
+        documentService.updateElementProps(element.id, partial);
     };
 
     const layoutMode: DockerBarItem[] = [
@@ -34,7 +32,12 @@ export function createContainerDockerBarItems(ctx: DockerBarContext): DockerBarI
                 { value: "scroll", label: translate("widgetChrome.dockerItems.scroll") },
             ],
             onChange: (value: string | number) => {
-                patch({ layoutKind: String(value) as ContainerLayoutKind });
+                switchContainerLayoutKind(
+                    documentService,
+                    element,
+                    String(value) as ContainerLayoutKind,
+                    ctx.surfaceId,
+                );
             },
         },
     ];

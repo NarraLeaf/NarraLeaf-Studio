@@ -10,6 +10,7 @@ import type { LocaleNamespace } from "../types";
 export const welcome = {
     title: "欢迎使用 NarraLeaf Studio",
     subtitle: "可以从新建场景、资产库或帮助浏览器开始",
+    needStoryFirst: "先在故事面板中新建一个故事，再添加场景",
     quickActions: {
         newScene: {
             label: "新建场景",

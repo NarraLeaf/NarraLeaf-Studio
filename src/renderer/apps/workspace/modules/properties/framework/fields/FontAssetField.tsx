@@ -25,17 +25,21 @@ import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
 import type { FontAssetFieldDefinition } from "../types";
 import { FieldLayout } from "./FieldLayout";
 import { makeFreezeGuard, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { useMixedValue, type MixedValue } from "@/lib/components/elements/mixedValue";
 
 interface FontAssetFieldProps<TData extends UIInspectorData = UIInspectorData> {
     field: FontAssetFieldDefinition<TData>;
     data: TData;
     onSaving: (saving: boolean) => void;
+    /** Set when the selected elements hold it differently. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 }
 
 export function FontAssetField<TData extends UIInspectorData>({
     field,
     data,
     onSaving,
+    mixed: ownMixed,
 }: FontAssetFieldProps<TData>) {
     const { t } = useTranslation();
     const { context } = useWorkspace();
@@ -108,7 +112,8 @@ export function FontAssetField<TData extends UIInspectorData>({
 
     // Never "no font": a widget that has chosen nothing is set in the project's default, so naming
     // the state after what it does is the only reading that matches what is on screen beside it.
-    const previewLabel = assetId
+    const mixed = useMixedValue(ownMixed);
+    const previewLabel = mixed ? t("properties.layout.mixed") : assetId
         ? assetName ?? t("properties.fontAsset.fallbackName")
         : t("properties.fontAsset.projectDefault");
 
@@ -116,12 +121,13 @@ export function FontAssetField<TData extends UIInspectorData>({
         (next: string | null) => {
             onSaving(true);
             try {
+                mixed?.touch();
                 field.setValue(data, next);
             } finally {
                 onSaving(false);
             }
         },
-        [data, field, onSaving],
+        [data, field, mixed, onSaving],
     );
 
     const handleConfirm = useCallback(
@@ -153,16 +159,16 @@ export function FontAssetField<TData extends UIInspectorData>({
                     type="button"
                     ref={previewRef}
                     onClick={() => setSelectorOpen(true)}
-                    className="relative mt-1 w-full rounded-xl border border-edge bg-surface px-3 py-3 text-left focus:outline-none focus:ring-2 focus:ring-primary/70"
+                    className="relative mt-1 w-full rounded-xl border border-edge bg-surface px-3 py-3 text-left focus:outline-none"
                     {...freeze.writes()}
                 >
-                    <div className="flex items-center gap-2 text-xs text-fg-muted tracking-widest">
+                    <div className="flex items-center gap-2 text-xs text-fg-muted">
                         <Type className="h-3.5 w-3.5 shrink-0" />
                         <span>{t("properties.preview")}</span>
                     </div>
                     <div
                         className="mt-2 text-sm text-fg truncate"
-                        style={cssFamily ? { fontFamily: cssFamily } : undefined}
+                        style={cssFamily && !mixed ? { fontFamily: cssFamily } : undefined}
                     >
                         {fontLoading ? t("common.loading") : "Aa Bb Cc 123"}
                     </div>
@@ -172,7 +178,7 @@ export function FontAssetField<TData extends UIInspectorData>({
                             <button
                                 type="button"
                                 onClick={handleClear}
-                                className="shrink-0 rounded-md px-2 py-0.5 text-2xs tracking-wider text-fg-subtle hover:bg-fill hover:text-fg-muted disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="shrink-0 rounded-md px-2 py-0.5 text-2xs text-fg-muted hover:bg-fill hover:text-fg-muted disabled:opacity-50 disabled:cursor-not-allowed"
                                 {...freeze.writes()}
                             >
                                 {t("common.clear")}

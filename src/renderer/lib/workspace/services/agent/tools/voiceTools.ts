@@ -41,6 +41,7 @@ import {
 } from "../agentCall";
 import { AGENT_HISTORY_LABEL, assetsNamed, assetsService } from "../agentLookups";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
+import { writeForAgent } from "../awaitLanded";
 import {
     collectAgentVoiceLines,
     compactListText,
@@ -277,19 +278,24 @@ async function measureDurations(ctx: WorkspaceContext, assets: readonly AudioAss
     return durations;
 }
 
+/** Said when a team server did not take a batch of takes. */
+const VOICE_WRITE_NOT_LANDED = "Sent to the team server, but it did not take the takes within 10 seconds - it refused them (Studio shows the author why) or it is slow.";
+const VOICE_WRITE_NOT_LANDED_HINT = "Call voice_list to see what is linked before trying again.";
+
 /**
  * Write a batch of takes as one operation and one step of undo, and point follow mode at the first.
  * `after` holds what each line's take becomes (null = unlinked); the takes as they were are read here.
+ * Answers whether the write is in the project - in a team project, whether the server took it.
  */
-function commitTakes(
+async function commitTakes(
     ctx: WorkspaceContext,
     tool: Parameters<AgentToolHandler>[1],
     language: { code: string; name: string; document: VoiceDocument },
     after: ReadonlyMap<string, VoiceUnit | null>,
     lines: ReadonlyMap<string, AgentVoiceLine>,
-): void {
+): Promise<boolean> {
     if (after.size === 0) {
-        return;
+        return true;
     }
     // Measuring the clips can take a while; the author may have paused or frozen meanwhile.
     assertAgentMayStillWrite(tool);
@@ -300,7 +306,11 @@ function commitTakes(
         return { unitId, unit: existing ? { ...existing } : null };
     });
     const forward = [...after.entries()].map(([unitId, unit]) => ({ unitId, unit }));
-    service.setUnits(language.code, forward);
+    const { landed } = await writeForAgent(ctx, () => service.setUnits(language.code, forward));
+    if (!landed) {
+        tool.log("warning", `${language.code}: the team server did not take ${after.size} take(s)`);
+        return false;
+    }
     ctx.services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
         label: AGENT_HISTORY_LABEL,
         undo: () => service.setUnits(language.code, before),
@@ -315,6 +325,7 @@ function commitTakes(
         ...(first ? { storyId: first.storyId } : {}),
         name: first ? `${language.name} · ${first.sceneName}` : language.name,
     });
+    return true;
 }
 
 /** The take a link leaves: the panel's rules (`VoiceService.updateUnit`) with one difference - see below. */
@@ -478,8 +489,8 @@ export const voiceLink: AgentToolHandler = async (args, tool) => {
         }
         after.set(line.unitId, next);
     }
-    if (!dryRun) {
-        commitTakes(ctx, tool, language, after, lines);
+    if (!dryRun && !(await commitTakes(ctx, tool, language, after, lines))) {
+        throw refuse("unavailable", VOICE_WRITE_NOT_LANDED, VOICE_WRITE_NOT_LANDED_HINT);
     }
     const unlinked = [...after.values()].filter(unit => unit === null).length;
     const structured = { language: language.code, written: after.size, unlinked, unchanged, dryRun };
@@ -639,8 +650,8 @@ export const voiceAutoLink: AgentToolHandler = async (args, tool) => {
     for (const { line, asset } of plan.matched) {
         after.set(line.unitId, takeAfterLink(current.units[line.unitId], line.text, { assetId: asset.id, ...(status ? { status } : {}) }, durations.get(asset.id)));
     }
-    if (!dryRun) {
-        commitTakes(ctx, tool, language, after, new Map(allLines.map(line => [line.unitId, line])));
+    if (!dryRun && !(await commitTakes(ctx, tool, language, after, new Map(allLines.map(line => [line.unitId, line]))))) {
+        throw refuse("unavailable", VOICE_WRITE_NOT_LANDED, VOICE_WRITE_NOT_LANDED_HINT);
     }
 
     const lineRef = (line: AgentVoiceLine) => ({ id: line.unitId, where: line.where, speaker: line.speaker });

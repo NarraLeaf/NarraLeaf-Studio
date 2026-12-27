@@ -21,7 +21,9 @@ import { motion } from "./motion";
 import { saveSchema } from "./saveSchema";
 import { struct } from "./struct";
 import { storyVars } from "./storyVars";
+import { refactor } from "./refactor";
 import { storySnapshot } from "./storySnapshot";
+import { sceneHistory } from "./sceneHistory";
 import { uiEditor } from "./uiEditor";
 import { widgets } from "./widgets";
 import { widgetAppearance } from "./widgetAppearance";
@@ -30,6 +32,7 @@ import { console } from "./console";
 import { project } from "./project";
 import { welcome } from "./welcome";
 import { onboarding } from "./onboarding";
+import { tutorial } from "./tutorial";
 import { about } from "./about";
 import { actions } from "./actions";
 import { placeholders } from "./placeholders";
@@ -52,9 +55,11 @@ import { help } from "./help";
 import { update } from "./update";
 import { brand } from "./brand";
 import { dictionary } from "./dictionary";
+import { storyComments } from "./storyComments";
 import { game } from "./game";
 import { crash } from "./crash";
 import { documents } from "./documents";
+import { manuscript } from "./manuscript";
 import type { LocaleMessages } from "../types";
 
 export const zh = {
@@ -75,7 +80,9 @@ export const zh = {
     struct,
 
     storyVars,
+    refactor,
     storySnapshot,
+    sceneHistory,
     uiEditor,
     widgets,
     widgetAppearance,
@@ -84,6 +91,7 @@ export const zh = {
     project,
     welcome,
     onboarding,
+    tutorial,
     about,
     actions,
     placeholders,
@@ -106,7 +114,9 @@ export const zh = {
     update,
     brand,
     dictionary,
+    storyComments,
     game,
     crash,
     documents,
+    manuscript,
 } satisfies LocaleMessages;

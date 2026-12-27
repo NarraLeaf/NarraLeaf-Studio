@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, ReactNode, useLayoutEffect, createContext, useContext } from "react";
 import { createPortal } from "react-dom";
 import { useFloatingLayer } from "../layout/floatingLayer";
+import { useFloatingPortalTarget } from "../layout/floatingPortalTarget";
 import { ChevronRight } from "lucide-react";
 import { MenuShortcut } from "./MenuShortcut";
 import { cn } from "../../utils/cn";
@@ -139,6 +140,7 @@ export function ContextMenu({
     /** The window this menu is drawn in - the renderer's own, or a detached editor's. */
     const hostWindow = useHostWindow();
     const doc = hostWindow.document;
+    const portalTarget = useFloatingPortalTarget();
     // Read through a ref by the window-level listeners below, which are installed once per opening
     // and must not close over a callback the caller has since replaced.
     const onCloseRef = useRef(onClose);
@@ -408,8 +410,9 @@ export function ContextMenu({
     }
 
     // `doc.body`, not `document.body`: a menu raised inside a detached editor window belongs in
-    // that window, and a portal into the opener's body would open it on the other screen.
-    return createPortal(menuContent, doc.body);
+    // that window, and a portal into the opener's body would open it on the other screen. A menu
+    // drawn for somebody else lands where it was told to instead; see `FloatingPortalTarget`.
+    return createPortal(menuContent, portalTarget ?? doc.body);
 }
 
 // ContextMenuItem component

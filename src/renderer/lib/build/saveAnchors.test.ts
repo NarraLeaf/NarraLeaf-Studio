@@ -76,7 +76,7 @@ describe("save anchors", () => {
 
         expect(diff.refusesToLoad).toEqual([]);
         expect(diff.loadsWithHazard).toEqual([]);
-        expect(diff.incomplete).toBe(false);
+        expect(diff.unread).toEqual([]);
     });
 
     it("reports nothing when a line is added, which is what a patch is for", async () => {
@@ -119,6 +119,39 @@ describe("save anchors", () => {
         }
     });
 
+    it("reads a project that has voice and languages set up", async () => {
+        // The pack's voice and localization are data; the compiler also asks them which language is
+        // playing. Handed over bare, the voice one threw on every story, so the check never ran for
+        // any project made from a template - all of which declare a voice language.
+        const pack = packOf(document());
+        Object.assign(pack.bundle, {
+            voice: { voicedLocales: [{ code: "ja", displayName: "Japanese" }], tables: { ja: {} } },
+            localization: { sourceLocale: "zh", locales: [{ code: "zh", displayName: "Chinese" }], tables: {} },
+        });
+
+        const set = await collectSaveAnchors(pack);
+
+        expect(set.storyErrors).toEqual([]);
+        expect(set.actions).toEqual((await anchorsOf(document())).actions);
+    });
+
+    it("sets aside a story the new build could not read, instead of calling all of it lost", async () => {
+        const before = await anchorsOf(document());
+        const after: SaveAnchorSet = {
+            actions: [],
+            elements: [],
+            sceneNames: before.sceneNames,
+            sceneStories: before.sceneStories,
+            storyErrors: [{ storyId: "story-1", story: "Chapter One", message: "Scene not found: x" }],
+        };
+
+        const diff = diffSaveAnchors(before, after);
+
+        expect(diff.refusesToLoad).toEqual([]);
+        expect(diff.loadsWithHazard).toEqual([]);
+        expect(diff.unread).toEqual([{ story: "Chapter One", message: "Scene not found: x", build: "new" }]);
+    });
+
     it("says so when a story could not be read, rather than reporting a clean comparison", async () => {
         // Straight against the diff, not through a contrived document: what matters is that a
         // partial read is never reported as a clean one, and which malformed input happens to make
@@ -128,12 +161,16 @@ describe("save anchors", () => {
             actions: before.actions,
             elements: before.elements,
             sceneNames: before.sceneNames,
-            storyErrors: [{ story: "Chapter Two", message: "could not be compiled" }],
+            sceneStories: before.sceneStories,
+            storyErrors: [{ storyId: "story-2", story: "Chapter Two", message: "could not be compiled" }],
         };
 
         const diff = diffSaveAnchors(before, unreadable);
         expect(diff.refusesToLoad).toEqual([]);
         expect(diff.loadsWithHazard).toEqual([]);
-        expect(diff.incomplete).toBe(true);
+        expect(diff.unread).toEqual([{ story: "Chapter Two", message: "could not be compiled", build: "new" }]);
+
+        // The other direction is named as the other build: what to look at is a different thing.
+        expect(diffSaveAnchors(unreadable, before).unread[0]?.build).toBe("previous");
     });
 });

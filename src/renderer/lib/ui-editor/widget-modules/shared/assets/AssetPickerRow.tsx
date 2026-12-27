@@ -38,6 +38,8 @@ export type AssetPickerRowProps = {
      * label is drawn as a value and Clear is offered, calling this.
      */
     onClearEmpty?: () => void;
+    /** What the empty row's action reads, where the picker's own title leaves the value no room. */
+    chooseActionLabel?: string;
     /** A frozen workspace: the row still names the asset, and offers neither the picker nor Clear. */
     readOnly?: boolean;
 };
@@ -61,6 +63,7 @@ export function AssetPickerRow({
     onChange,
     emptyActions,
     onClearEmpty,
+    chooseActionLabel,
     readOnly = false,
 }: AssetPickerRowProps) {
     const { t } = useTranslation();
@@ -114,14 +117,14 @@ export function AssetPickerRow({
             onClearEmpty?.();
         }
     }, [assetId, onChange, onClearEmpty]);
-    const actionClass = "shrink-0 rounded-md px-1.5 py-0.5 text-2xs tracking-wider text-fg-subtle hover:bg-fill hover:text-fg-muted";
+    const actionClass = "shrink-0 rounded-md px-1.5 py-0.5 text-2xs text-fg-muted hover:bg-fill hover:text-fg-muted";
 
     return (
         <>
             <div className="flex flex-col gap-1">
                 {label ? (
                     <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-fg-muted">{label}</span>
+                        <span className="text-2xs text-fg-muted">{label}</span>
                         {tip ? <HintPopover text={tip} /> : null}
                     </div>
                 ) : null}
@@ -131,7 +134,7 @@ export function AssetPickerRow({
                     disabled={readOnly}
                     onClick={() => setSelectorOpen(true)}
                     data-tip={assetName ?? undefined}
-                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none focus:ring-1 focus:ring-primary/40 disabled:cursor-default"
+                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none disabled:cursor-default"
                 >
                     <Icon className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     <span className={assetId || onClearEmpty ? "min-w-0 flex-1 truncate" : "min-w-0 flex-1 truncate text-fg-subtle"}>
@@ -157,7 +160,7 @@ export function AssetPickerRow({
                                     {action.label}
                                 </span>
                             ))}
-                            <span className="shrink-0 text-2xs tracking-wider text-fg-subtle">{chooseLabel}</span>
+                            <span className="shrink-0 text-2xs text-fg-muted">{chooseActionLabel ?? chooseLabel}</span>
                         </>
                     )}
                 </button>

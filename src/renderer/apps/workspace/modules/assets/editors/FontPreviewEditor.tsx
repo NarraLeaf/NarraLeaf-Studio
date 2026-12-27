@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { loadFontFaceFromUrl } from "@/lib/ui-editor/fonts/fontFaceFromUrl";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { EditorComponentProps } from "../../types";
 import { Asset } from "@/lib/workspace/services/assets/types";
@@ -7,6 +8,7 @@ import { useTranslation } from "@/lib/i18n";
 import { ASSET_UNDECODABLE } from "@/lib/workspace/services/assets/assetReadFailure";
 import { useAssetBlobUrl } from "./useAssetBlobUrl";
 import { useAssetReadNotice, type AssetReadFailure } from "./useAssetReadNotice";
+import { useFollowedAsset } from "./useFollowedAsset";
 import { EditorProjectUndoKeybindings } from "@/apps/workspace/components/layout/EditorProjectUndoKeybindings";
 
 /** A font file that was read and that the browser would not load as a face. */
@@ -36,7 +38,7 @@ export function FontPreviewEditor(props: EditorComponentProps<FontPreviewPayload
 
 function FontPreviewBody({ tabId, payload }: EditorComponentProps<FontPreviewPayload>) {
     const { t } = useTranslation();
-    const asset = payload?.asset;
+    const asset = useFollowedAsset(payload?.asset);
     const { url, loading, failure } = useAssetBlobUrl(asset);
     const [family, setFamily] = useState<string | null>(null);
     const [fontFailure, setFontFailure] = useState<AssetReadFailure | null>(null);
@@ -49,13 +51,15 @@ function FontPreviewBody({ tabId, payload }: EditorComponentProps<FontPreviewPay
         }
         // Unique per tab so two previews of different fonts never collide.
         const familyName = `nl-font-preview-${tabId.replace(/[^a-z0-9-]/gi, "-")}`;
-        const face = new FontFace(familyName, `url(${url})`);
+        let face: FontFace | null = null;
         let cancelled = false;
-        face.load()
+        // From its bytes: a `file://` window refuses a font named by a blob URL, whatever the font.
+        loadFontFaceFromUrl(familyName, url)
             .then(loaded => {
                 if (cancelled) {
                     return;
                 }
+                face = loaded;
                 document.fonts.add(loaded);
                 setFamily(familyName);
                 setFontFailure(null);
@@ -70,7 +74,9 @@ function FontPreviewBody({ tabId, payload }: EditorComponentProps<FontPreviewPay
             });
         return () => {
             cancelled = true;
-            document.fonts.delete(face);
+            if (face) {
+                document.fonts.delete(face);
+            }
             setFamily(null);
         };
     }, [url, asset?.id, tabId]);

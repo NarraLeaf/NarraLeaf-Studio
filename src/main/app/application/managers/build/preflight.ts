@@ -23,6 +23,7 @@ import type {
     PluginSidecarContribution,
     PluginSidecarTargetContribution,
 } from "@shared/types/plugins";
+import { sidecarTargetForPlatform } from "@shared/types/plugins";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import type { DownloadRewriteRule } from "@shared/types/downloadSource";
 import type { MobileShellOrientation } from "@/buildWorker/mobile/mobileShellManifest";
@@ -63,6 +64,26 @@ const SEMVER_PATTERN =
  * judgement, and two numbers could drift apart.
  */
 export const MIN_ICON_SIZE = MIN_ICON_SOURCE_EDGE;
+
+/**
+ * The findings for the targets asset protection does not reach, for a project that has it on.
+ *
+ * Desktop builds are the protected ones. The web export, a Player game package and the mobile
+ * packages carry the same site, so each is named when it is among the targets.
+ */
+export function unprotectedTargetCodes(platforms: readonly GameBuildPlatform[]): BuildPreflightCode[] {
+    const codes: BuildPreflightCode[] = [];
+    if (platforms.includes("web")) {
+        codes.push("web-unprotected");
+    }
+    if (platforms.includes("player")) {
+        codes.push("player-unprotected");
+    }
+    if (platforms.includes("android") || platforms.includes("ios")) {
+        codes.push("mobile-unprotected");
+    }
+    return codes;
+}
 
 export function isValidProjectVersion(version: string): boolean {
     return SEMVER_PATTERN.test(version);
@@ -315,7 +336,7 @@ export function collectSidecarRequirements(
     for (const manifest of manifests) {
         for (const sidecar of manifest.contributes.sidecars) {
             for (const platformKey of platformKeys) {
-                const target = sidecar.targets[platformKey];
+                const target = sidecarTargetForPlatform(sidecar.targets, platformKey);
                 requirements.push({
                     pluginId: manifest.id,
                     sidecarId: sidecar.id,
@@ -378,6 +399,7 @@ const SIGNING_PLATFORM_KEYS: Record<SigningPlatform, true> = {
     linux: true,
     android: true,
     ios: true,
+    player: true,
 };
 
 const SIGNING_PLATFORMS = Object.keys(SIGNING_PLATFORM_KEYS) as SigningPlatform[];
@@ -407,8 +429,9 @@ export function readProjectSigningIds(projectConfig: ProjectConfigData | null): 
 
 /**
  * The signing slot a build target draws its credential from, or null when the
- * target has none to draw. Only a web export has none: it is files on a server,
- * with nothing to sign and nothing to check a signature.
+ * target has none to draw. A web export is files on a server, with nothing to
+ * sign and nothing to check a signature. A Player game package carries a
+ * publisher signature the Player checks and pins.
  *
  * Exhaustive on purpose - the next platform addition must answer this question
  * rather than fall through to "unsigned" unnoticed.
@@ -425,6 +448,8 @@ export function signingPlatformForTarget(platform: GameBuildPlatform): SigningPl
             return "android";
         case "ios":
             return "ios";
+        case "player":
+            return "player";
         case "web":
             return null;
     }

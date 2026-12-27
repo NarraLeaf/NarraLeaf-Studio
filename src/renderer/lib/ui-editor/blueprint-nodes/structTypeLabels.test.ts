@@ -19,6 +19,7 @@ import { formatBlueprintValueTypeLabel } from "./structTypeLabels";
 const en = createTranslator("en").t;
 const zh = createTranslator("zh").t;
 const ja = createTranslator("ja").t;
+const zhHant = createTranslator("zh-Hant").t;
 
 const STORY_VARIABLE_TYPES = ["boolean", "number", "string", "json"] as const;
 const COMPONENT_PARAM_TYPES = ["string", "text", "audioTrack"] as const;
@@ -91,20 +92,23 @@ describe("formatBlueprintValueTypeLabel", () => {
         }
     });
 
-    it("writes one word per type in Chinese and Japanese, inline and in a picker alike", () => {
+    it("writes one word per type in Chinese, Traditional Chinese and Japanese, inline and in a picker alike", () => {
         for (const type of [...PICKED_TYPES, ...builtinPinTypes()]) {
-            for (const t of [zh, ja]) {
+            for (const t of [zh, zhHant, ja]) {
                 expect(formatBlueprintValueTypeLabel(type, t), type).toBe(formatBlueprintValueTypeLabel(type, t, "option"));
             }
         }
         expect(formatBlueprintValueTypeLabel("string", zh)).toBe("字符串");
         expect(formatBlueprintValueTypeLabel("array<string>", zh)).toBe("字符串列表");
         expect(formatBlueprintValueTypeLabel("boolean", zh)).toBe("布尔值");
+        expect(formatBlueprintValueTypeLabel("string", zhHant)).toBe("字串");
+        expect(formatBlueprintValueTypeLabel("array<string>", zhHant)).toBe("字串清單");
+        expect(formatBlueprintValueTypeLabel("boolean", zhHant)).toBe("布林值");
         expect(formatBlueprintValueTypeLabel("string", ja)).toBe("文字列");
     });
 
     it("gives the same word to the same kind of value across the type spaces", () => {
-        for (const t of [zh, ja]) {
+        for (const t of [zh, zhHant, ja]) {
             // A list field's and a story variable's `number` is what a pin carries as `float`.
             expect(formatBlueprintValueTypeLabel("number", t)).toBe(formatBlueprintValueTypeLabel("float", t));
             expect(formatBlueprintValueTypeLabel("list", t)).toBe(formatBlueprintValueTypeLabel("array", t));

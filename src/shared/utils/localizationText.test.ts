@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StoryTextSegment } from "../types/story/document";
+import type { StoryRichRun, StoryTextSegment } from "../types/story/document";
 import {
     countSegmentInterpolations,
     hashSourceText,
@@ -369,6 +369,25 @@ describe("serializeSegmentMarkupText", () => {
         const source = markedSegment();
         expect(serializeSegmentSourceText(source)).toBe("I decided last year, {0}.");
     });
+
+    it("carries an inline image as a standalone zero-width tag, never as source text", () => {
+        const source = segment({
+            value: "AB",
+            rich: [
+                { text: "A" },
+                { image: { assetId: "img-star", alt: "star" } },
+                { text: "B" },
+            ],
+        });
+        expect(serializeSegmentSourceText(source)).toBe("AB");
+        expect(serializeSegmentMarkupText(source)).toBe("A‹1/›B");
+        expect(segmentHasMarkup(source)).toBe(true);
+        // A line that is only an image still needs a markup row; it has no plain text of its own.
+        expect(serializeSegmentMarkupText(segment({
+            value: "",
+            rich: [{ image: { assetId: "img-star" } }],
+        }))).toBe("‹0/›");
+    });
 });
 
 describe("parseTranslatedRuns", () => {
@@ -432,6 +451,24 @@ describe("parseTranslatedRuns", () => {
             { kind: "placeholder", index: 0 },
             { kind: "text", text: "。" },
         ]);
+    });
+});
+
+describe("parseTranslatedRuns with inline images", () => {
+    const runs: StoryRichRun[] = [
+        { text: "A" },
+        { image: { assetId: "img-star", alt: "star" } },
+        { text: "B" },
+    ];
+
+    it("places an image run wherever the translation moves its standalone tag", () => {
+        expect(parseTranslatedRuns("乙‹1/›甲", runs)).toEqual([
+            { kind: "text", text: "乙" },
+            { kind: "run", runIndex: 1 },
+            { kind: "text", text: "甲" },
+        ]);
+        // A translator who dropped the image from the line gets the words only.
+        expect(parseTranslatedRuns("甲乙", runs)).toEqual([{ kind: "text", text: "甲乙" }]);
     });
 });
 

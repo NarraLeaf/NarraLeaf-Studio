@@ -24,9 +24,18 @@ export const update = {
         failed: "Version {version} could not be downloaded.",
         manual: "Version {version} is available to download.",
     },
-    /** The line under a failed status. `{reason}` is short and technical: `HTTP 502`, `net::ERR_…`. */
+    /**
+     * The line under a failed status. `{reason}` is short and technical: `HTTP 502`, `net::ERR_…`.
+     * `{host}` is the server a refused update came from: `github.com`, `gitcode.com`.
+     */
     errors: {
         connection: "Could not reach the download server ({reason}).",
+        /** The release has no signature file beside its update manifest. */
+        unsigned: "The update from {host} is not signed. It was not downloaded.",
+        /** The signature is unreadable, or does not match the manifest under any key this build trusts. */
+        badSignature: "The update from {host} has an invalid signature. It was not downloaded.",
+        /** A build made without an update key, which no release is. */
+        noVerificationKey: "This build has no key for verifying updates. Nothing was downloaded.",
     },
     /** Sits under the status line: what the running build is, and what it would become. */
     versions: "Installed {current}",
@@ -54,7 +63,12 @@ export const update = {
      * than as a disabled control - a button that cannot work explains nothing.
      */
     unsupported: {
-        macos: "Studio cannot install its own updates on macOS yet. Download the new version and replace the app.",
+        /** A macOS copy signed ad hoc: every build from before release signing, or a local pack. */
+        macos: "This copy of Studio cannot install its own updates. Download the new version and replace the app once; later updates install themselves.",
+        /** A macOS copy running from the disk image, a translocated folder, or a folder it cannot write. */
+        macosLocation: "Studio cannot replace itself where it is now. Move NarraLeaf Studio to the Applications folder and reopen it.",
+        /** A Linux copy that is not a real AppImage in a folder Studio can write. */
+        linuxAppImage: "Studio can install updates automatically only when it runs from an AppImage in a writable folder. Move the AppImage to a writable folder and reopen it, or download the new version from the releases page.",
         development: "A development build cannot update itself.",
         platform: "This build cannot install its own updates. Download the new version from the releases page.",
     },

@@ -13,9 +13,9 @@ interface SidebarPanelStackProps {
 }
 
 /**
- * Renders the sidebar's panels as a keep-alive stack: every panel the author has opened stays
- * mounted, and only the active one is visible. This preserves each panel's React state and scroll
- * position across rail switches, instead of unmounting the previous panel (which reset it).
+ * Renders the sidebar's panels as a keep-alive stack: the active panel and a small LRU of recently
+ * opened panels stay mounted, and only the active one is visible. This preserves each panel's React
+ * state and scroll position across rail switches without letting the stack grow without bound.
  *
  * Each panel gets its own scroll container so scroll offsets stay independent and survive the
  * display:none toggle — the parent must NOT be a scroll container (it lays these out at full height).

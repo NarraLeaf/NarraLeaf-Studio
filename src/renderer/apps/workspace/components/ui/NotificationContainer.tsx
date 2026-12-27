@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Info, X, XCircle, type LucideIcon } from "lucide-react";
 import { Notification, NotificationType } from "@/lib/workspace/services/ui/types";
 import { useWorkspace } from "../../context";
@@ -245,13 +245,19 @@ export interface NotificationContainerProps {
     rightInset?: number;
     /** Height reserved at the bottom, in px - the status bar, when it is shown. */
     bottomInset?: number;
+    /**
+     * The window's content area, whose top edge the stack starts under. The lines that stand between
+     * the title bar and it say something the author has to act on, with the button to do it at their
+     * right end - which is where this stack is.
+     */
+    areaRef?: RefObject<HTMLElement | null>;
 }
 
 /**
  * Notification container
  *
  * Shows the active notifications in the top-right corner, inside the box left over by the title
- * bar, the status bar and the right selector rail. Cards beyond what that box holds wait their
+ * bar and the lines under it, the status bar and the right selector rail. Cards beyond what that box holds wait their
  * turn instead of being drawn over the window chrome - see ./notificationStack.
  *
  * The stack owns its own layout. Each card is absolutely placed at an offset it can transition to,
@@ -260,7 +266,7 @@ export interface NotificationContainerProps {
  * short: cards behind are waiting, and a stack that took its time reporting one thing would be in
  * the way of the next.
  */
-export function NotificationContainer({ rightInset = 0, bottomInset = 0 }: NotificationContainerProps = {}) {
+export function NotificationContainer({ rightInset = 0, bottomInset = 0, areaRef }: NotificationContainerProps = {}) {
     const { context } = useWorkspace();
     const { tn } = useTranslation();
     const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -309,6 +315,21 @@ export function NotificationContainer({ rightInset = 0, bottomInset = 0 }: Notif
         observer.observe(element);
         return () => observer.disconnect();
     }, [notifications.length === 0]);
+
+    // The area gives up height for every line that appears above it, so watching its size is how a
+    // line coming or going is heard.
+    const [areaTop, setAreaTop] = useState(0);
+    useLayoutEffect(() => {
+        const area = areaRef?.current;
+        if (!area || notifications.length === 0) {
+            return;
+        }
+        const update = () => setAreaTop(Math.round(area.getBoundingClientRect().top));
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(area);
+        return () => observer.disconnect();
+    }, [areaRef, notifications.length === 0]);
 
     // Every card is mounted, queued ones included: a card's height is what decides whether it fits,
     // and there is no way to ask for that without laying it out. The queued ones are parked at the
@@ -375,7 +396,12 @@ export function NotificationContainer({ rightInset = 0, bottomInset = 0 }: Notif
         <div
             ref={containerRef}
             aria-live="polite"
-            style={{ right: rightInset + STACK_MARGIN, bottom: bottomInset + STACK_MARGIN }}
+            style={{
+                right: rightInset + STACK_MARGIN,
+                bottom: bottomInset + STACK_MARGIN,
+                ...(areaTop > 0 ? { top: areaTop + STACK_MARGIN } : {}),
+            }}
+            data-notifications
             className={cn(
                 "fixed top-[calc(var(--nl-window-titlebar-height)+1rem)] z-50",
                 "w-96 pointer-events-none",

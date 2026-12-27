@@ -7,6 +7,7 @@ import {
     isAppTagExpr,
     isStoryExprFunction,
     isStoryVisitedCall,
+    parseStoryBooleanWord,
     storyVisitedRefToken,
     type StoryExpr,
     type StoryExprBinaryOp,
@@ -241,6 +242,17 @@ type Token = {
      */
     quoted?: boolean;
 };
+
+/**
+ * The tokens of a source, with their spans - for tools that rewrite one reference in place (the
+ * rename refactor) and must leave every other character the author typed exactly as it was.
+ * Issues are dropped: a caller that needs them parses.
+ */
+export type StoryExpressionToken = Readonly<Token>;
+
+export function lexStoryExpression(source: string): StoryExpressionToken[] {
+    return tokenize(source, []);
+}
 
 /** Multi-character operators first - otherwise `>=` tokenizes as `>` then `=`. */
 const OPERATORS = ["==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">", "!"] as const;
@@ -544,10 +556,12 @@ class ExpressionParser {
             return { kind: "var", target, name };
         }
 
-        // Keywords first: `true`/`false`/`null` are identifiers to the tokenizer and literals here.
+        // Keywords first: `true`/`false`/`null` (and the Chinese `真`/`假`) are identifiers to the tokenizer
+        // and literals here.
         const lowered = name.toLowerCase();
-        if (lowered === "true" || lowered === "false") {
-            return { kind: "literal", value: lowered === "true" };
+        const booleanWord = parseStoryBooleanWord(name);
+        if (booleanWord !== undefined) {
+            return { kind: "literal", value: booleanWord };
         }
         if (lowered === "null") {
             return { kind: "literal", value: null };
@@ -759,7 +773,11 @@ export function parseStoryExpression(source: string, scope: StoryExpressionScope
         };
     }
     const tokens = tokenize(source, issues);
-    const ast = new ExpressionParser(source, tokens, scope, issues).parse();
+    const invalidToken = issues.length > 0;
+    const parsed = new ExpressionParser(source, tokens, scope, issues).parse();
+    // Tokenization may skip an unrecognised character. Keep diagnostics, but do not let the
+    // resulting tree evaluate as a different expression from the one the author wrote.
+    const ast: StoryExpr = invalidToken ? { kind: "invalid", source } : parsed;
     // After the tree exists, not during: `AppTag == "Demo"` is only a comparison once both operands
     // and the operator have been read, and this is the one check here that is about a pair of nodes
     // rather than about a token. The span is the whole source - the name's own offsets are gone by
@@ -785,7 +803,7 @@ export function formatStoryExpressionName(name: string): string {
     // `AppTag` sits with the three literal keywords: a variable that happens to carry the name would
     // re-lex as the build-variant constant if it were printed bare, so the printer quotes it - which
     // is the spelling that still reaches the variable.
-    const keyword = lowered === "true" || lowered === "false" || lowered === "null"
+    const keyword = parseStoryBooleanWord(name) !== undefined || lowered === "null"
         || lowered === APP_TAG_EXPR_KEYWORD.toLowerCase();
     // A dot never passes isIdentifierPart, so a dotted name (which would re-parse as a scope prefix)
     // is quoted by the same test.

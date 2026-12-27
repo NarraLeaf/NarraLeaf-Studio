@@ -22,6 +22,8 @@ import {
     resolveContainerAppearanceTransitions,
     resolveContainerRectangleLike,
     resolveImageAppearanceTransitions,
+    resolveAppearanceDisplayableOpacity,
+    resolveImageDisplayableOpacityKeys,
     resolveImageRectangleLike,
 } from "./AppearanceResolver";
 
@@ -411,8 +413,8 @@ describe("gradient fill through appearance variants", () => {
 });
 
 /**
- * `fillOpacity` is the one key an image fill does not own: for an image it is animated as the
- * Displayable's own opacity, so the resolver skips it. A gradient's fill opacity is a fill alpha in
+ * `fillOpacity` is the one key an image fill shares: in a state it is animated as the Displayable's
+ * own opacity, so the resolver leaves the picture at full strength there. A gradient's fill opacity is a fill alpha in
  * exactly the way a colour's is, so the gate is "not image" - reading it as "is colour" would drop
  * an authored gradient opacity on the floor.
  */
@@ -457,14 +459,40 @@ describe("fill opacity is a fill alpha for every fill but an image", () => {
         expect(resolved.fillOpacity).toBe(0.4);
     });
 
-    it("still withholds it from an image fill", () => {
-        const appearance = withFillOpacity("image", 0.4);
+    it("draws an image fill at the opacity set on its default look, not the one the element was made with", () => {
+        const appearance = withFillOpacity("image", 0.7);
+        const element = imageElement(appearance, "image");
+        element.props = { ...element.props, fillOpacity: 0.3 };
+        const ctx = { signals: DEFAULT_SYSTEM_INTERACTION_SIGNALS };
 
-        const resolved = resolveImageRectangleLike(imageElement(appearance, "image"), appearance, {
-            signals: DEFAULT_SYSTEM_INTERACTION_SIGNALS,
-        });
+        expect(resolveImageRectangleLike(element, appearance, ctx).fillOpacity).toBe(0.7);
+        expect(resolveAppearanceDisplayableOpacity(appearance, {
+            ...ctx,
+            displayableOpacityKeys: resolveImageDisplayableOpacityKeys(element, appearance, ctx),
+        })).toBeNull();
+    });
 
-        expect(resolved.fillOpacity).toBe(1);
+    it("leaves an image fill at full strength in a state whose fill opacity is the Displayable's", () => {
+        const resting = withFillOpacity("image", 0.7);
+        const appearance: AppearanceModel = {
+            ...resting,
+            variants: resting.variants.map(variant => ({
+                ...variant,
+                propertyGroups: variant.propertyGroups.map(group =>
+                    group.key === "fillOpacity"
+                        ? { ...group, rows: [...group.rows, { conditions: { hovered: true }, value: 0.4 }] }
+                        : group
+                ),
+            })),
+        };
+        const element = imageElement(appearance, "image");
+        const ctx = { signals: { ...DEFAULT_SYSTEM_INTERACTION_SIGNALS, hovered: true } };
+
+        expect(resolveImageRectangleLike(element, appearance, ctx).fillOpacity).toBe(1);
+        expect(resolveAppearanceDisplayableOpacity(appearance, {
+            ...ctx,
+            displayableOpacityKeys: resolveImageDisplayableOpacityKeys(element, appearance, ctx),
+        })).toBe(0.4);
     });
 
     it("keeps a fill opacity transition for a gradient and drops it for an image", () => {

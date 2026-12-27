@@ -16,7 +16,7 @@ import { useFloatingLayer } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
 import { listSceneDisplayableTargets, type SceneDisplayableRef } from "../../story-motion/storyMotionPreviewTarget";
 
-const FIELD_LABEL_CLASS = "block text-xs font-medium text-fg-muted mb-1";
+const FIELD_LABEL_CLASS = "block text-2xs text-fg-muted mb-1";
 /** The rows of a target or layer list, for the floating layer's keyboard walk. */
 export const STAGE_OPTION_SELECTOR = "[role=\"option\"]";
 
@@ -192,7 +192,7 @@ export function DisplayableTargetField(props: {
                 ref={triggerRef}
                 type="button"
                 aria-expanded={open}
-                className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-surface-raised px-3 text-left text-sm text-fg-muted transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60"
+                className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-surface-raised px-3 text-left text-sm text-fg-muted transition-colors hover:border-primary/40 focus-visible:outline-none"
                 onClick={() => setOpen(current => !current)}
             >
                 {name ? (
@@ -211,7 +211,7 @@ export function DisplayableTargetField(props: {
                         )}
                     </>
                 ) : (
-                    <span className="truncate italic text-fg-subtle">{t("story.targetField.placeholder")}</span>
+                    <span className="truncate text-fg-subtle">{t("story.targetField.placeholder")}</span>
                 )}
                 <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-fg-subtle" />
             </button>

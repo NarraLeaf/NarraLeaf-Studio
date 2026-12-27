@@ -21,6 +21,7 @@ import { createStorySceneEditorTab } from "../../modules/story/scene-editor/open
 import { createBlueprintEntryEditorTab } from "../../modules/blueprint-lite/openBlueprintEditorTab";
 import { blueprintOwnerOpenTarget } from "../../modules/search/blueprintJumpTarget";
 import { createSurfaceEditorTab } from "../../modules/ui-editor/UISurfacesPanel";
+import { showUiSurfaceEditorTab } from "../../modules/ui-editor/openUiSurfaceEditorTab";
 import { openAssetPreviewTabsInEditor } from "../../modules/assets/dnd/openDraggedAssetsInEditor";
 import { groupPath } from "../../modules/assets/browser/assetBrowserModel";
 import { blueprintPlaceDetails, distinguishQuickOpenDetails, type QuickOpenPlacedRow } from "./quickOpenPlaces";
@@ -164,7 +165,7 @@ export function collectQuickOpenEntries(ctx: WorkspaceContext): QuickOpenEntry[]
                 title: surface.name,
                 icon: <PanelsTopLeft className="h-4 w-4" />,
                 open: () => {
-                    uiService.editor.open(createSurfaceEditorTab(surface));
+                    showUiSurfaceEditorTab(createSurfaceEditorTab(surface), tab => uiService.editor.open(tab));
                 },
             }, [undefined, surfaceKind]);
         }

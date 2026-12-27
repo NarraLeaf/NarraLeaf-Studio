@@ -126,6 +126,18 @@
     "extra.emptyVoice": {
       "sourceText": "No voice lines unlocked yet."
     },
+    "extra.musicAnnotation": {
+      "sourceText": "Track notes"
+    },
+    "extra.musicBack": {
+      "sourceText": "Back to tracks"
+    },
+    "extra.musicLyrics": {
+      "sourceText": "Lyrics"
+    },
+    "extra.musicNowPlaying": {
+      "sourceText": "Now playing"
+    },
     "extra.progress": {
       "sourceText": "{unlocked} / {total}"
     },
@@ -215,6 +227,9 @@
     },
     "slot.empty": {
       "sourceText": "No Data"
+    },
+    "slot.noLine": {
+      "sourceText": "No line"
     },
     "splash.disclaimer": {
       "sourceText": "This is a work of fiction.\nAny resemblance to actual persons, living or dead, or to actual events is purely coincidental."

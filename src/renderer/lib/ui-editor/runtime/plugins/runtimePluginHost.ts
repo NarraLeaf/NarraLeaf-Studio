@@ -121,6 +121,7 @@ export type RuntimePluginAssetsBackend = {
 
 export type RuntimePluginSidecarBackend = {
     available(ownerPluginId: string, sidecarId: string): boolean;
+    status(ownerPluginId: string, sidecarId: string): { available: boolean; reason?: string };
     request(ownerPluginId: string, sidecarId: string, method: string, params?: unknown): Promise<unknown>;
     notify(ownerPluginId: string, sidecarId: string, method: string, params?: unknown): void;
     start(ownerPluginId: string, sidecarId: string): Promise<void>;

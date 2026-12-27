@@ -24,24 +24,71 @@ export const actions = {
         productionBuild: "生产构建…",
         // 和「生产构建」并列，因为它们是同一类事：产出一个文件而不是把什么跑起来。
         exportPatch: "导出补丁…",
+        // 打开整理对话框：把 Studio 逐项进行的整理一次运行到整个项目。
+        cleanup: "整理项目…",
         runAs: "运行为",
             runWithDlc: "带 DLC 运行",
             dlcCount: "{active} / {total}",
+        // 开发模式运行时显示哪种语言，取代玩家保存的语言与系统语言。仅在项目有两种及以上语言时出现。
+        language: "语言",
+        languageDetail: "开发模式运行时使用的语言",
+        // 默认项：游戏按面向玩家时的方式决定语言。
+        languageAuto: "自动",
+        languageRemoved: "「{name}」已从项目中移除，开发模式语言已改为「自动」",
+        languageMissingRun: "开发模式语言「{code}」不在本项目的语言中。请在运行菜单的「语言」中重新选择",
         // 预览是否按受保护构建的方式存放内容。仅在项目开启资产保护时出现，且默认关闭。
         previewAsShipped: "生产预览",
         previewAsShippedDetail: "预览按玩家收到的受保护形式运行，启动更慢",
         // 同一个选择在 Run 按钮上的写法，避免封库的预览被当成普通预览。
         asShipped: "生产环境",
-        // 清除一次运行留下的存档与持久化数据，用于游戏自身让该状态出错、启动即崩溃时。开发模式与预览各存各的，
+        // 清除一次运行留下的存档与持久变量，用于游戏自身让该状态出错、启动即崩溃时。开发模式与预览各存各的，
         // 子菜单只重置其中一个，不影响另一个。
         resetData: "重置玩家数据",
         // 正在运行的那个模式对应的行，置灰:在运行进程之下重置会与它的下一次写入发生竞争。
         resetWhileRunning: "停止后可重置其数据",
         resetDevModeConfirm: "重置开发模式的玩家数据",
         resetPreviewConfirm: "重置预览的玩家数据",
-        resetDetail: "该项目的所有存档与持久化数据将被清除",
+        resetDetail: "该项目的所有存档与持久变量的值将被清除",
+        flushFailed: "界面的最新修改未能保存，开发模式运行的是上次保存的版本",
         resetDone: "玩家数据已重置",
         resetFailed: "无法重置玩家数据",
+    },
+    // 整理对话框。每一项都是 Studio 已有的逐项操作，这里对整个项目运行一次。
+    cleanup: {
+        title: "整理项目",
+        scanning: "正在检查项目",
+        scanFailed: "无法检查项目：{message}",
+        task: {
+            projectCache: "清除项目缓存",
+            unusedAssets: "删除未使用的资产",
+            danglingNodes: "删除未连线的蓝图节点",
+            orphanComments: "删除失效批注",
+            orphanTranslations: "删除孤立译文",
+        },
+        amount: {
+            assets: { other: "{count} 个资产" },
+            nodes: { other: "{count} 个节点" },
+            comments: { other: "{count} 条批注" },
+            translations: { other: "{count} 条译文" },
+        },
+        nothing: "无需处理",
+        cacheBusy: "构建或预览正在使用",
+        assetsUnverified: "部分资产无法判断是否被使用",
+        assetsInDoubt: "蓝图会在游戏运行时选取以下类型的资产，请仅勾选确认不再使用的",
+        storyUnreadable: "故事“{story}”无法读取",
+        noUndo: "无法撤销",
+        run: "整理",
+        failed: "整理未完成：{message}",
+        done: {
+            title: "项目整理完成：{summary}",
+            nothing: "项目整理完成，无需更改",
+            separator: "，",
+            projectCache: "清除 {size} 缓存",
+            unusedAssets: "删除 {count} 个资产",
+            danglingNodes: "删除 {count} 个节点",
+            orphanComments: "删除 {count} 条批注",
+            orphanTranslations: "删除 {count} 条译文",
+        },
     },
     file: {
         label: "文件",
@@ -76,6 +123,10 @@ export const actions = {
         welcome: {
             label: "打开欢迎页",
             tooltip: "打开欢迎界面",
+        },
+        tutorial: {
+            label: "打开新手引导",
+            tooltip: "一步一步了解基础操作",
         },
         about: {
             label: "关于",

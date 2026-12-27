@@ -22,8 +22,6 @@ import type {
     VcsServerProjectHistoryPage,
     VcsServerRevision,
 } from "@shared/types/vcs";
-import { ProjectDiscussion } from "./ProjectDiscussion";
-import { ProjectLiveSessions } from "./ServerLiveSessions";
 import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
 
 /**
@@ -62,14 +60,6 @@ export interface ServerProjectDetailProps {
      * its id is drawn under its name (`revisionAuthorLabel`).
      */
     account?: VcsServerAccount | null;
-    /**
-     * Where this machine keeps this project, or null when it has never had it.
-     *
-     * Read by the live sessions below, which is the one thing here that acts on it: joining a
-     * room means opening the project, and a machine without it has to fetch one first. The list
-     * is what knows this, for the reason it knows it for the Open control beside the title.
-     */
-    localPath: string | null;
     /** Whether this server answers what it knows about one project. */
     canDetail: boolean;
     /** Whether this server answers a project's revisions. */
@@ -82,7 +72,11 @@ export interface ServerProjectDetailProps {
      * should not have to go back to the list to fetch it.
      */
     action: React.ReactNode;
-    onBack: () => void;
+    /**
+     * The way back to the list it was opened from, or nothing where it was not opened from
+     * one: drawn in a dialog over the home list, the dialog's own close is the way out.
+     */
+    onBack?: () => void;
     /**
      * Take this project off the server's list, or nothing where there is no such route.
      *
@@ -108,7 +102,6 @@ export function ServerProjectDetailView({
     project,
     server,
     account = null,
-    localPath,
     canDetail,
     canHistory,
     action,
@@ -191,6 +184,8 @@ export function ServerProjectDetailView({
             : {}),
     };
     const file = detail?.file ?? null;
+    /** What the team calls it; where nobody has said, the title inside the project. */
+    const title = known.title ?? project.title ?? (file?.readable ? file.title : undefined) ?? known.name;
     /**
      * The server has nothing inside this project to report.
      *
@@ -239,20 +234,22 @@ export function ServerProjectDetailView({
                 came from, not a screen of its own, and the way back out of it has to be
                 where it was left however far down the versions somebody has read. */}
             <div className="shrink-0">
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={onBack}
-                    data-project-action="back"
-                    className="-ml-2 mb-2"
-                >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    {t("launcher.servers.detail.back")}
-                </Button>
+                {onBack !== undefined && (
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={onBack}
+                        data-project-action="back"
+                        className="-ml-2 mb-2"
+                    >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        {t("launcher.servers.detail.back")}
+                    </Button>
+                )}
 
                 <div className="mb-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                        <h3 className="truncate text-sm text-fg">{known.name}</h3>
+                        <h3 className="truncate text-sm text-fg">{title}</h3>
                         {known.description !== "" && (
                             <p className="mt-0.5 text-xs text-fg-muted">{known.description}</p>
                         )}
@@ -269,7 +266,7 @@ export function ServerProjectDetailView({
                                 }}
                                 data-project-action="more"
                                 data-tip={t("launcher.servers.detail.more")}
-                                aria-label={t("launcher.servers.detail.moreNamed", { name: known.name })}
+                                aria-label={t("launcher.servers.detail.moreNamed", { name: title })}
                             >
                                 <MoreVertical className="h-4 w-4" />
                             </IconButton>
@@ -284,7 +281,7 @@ export function ServerProjectDetailView({
 
             {forgetting && onForget !== undefined && (
                 <ForgetProjectDialog
-                    name={known.name}
+                    name={title}
                     server={server}
                     onForget={onForget}
                     onClose={() => setForgetting(false)}
@@ -324,21 +321,6 @@ export function ServerProjectDetailView({
                     where the line above has not already said it: on a project the server has
                     not read, the versions are missing for the reason already on screen, and
                     a panel that gives one absence two sentences is a panel nobody finishes. */}
-                {/* What people have said about this project. Drawn only where the server
-                    holds a session and offers conversations, which is what the component
-                    itself checks: a deployment that does not is a page with no such
-                    section rather than one with an empty one. */}
-                {/* Above the conversation, because it is happening now and a note is not.
-                    Drawn only where the server offers rooms and there is one open - see
-                    `ServerLiveSessions` for why joining is here rather than in the editor. */}
-                <ProjectLiveSessions
-                    remoteOrigin={remoteOrigin}
-                    project={known}
-                    localPath={localPath}
-                />
-
-                <ProjectDiscussion remoteOrigin={remoteOrigin} projectId={known.id} />
-
                 {versionsUnavailable && !fileUnread && !empty && (
                     <section className="mt-4" data-project-versions-unavailable>
                         <FieldLabel as="div">{t("launcher.servers.detail.versions")}</FieldLabel>
@@ -467,10 +449,7 @@ function Facts({
 
     return (
         <div className="mt-2 space-y-1">
-            {readable?.title !== undefined && readable.title !== project.name && (
-                <Fact label={t("launcher.servers.detail.title")}>{readable.title}</Fact>
-            )}
-            {project.createdBy !== undefined && (
+                        {project.createdBy !== undefined && (
                 <Fact label={t("launcher.servers.detail.createdBy")}>{project.createdBy}</Fact>
             )}
             {/* Zero is what a server too old to say sends, and it is not a date. */}

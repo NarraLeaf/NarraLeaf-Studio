@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installVirtualLayoutStub } from "@/lib/utils/virtualLayoutTestStub";
@@ -21,6 +21,8 @@ const updateUnit = vi.fn();
 const showError = vi.fn();
 /** The languages the project lists; a case removes one to act out a removal from elsewhere. */
 let listedLocales = [{ code: "ja", displayName: "Japanese" }];
+/** The table's own subscription to the language document, so a case can hand it an edited one. */
+const documentListeners = new Set<(event: { locale: string; document: LocalizationDocument }) => void>();
 /** What the project's manifest subscribers are, so a case can announce a changed manifest. */
 const manifestListeners = new Set<() => void>();
 /** Keybindings the tab registered, so a test can fire one without a live KeybindingService. */
@@ -78,7 +80,10 @@ const services = {
         extractRows: () => ROWS,
         getConfiguration: () => ({ locales: listedLocales }),
         loadDocument: () => Promise.resolve(document_),
-        onDocumentChanged: () => () => undefined,
+        onDocumentChanged: (listener: (event: { locale: string; document: LocalizationDocument }) => void) => {
+            documentListeners.add(listener);
+            return () => documentListeners.delete(listener);
+        },
         getKeysIfLoaded: () => null,
         loadKeys: () => Promise.resolve(null),
         onKeysChanged: () => () => undefined,
@@ -167,6 +172,30 @@ async function typeQuery(text: string) {
 }
 
 describe("LocalizationEditorTab on a long story", () => {
+    it("orders the top bar: work mode, scope and status, then exchange actions", async () => {
+        const { container } = await renderTab();
+        const toolbar = container.querySelector<HTMLElement>('[data-table-toolbar="localization"]')!;
+        const groups = [...toolbar.querySelectorAll<HTMLElement>("[data-table-toolbar-group]")];
+
+        expect(groups).toHaveLength(2);
+        const [modeGroup, filterGroup] = groups;
+        const controls = filterGroup.parentElement!;
+        const actions = controls.lastElementChild as HTMLElement;
+        expect(within(modeGroup).getByRole("button", { name: translate("workspace.localization.table.modeTranslate") })).toBeTruthy();
+
+        const selects = [...filterGroup.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+        expect(selects).toHaveLength(2);
+        expect(selects[0].getAttribute("aria-label")).toBe(translate("workspace.localization.table.storyLabel"));
+        expect(selects[1].textContent).toContain(`${translate("workspace.localization.table.filterAll")} (`);
+        // Fill each fixed slot rather than leaving blank space inside the wrapper between filters.
+        expect(selects.every(select => select.className.includes("w-full"))).toBe(true);
+
+        expect(modeGroup.compareDocumentPosition(filterGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(filterGroup.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(within(actions).getByRole("button", { name: translate("workspace.localization.exchange.exportMenu") })).toBeTruthy();
+        expect(within(actions).getByRole("button", { name: translate("workspace.localization.exchange.importMenu") })).toBeTruthy();
+    });
+
     it("draws a screenful of rows, not the story", async () => {
         await renderTab();
 
@@ -220,6 +249,37 @@ describe("LocalizationEditorTab on a long story", () => {
         });
 
         expect(updateUnit).toHaveBeenCalledWith("ja", "u-0", "Line 0.", { target: "訳文" });
+    });
+});
+
+describe("LocalizationEditorTab under a filter", () => {
+    it("keeps the row being typed into, whose state the first keystroke changes", async () => {
+        const { getByText, container } = await renderTab();
+        const pickFilter = async (label: RegExp) => {
+            const trigger = [...container.querySelectorAll<HTMLElement>("button, [role='combobox']")]
+                .find(node => /\(\d+\)/.test(node.textContent ?? ""))!;
+            await act(async () => trigger.click());
+            const option = [...window.document.querySelectorAll<HTMLElement>("[role='option']")].find(node => label.test(node.textContent ?? ""))!;
+            await act(async () => option.click());
+        };
+        await pickFilter(/^Untranslated/);
+        expect(getByText("Line 0.")).toBeTruthy();
+
+        await act(async () => window.document.querySelector("textarea")!.focus());
+        await act(async () => {
+            for (const listener of documentListeners) {
+                listener({
+                    locale: "ja",
+                    document: { locale: "ja", units: { "u-0": { source: "Line 0.", target: "訳", state: "translated" } } } as unknown as LocalizationDocument,
+                });
+            }
+        });
+        expect(getByText("Line 0.")).toBeTruthy();
+
+        // Choosing a filter is what sorts it out.
+        await pickFilter(/^All/);
+        await pickFilter(/^Untranslated/);
+        expect([...container.querySelectorAll("*")].some(node => node.textContent === "Line 0.")).toBe(false);
     });
 });
 

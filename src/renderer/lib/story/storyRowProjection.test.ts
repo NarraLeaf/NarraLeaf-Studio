@@ -190,6 +190,21 @@ describe("storyRowSentence — the sentence the editor shows", () => {
         expect(storyTextSegmentPlain(segment, { ...bare, appearanceName: () => null })).toBe("ab");
     });
 
+    it("shows an inline image by its alternative text, then its asset name, then a placeholder", () => {
+        const segment = {
+            textId: "t", role: "narration" as const, value: "ab",
+            rich: [{ text: "a" }, { image: { assetId: "img-star", alt: "star" } }, { text: "b" }],
+        };
+        expect(storyTextSegmentPlain(segment, bare)).toBe("astarb");
+        const unnamed = {
+            textId: "t", role: "narration" as const, value: "ab",
+            rich: [{ text: "a" }, { image: { assetId: "img-star" } }, { text: "b" }],
+        };
+        expect(storyTextSegmentPlain(unnamed, { ...bare, assetName: id => (id === "img-star" ? "Star icon" : null) }))
+            .toBe("aStar iconb");
+        expect(storyTextSegmentPlain(unnamed, bare)).toBe("aimageb");
+    });
+
     it("leads a container with its plain-language pill, not the raw control enum", () => {
         expect(storyRowSentence(control({ control: "repeat", times: 3 }), bare)).toBe("Repeat 3 times");
         expect(storyRowSentence(control({ control: "parallel", mode: "all" }), bare)).toBe("Parallel");
@@ -201,7 +216,7 @@ describe("storyRowSentence — the sentence the editor shows", () => {
     });
 
     it("shows an empty text row's placeholder, which is what the editor draws there", () => {
-        expect(storyRowSentence(narration(""), bare)).toBe("Double-click to enter narration");
+        expect(storyRowSentence(narration(""), bare)).toBe("Click to enter narration");
     });
 
     it("drops that placeholder for a read-only surface, which has no double-click to offer", () => {
@@ -561,5 +576,22 @@ describe("the subject line of a staging row, in zh", () => {
         expect(describeStoryBlock(camera, lookups)).toBe("变换 背景");
         i18nStore.setLocale("en");
         expect(describeStoryBlock(camera, lookups)).toBe("Transform Scene background");
+    });
+});
+
+describe("a row written into a file", () => {
+    const action = (payload: object): StoryBlock => ({ id: "row", kind: "action", parentId: null, childrenIds: [], payload } as unknown as StoryBlock);
+
+    it("names the page, the command and the switch, and never prints an id", () => {
+        const named: StoryRowLookups = { character: () => null, surfaceName: () => "Phone", customCommandName: () => "Shake", projectVariableName: () => "met" };
+        expect(describeStoryBlock(action({ action: "page", surfaceId: "4b645b59" }), named)).toContain("Phone");
+        expect(describeStoryBlock(action({ action: "page", surfaceId: "4b645b59" }), { character: () => null })).not.toContain("4b645b59");
+        expect(describeStoryBlock(action({ action: "customCommand", commandId: "c1", args: {} }), named)).toBe("Shake");
+        i18nStore.setLocale("zh");
+        try {
+            expect(describeStoryBlock(action({ action: "setVariable", target: { scope: "saved", variableId: "v" }, value: true }), named)).toBe("met = 真");
+        } finally {
+            i18nStore.setLocale("en");
+        }
     });
 });

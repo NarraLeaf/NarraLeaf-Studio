@@ -97,7 +97,7 @@ const noop = () => {};
 const actions = {
     hideMenu: noop, arrange: noop, align: noop, insertType: noop, paste: noop, copy: noop, cut: noop,
     duplicate: noop, delete: noop, selectAll: noop, renamePrimary: noop, setSelectedVisible: noop,
-    groupSelection: noop, ungroupSelection: noop, addSelectionToComponentLibrary: noop,
+    groupSelection: noop, autoLayoutSelection: noop, ungroupSelection: noop, addSelectionToComponentLibrary: noop,
     pasteIntoParent: noop, expandAllBranches: noop, collapseAllBranches: noop, insertChildInOutline: noop,
 };
 
@@ -129,6 +129,7 @@ describe("inserting into a component whose root holds no children", () => {
             widgetModules: [{ type: "nl.text", displayName: "Text" } as never],
             documentService: {} as never,
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             allowAddToComponentLibrary: false,
             actions,

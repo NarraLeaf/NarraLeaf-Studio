@@ -68,6 +68,12 @@ export function useWorkspacePlugins() {
                     return;
                 }
                 await handleResults(results);
+                // A plugin still setting up when the rest had loaded says how it ended when it does.
+                for (const result of results) {
+                    if (result.ok) {
+                        void result.late?.then(ended => (ended && !disposed ? handleResults([ended]) : undefined));
+                    }
+                }
             })
             .catch(error => {
                 const message = error instanceof Error ? error.message : String(error);

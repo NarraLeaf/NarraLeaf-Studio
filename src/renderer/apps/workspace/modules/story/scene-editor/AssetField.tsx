@@ -104,7 +104,7 @@ export function AssetField(props: {
             {previewUrl ? (
                 <button
                     type="button"
-                    className="group relative mb-2 block w-full overflow-hidden rounded-md border border-edge bg-surface focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70"
+                    className="group relative mb-2 block w-full overflow-hidden rounded-md border border-edge bg-surface focus-visible:outline-none"
                     onClick={() => setSelectorOpen(true)}
                     aria-label={t("storyInspector.asset.selectTitle", { label: props.label ?? "" })}
                 >
@@ -138,7 +138,7 @@ export function AssetField(props: {
                     onClick={() => setSelectorOpen(true)}
                 >
                     <Icon className={`h-3.5 w-3.5 shrink-0 ${selectedSet ? "text-primary" : "text-fg-subtle"}`} />
-                    <span className={["truncate", selectedAsset || selectedSet ? "" : "italic text-fg-subtle"].join(" ")}>{label}</span>
+                    <span className={["truncate", selectedAsset || selectedSet ? "" : "text-fg-subtle"].join(" ")}>{label}</span>
                 </button>
                 {props.compact ? null : (
                     <button

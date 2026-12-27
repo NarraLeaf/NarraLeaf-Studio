@@ -183,6 +183,21 @@ describe("BrandService identity for an author's own colour", () => {
     });
 });
 
+describe("BrandService edits a team server has not confirmed yet", () => {
+    it("builds a second edit to one colour on the one still on its way, so the server keeps both", async () => {
+        const { service } = await createHarness();
+        const color = service.createColor({ name: "Accent", value: "#111111" });
+        const ops: { op: string; color?: { name?: string; value: string } }[] = [];
+        service.setOperationSink({ handle: op => (ops.push(op as never), true) });
+
+        service.updateColor(color.id, { name: "Highlight" });
+        service.updateColor(color.id, { value: "#222222" });
+
+        expect(ops[1]).toMatchObject({ op: "update-brand-color", color: { name: "Highlight", value: "#222222" } });
+        expect(service.hasEditsInFlight([color.id], false)).toBe(true);
+    });
+});
+
 describe("BrandService mutations", () => {
     it("refuses to delete a seeded slot and deletes an author's colour", async () => {
         const { service } = await createHarness();
@@ -570,7 +585,7 @@ describe("BrandService font languages", () => {
 });
 
 describe("BrandService inside a live session", () => {
-    /** A sink that takes everything and remembers it - what `LiveSession` installs, minus the room. */
+    /** A sink that takes everything and remembers it - what a Team project installs, minus the server. */
     function sink(): { ops: LiveBrandOp[]; handle(op: LiveBrandOp): boolean } {
         const ops: LiveBrandOp[] = [];
         return {
@@ -615,13 +630,13 @@ describe("BrandService inside a live session", () => {
         service.setFontLocales("serif", ["ja"]);
         service.removeFont("serif");
 
-        // Each one states the stack it would have produced from the stack this window still holds -
-        // nothing lands here, so the second and third are not built on the first.
+        // Each one states the stack it would have produced from the stack still on its way: built from
+        // the stack this window holds - which has not moved - the third would have dropped "sans".
         expect(taken.ops.map(op => op.op)).toEqual(["set-brand-fonts", "set-brand-fonts", "set-brand-fonts"]);
         expect(taken.ops.map(op => (op.op === "set-brand-fonts" ? op.fonts : []))).toEqual([
             [{ assetId: "serif" }, { assetId: "sans" }],
-            [{ assetId: "serif", locales: ["ja"] }],
-            [],
+            [{ assetId: "serif", locales: ["ja"] }, { assetId: "sans" }],
+            [{ assetId: "sans" }],
         ]);
         // And the stack this window holds has not moved at all.
         expect(service.listFonts().map(font => font.assetId)).toEqual(["serif"]);

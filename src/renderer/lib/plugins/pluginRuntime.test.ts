@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { definePlugin, type PluginApp } from "@/plugin";
+import { definePlugin, type PluginApp, type PluginReference } from "@/plugin";
 import { createPluginApp, exposePluginModule, pluginEntryImportSpecifier, resolvePluginDefinition } from "./pluginRuntime";
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
 import { Workspace } from "@/lib/workspace/workspace";
@@ -8,6 +8,7 @@ import type { WorkspacePluginDescriptor } from "@shared/types/plugins";
 import type { UIWidgetModule } from "@/lib/ui-editor/widget-modules";
 import type { PluginWidgetModule } from "./pluginWidgetApi";
 import type { ActionDefinition, PanelDefinition } from "@/apps/workspace/registry/types";
+import { requestWorkspaceReferenceQuote } from "./workspaceReferenceBridge";
 
 describe("plugin runtime", () => {
     it("accepts default exported definePlugin definitions", () => {
@@ -98,6 +99,8 @@ describe("createPluginApp disposal", () => {
             unregisterAction: vi.fn(() => calls.push("unregisterAction")),
             registerActionGroup: vi.fn((_group: any) => calls.push("registerActionGroup")),
             unregisterActionGroup: vi.fn(() => calls.push("unregisterActionGroup")),
+            updateActions: vi.fn((_actions: any[]) => undefined),
+            updateActionGroups: vi.fn((_groups: any[]) => undefined),
             closeEditorTabInGroup: vi.fn(),
         };
         const panelDisposer = vi.fn(() => calls.push("panelDisposer"));
@@ -145,6 +148,59 @@ describe("createPluginApp disposal", () => {
 
     afterEach(() => {
         widgetModuleRegistry.unregister("test-plugin.widget");
+    });
+
+    it("offers an action by an expression, and has the window draw it again when a key it reads changes", async () => {
+        const { ctx, store, uiService } = createFakeContext();
+        const { app, dispose } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const onClick = (): void => undefined;
+        const focus = { area: "editor" } as never;
+
+        app.services.ui.actions.register({ id: "test-plugin.run", label: "Run", onClick, when: "focus.area == 'editor' && demo.ready" });
+        app.services.ui.actions.register({ id: "test-plugin.always", label: "Always", onClick });
+        app.services.ui.actions.registerGroup({
+            id: "test-plugin.menu",
+            label: "Menu",
+            items: [{ id: "test-plugin.more", label: "More", items: [{ id: "test-plugin.deep", label: "Deep", onClick, when: "!demo.ready" }] }],
+        });
+        app.services.ui.keybindings.register({ id: "test-plugin.key", key: "ctrl+k", handler: onClick, when: "demo.ready" });
+
+        const run = (store.registerAction.mock.calls as any[][])[0]![0];
+        const group = store.registerActionGroup.mock.calls[0]![0];
+        const key = (uiService.keybindings.register.mock.calls as any[][])[0]![0];
+        // What Studio's store was handed is the function it has always taken.
+        expect(run.when(focus)).toBe(false);
+        expect(group.items[0].items[0].when(focus)).toBe(true);
+        expect(key.when(focus)).toBe(false);
+
+        app.services.ui.context.set("demo.ready", true);
+        app.services.ui.context.set("demo.other", 1);
+        expect(run.when(focus)).toBe(true);
+        expect(run.when({ area: "left-panel" })).toBe(false);
+        expect(group.items[0].items[0].when(focus)).toBe(false);
+        expect(key.when(focus)).toBe(true);
+        // Once for the two sets, and only for what an expression offers.
+        await Promise.resolve();
+        expect(store.updateActions.mock.calls.map(call => call[0].map(action => action.id))).toEqual([["test-plugin.run"]]);
+        expect(store.updateActionGroups.mock.calls.map(call => call[0].map(group => group.id))).toEqual([["test-plugin.menu"]]);
+
+        // Setting a key to what it already holds draws nothing again.
+        app.services.ui.context.set("demo.ready", true);
+        await Promise.resolve();
+        expect(store.updateActions).toHaveBeenCalledTimes(1);
+
+        expect(() => app.services.ui.actions.register({ id: "test-plugin.bad", label: "Bad", onClick, when: "demo.ready =" }))
+            .toThrow(/`=` is written `==`/);
+        expect(() => app.services.ui.context.set("workspace.frozen", true)).toThrow(/Studio's own/);
+
+        // Nothing of an unloaded plugin is drawn again.
+        dispose();
+        store.updateActions.mockClear();
+        store.updateActionGroups.mockClear();
+        app.services.ui.context.set("demo.ready", false);
+        await Promise.resolve();
+        expect(store.updateActions).not.toHaveBeenCalled();
+        expect(store.updateActionGroups).not.toHaveBeenCalled();
     });
 
     it("reclaims panel, action, group, keybinding, widget, and dynamic-source registrations in reverse order", () => {
@@ -209,6 +265,22 @@ describe("createPluginApp disposal", () => {
 
         dispose();
         expect(storyActionDisposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("undoes a registration once, whether the plugin takes it back or the plugin goes", () => {
+        const { ctx, storyActionDisposer } = createFakeContext();
+        const { app, dispose } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const action = { id: "test-plugin.a", label: "A", createBlock: vi.fn() } as never;
+        for (let round = 0; round < 50; round += 1) {
+            void app.services.story.actions.register(action)();
+        }
+        const standing = app.services.story.actions.register(action);
+        expect(storyActionDisposer).toHaveBeenCalledTimes(50);
+        // Nothing is left of the fifty to be undone again, over whatever holds their id by now.
+        dispose();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
+        void standing();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
     });
 
     it("rejects blueprint node registrations not declared in manifest contributes", () => {
@@ -407,6 +479,36 @@ describe("createPluginApp disposal", () => {
 
         expect(() => dispose()).not.toThrow();
         expect(panelDisposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers null for the active reference when the host has no active editor", () => {
+        const { ctx } = createFakeContext();
+        const { app } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        expect(app.services.references.active()).toBeNull();
+        const stop = app.services.references.onActiveChange(() => undefined);
+        expect(() => stop()).not.toThrow();
+    });
+
+    it("hands a quoted workspace reference to the plugin and stops on cleanup", () => {
+        const { ctx } = createFakeContext();
+        const { app } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const reference: PluginReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            path: "story:story-1/scene:corridor/line:12",
+            storyId: "story-1",
+            sceneId: "corridor",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang.",
+        };
+        const seen: PluginReference[] = [];
+        const stop = app.services.references.onQuote(item => seen.push(item));
+        requestWorkspaceReferenceQuote(ctx, reference);
+        expect(seen).toEqual([reference]);
+        stop();
+        requestWorkspaceReferenceQuote(ctx, reference);
+        expect(seen).toHaveLength(1);
     });
 
     it("does not overwrite a widget replacement made after registration", () => {

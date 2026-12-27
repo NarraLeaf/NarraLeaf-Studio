@@ -100,6 +100,8 @@ const VARIANT_SCHEMA: PluginAgentJsonSchema = {
         thumbnail: { type: "string", description: `Optional smaller picture for grid cells. ${ASSET_REF}` },
         audio: { type: "string", description: `music: the track (required). voice: a loose clip instead of a voice unit. ${ASSET_REF}` },
         voiceUnit: { type: "string", description: "voice: the voice unit id - the line's text id. list {voiceUnits:true} shows them." },
+        lyrics: { type: "string", description: "music: lyrics shown with the track in the viewer; newlines are preserved. \"\" clears." },
+        annotation: { type: "string", description: "music: a short author's note about the track. \"\" clears." },
     },
     additionalProperties: false,
 };
@@ -231,7 +233,7 @@ function createResolver(app: PluginApp, store: GalleryStore): Resolver {
     };
 }
 
-type VariantInput = { name?: string; image?: string; thumbnail?: string; audio?: string; voiceUnit?: string };
+type VariantInput = { name?: string; image?: string; thumbnail?: string; audio?: string; voiceUnit?: string; lyrics?: string; annotation?: string };
 
 /** Build one variant for an entry of `kind`, refusing one that lacks what the kind is made of. */
 async function buildVariant(
@@ -256,6 +258,8 @@ async function buildVariant(
     }
     const durationSec = unit?.durationSec ?? (audio ? await resolve.measure(audio) : null);
     const fallbackName = unit?.text ? unit.text.slice(0, 60) : stripExtension((image ?? audio)?.name ?? "") || unit?.unitId || "";
+    const lyrics = typeof input.lyrics === "string" && input.lyrics.trim() ? input.lyrics : null;
+    const annotation = typeof input.annotation === "string" && input.annotation.trim() ? input.annotation : null;
     return {
         id: createVariantId(artworkId),
         name: input.name?.trim() || fallbackName,
@@ -265,6 +269,8 @@ async function buildVariant(
         ...(audio ? { audioAssetId: audio.id, audioAssetName: audio.name } : {}),
         ...(durationSec ? { durationSec } : {}),
         ...(unit ? { voiceUnitId: unit.unitId, lineText: unit.text } : {}),
+        ...(lyrics ? { lyrics } : {}),
+        ...(annotation ? { annotation } : {}),
     };
 }
 
@@ -299,6 +305,8 @@ function describeVariant(variant: GalleryVariant): Record<string, unknown> {
         ...(variant.durationSec ? { durationSec: Math.round(variant.durationSec * 10) / 10 } : {}),
         ...(variant.voiceUnitId ? { voiceUnit: variant.voiceUnitId } : {}),
         ...(variant.lineText ? { line: variant.lineText.slice(0, 80) } : {}),
+        ...(variant.lyrics ? { lyrics: variant.lyrics } : {}),
+        ...(variant.annotation ? { annotation: variant.annotation } : {}),
     };
 }
 
@@ -508,7 +516,7 @@ export function createGalleryAgentTools(app: PluginApp, store: GalleryStore): Pl
         title: "Edit gallery entries",
         description:
             "Edits existing entries in one undo step. Per entry (by `id` from narraleaf_gallery__list): any of name, description, group, hidden, scene, lockedImage (\"\" clears), "
-            + "cover (variant id; \"\" = the first), addVariants, removeVariants (variant ids), variants (edit by id: name, image, thumbnail, audio, voiceUnit), "
+            + "cover (variant id; \"\" = the first), addVariants, removeVariants (variant ids), variants (edit by id: name, image, thumbnail, audio, voiceUnit, lyrics, annotation; \"\" clears), "
             + "moveBefore (entry id; \"\" = to the end). Fields left out stay as they are. The kind cannot change: remove and add instead.",
         inputSchema: {
             type: "object",
@@ -627,6 +635,20 @@ export function createGalleryAgentTools(app: PluginApp, store: GalleryStore): Pl
                         variant.lineText = unit?.text ?? null;
                         if (unit?.durationSec) {
                             variant.durationSec = unit.durationSec;
+                        }
+                    }
+                    if (typeof patch.lyrics === "string") {
+                        if (patch.lyrics.trim()) {
+                            variant.lyrics = patch.lyrics;
+                        } else {
+                            delete variant.lyrics;
+                        }
+                    }
+                    if (typeof patch.annotation === "string") {
+                        if (patch.annotation.trim()) {
+                            variant.annotation = patch.annotation;
+                        } else {
+                            delete variant.annotation;
                         }
                     }
                 }

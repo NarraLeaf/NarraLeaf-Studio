@@ -14,7 +14,7 @@
  */
 
 /** Which build target a credential kind can sign. */
-export type SigningPlatform = "windows" | "macos" | "linux" | "android" | "ios";
+export type SigningPlatform = "windows" | "macos" | "linux" | "android" | "ios" | "player";
 
 export type SigningCredentialKind =
     | "windows-pfx"
@@ -24,7 +24,8 @@ export type SigningCredentialKind =
     | "macos-apple"
     | "android-keystore"
     | "ios-apple"
-    | "linux-gpg";
+    | "linux-gpg"
+    | "player-ed25519";
 
 type SigningCredentialBase = {
     /**
@@ -154,6 +155,26 @@ export type LinuxGpgCredential = SigningCredentialBase & {
     gpgPath?: string;
 };
 
+/**
+ * A NarraLeaf Player publisher key: an Ed25519 private key (PKCS#8 PEM) that signs `.nlgame`
+ * packages. Players pin the public half the first time they install a signed game and warn when a
+ * later package is signed by another key or not at all, so losing this key costs every installed
+ * copy a warning on the next update - which is why Studio writes a backup the author keeps when it
+ * generates one.
+ *
+ * The public key and fingerprint are derived from the file at import and stored as plain facts, so
+ * the UI can show the fingerprint without opening the key.
+ */
+export type PlayerPublisherCredential = SigningCredentialBase & {
+    kind: "player-ed25519";
+    /** Name of the copy inside this credential's material directory. */
+    keyFile: string;
+    /** Unpadded base64url of the raw 32-byte public key, as the package carries it. */
+    publicKey: string;
+    /** What players compare: `XXXX XXXX ...`, eight groups of four hex digits. */
+    fingerprint: string;
+};
+
 /** The redacted credential. This is what `list`, `get` and IPC return. */
 export type SigningCredential =
     | WindowsPfxCredential
@@ -163,7 +184,8 @@ export type SigningCredential =
     | MacosAppleCredential
     | AndroidKeystoreCredential
     | IosAppleCredential
-    | LinuxGpgCredential;
+    | LinuxGpgCredential
+    | PlayerPublisherCredential;
 
 /** The platform each kind can sign, so the UI can offer only the relevant ones. */
 export const SIGNING_CREDENTIAL_PLATFORM: Record<SigningCredentialKind, SigningPlatform> = {
@@ -175,6 +197,7 @@ export const SIGNING_CREDENTIAL_PLATFORM: Record<SigningCredentialKind, SigningP
     "android-keystore": "android",
     "ios-apple": "ios",
     "linux-gpg": "linux",
+    "player-ed25519": "player",
 };
 
 export const SIGNING_CREDENTIAL_KINDS: readonly SigningCredentialKind[] =
@@ -202,6 +225,7 @@ export const SIGNING_CREDENTIAL_MATERIAL_FIELDS: Record<SigningCredentialKind, r
     "android-keystore": ["file"],
     "ios-apple": ["p12File", "provisioningProfileFile"],
     "linux-gpg": [],
+    "player-ed25519": ["keyFile"],
 };
 
 /**
@@ -221,6 +245,8 @@ export const SIGNING_CREDENTIAL_METADATA_FIELDS: Record<SigningCredentialKind, r
     "android-keystore": ["alias"],
     "ios-apple": [],
     "linux-gpg": ["keyId", "gpgPath"],
+    // Derived from the key at import, never taken from the payload; see SigningVault.import.
+    "player-ed25519": ["publicKey", "fingerprint"],
 };
 
 /** Fields that are secret: sealed on import, never serialized in a credential. */
@@ -233,6 +259,7 @@ export const SIGNING_CREDENTIAL_SECRET_FIELDS: Record<SigningCredentialKind, rea
     "android-keystore": ["storePassword", "keyPassword"],
     "ios-apple": ["p12Password"],
     "linux-gpg": [],
+    "player-ed25519": [],
 };
 
 /**
@@ -313,7 +340,8 @@ export type SigningCredentialImport =
         keyPassword: string;
     }
     | { kind: "ios-apple"; label: string; p12File: string; provisioningProfileFile: string; p12Password: string }
-    | { kind: "linux-gpg"; label: string; keyId: string; gpgPath?: string };
+    | { kind: "linux-gpg"; label: string; keyId: string; gpgPath?: string }
+    | { kind: "player-ed25519"; label: string; keyFile: string };
 
 /** The notarization half of a macOS import: an absolute .p8 path, or nothing. */
 export type AppleNotarizationImport = {
@@ -350,7 +378,8 @@ export type ResolvedSigningMaterial =
         keyPassword: string | null;
     }
     | { kind: "ios-apple"; id: string; p12File: string; provisioningProfileFile: string; p12Password: string | null }
-    | { kind: "linux-gpg"; id: string; keyId: string; gpgPath?: string };
+    | { kind: "linux-gpg"; id: string; keyId: string; gpgPath?: string }
+    | { kind: "player-ed25519"; id: string; keyFile: string; publicKey: string; fingerprint: string };
 
 /**
  * The notarization half of a resolved macOS credential. `notaryKeyFile` is the

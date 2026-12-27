@@ -14,7 +14,7 @@
  * nothing expanded until the author asks.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
@@ -27,16 +27,10 @@ import type { StoryService } from "@/lib/workspace/services/story/StoryService";
 import type { UIGraphService } from "@/lib/workspace/services/ui-editor/UIGraphService";
 import { countDlcGraphReferences } from "@/lib/workspace/services/dlc/dlcReferences";
 import type { ProjectAppTag } from "@shared/types/appTag";
-import type { ProjectDlc } from "@shared/types/dlc";
+import { editedDlcId, type ProjectDlc } from "@shared/types/dlc";
 import { dlcArtifactFileName } from "@shared/utils/dlcDelivery";
 import { useWorkspace } from "../../../context";
-import {
-    ConfigClaimMark,
-    DLC_CLAIMS,
-    dlcDocumentFreezeScope,
-    useConfigClaim,
-    useConfigClaimHold,
-} from "../configLiveSession";
+import { dlcDocumentFreezeScope } from "../configFreezeScopes";
 import { SettingsGroup } from "../components/SettingsGroup";
 import type { ProjectSectionProps } from "./types";
 
@@ -50,9 +44,8 @@ const HEADER_WIDTH_CLAMP = "min-w-0 [&>button]:min-w-0 [&>button>span]:min-w-0";
 export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
     const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
-    // Scoped, so a live session leaves this list live: every gesture on it is an operation the
-    // session carries. The scope is the file `DlcService` writes, and it is the same predicate the
-    // write boundary asks - see `configLiveSession`.
+    // Scoped to the file `DlcService` writes, which is the same predicate the write boundary asks -
+    // see `configFreezeScopes`.
     const freeze = useFreezeGuard(dlcDocumentFreezeScope());
 
     const services = useMemo(() => {
@@ -96,23 +89,6 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
     );
 
     /**
-     * How many stories each DLC carries - the number the delete confirmation is about.
-     *
-     * Read off the library index, which the story service already holds: a story states which DLC it
-     * belongs to on its index entry, so this is a walk of a list the panel has rather than a read of
-     * every document.
-     */
-    const storyCounts = useMemo(() => {
-        const counts: Record<string, number> = {};
-        for (const story of services?.story.listStories() ?? []) {
-            if (story.dlcId) {
-                counts[story.dlcId] = (counts[story.dlcId] ?? 0) + 1;
-            }
-        }
-        return counts;
-    }, [services, dlcs]);
-
-    /**
      * Whether anything in the project names this DLC: a story marked for it, or a graph node that
      * picks it. Asked when an id change is committed rather than kept up to date, because a graph
      * edited in another tab changes the answer and this panel does not watch graphs.
@@ -142,6 +118,8 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
         return openIds.filter(id => known.has(id));
     }, [dlcs, openIds]);
 
+    const dlcIds = useMemo(() => dlcs.map(dlc => dlc.id), [dlcs]);
+
     const addDlc = useCallback(() => {
         // The same name every time on purpose - the service numbers it, so pressing Add twice gives
         // two DLC an author can tell apart rather than two rows reading "New DLC".
@@ -155,17 +133,18 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
         if (!services) {
             return;
         }
+        const storyCount = services.story.listStories().filter(story => story.dlcId === dlc.id).length;
         const confirmed = await uiService?.showDestructiveConfirm(
             t("project.dlc.deleteConfirm", { name: dlc.name }),
             // The honest consequence: nothing marked for this DLC is rewritten, so those stories are
             // carried by the base build from now on.
-            tn("project.dlc.deleteDetail", storyCounts[dlc.id] ?? 0),
+            tn("project.dlc.deleteDetail", storyCount),
             t("project.dlc.delete"),
         );
         if (confirmed) {
             services.dlc.delete(dlc.id);
         }
-    }, [services, storyCounts, t, tn, uiService]);
+    }, [services, t, tn, uiService]);
 
     return (
         <SettingsGroup
@@ -195,6 +174,7 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
                         <DlcItem
                             key={dlc.id}
                             dlc={dlc}
+                            ids={dlcIds}
                             service={services?.dlc ?? null}
                             uiService={uiService}
                             variantOptions={variantOptions}
@@ -212,6 +192,7 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
 /** One DLC: its name on the collapsed row, its three fields behind the disclosure. */
 function DlcItem({
     dlc,
+    ids,
     service,
     uiService,
     variantOptions,
@@ -220,6 +201,8 @@ function DlcItem({
     onDelete,
 }: {
     dlc: ProjectDlc;
+    /** Every DLC's id, this one's included: what an id typed here is kept clear of. */
+    ids: readonly string[];
     service: DlcService | null;
     uiService: ProjectSectionProps["uiService"];
     variantOptions: readonly SelectOption[];
@@ -235,23 +218,6 @@ function DlcItem({
     const { t } = useTranslation();
     const freeze = useFreezeGuard(dlcDocumentFreezeScope());
     const frozen = freeze.writes(!service);
-    /**
-     * The field somebody is inside, which is what a claim is held for.
-     *
-     * One piece of state for the row rather than one per box: the caret is in at most one of
-     * them, and what a claim says is that somebody is inside this DLC rather than which of its
-     * fields they are in.
-     */
-    const [focused, setFocused] = useState(false);
-    useConfigClaimHold(DLC_CLAIMS, focused ? dlc.id : null);
-    const heldBy = useConfigClaim(DLC_CLAIMS, dlc.id);
-    // Read-only rather than disabled, with the character panel and the translation table: a row
-    // somebody else is inside is still one this author is here to read.
-    const readOnly = heldBy !== null;
-    const claimed = {
-        readOnly,
-        "data-tip": heldBy === null ? undefined : t("project.live.entryClaimed", { name: heldBy }),
-    };
 
     return (
         <AccordionItem
@@ -267,7 +233,6 @@ function DlcItem({
             title={
                 <span className="flex min-w-0 items-center gap-2">
                     <span className="min-w-0 flex-1 truncate text-fg">{dlc.name}</span>
-                    {heldBy === null ? null : <ConfigClaimMark account={heldBy} />}
                 </span>
             }
         >
@@ -291,27 +256,19 @@ function DlcItem({
                         label={t("project.dlc.nameTitle")}
                         handle={`${dlc.id}:name`}
                         onCommit={name => service?.rename(dlc.id, name)}
-                        onFocusChange={setFocused}
-                        {...claimed}
                     />
                 </Field>
 
                 <Field label={t("project.dlc.idTitle")}>
                     <IdInput
                         dlc={dlc}
+                        ids={ids}
                         service={service}
                         uiService={uiService}
                         inUse={inUse}
                         onIdChanged={onIdChanged}
                         disabled={frozen.disabled}
-                        onFocusChange={setFocused}
-                        {...claimed}
                     />
-                    {/* Under the id rather than under the name: it is what the id produces, and an
-                        author reading it is checking the id they just typed. */}
-                    <span className="text-2xs text-fg-subtle">
-                        {t("project.dlc.idFile", { file: dlcArtifactFileName(dlc.id) })}
-                    </span>
                 </Field>
 
                 <Field label={t("project.dlc.attachTitle")}>
@@ -324,18 +281,20 @@ function DlcItem({
                         options={[...variantOptions]}
                         value={dlc.attachTo}
                         onChange={value => service?.setAttachTo(dlc.id, String(value))}
-                        disabled={frozen.disabled || readOnly}
+                        disabled={frozen.disabled}
                         ariaLabel={t("project.dlc.attachTitle")}
                     />
                 </Field>
 
+                {/* The variants' Delete, above on this page: quiet on the row, and the red is the
+                    confirmation's. */}
                 <div className="flex justify-end">
                     <Button
                         size="sm"
-                        variant="danger"
+                        variant="ghost"
                         onClick={onDelete}
                         {...frozen}
-                        disabled={frozen.disabled || readOnly}
+                        className="px-1.5 hover:text-danger"
                     >
                         {t("project.dlc.delete")}
                     </Button>
@@ -357,34 +316,34 @@ function DlcItem({
  */
 function IdInput({
     dlc,
+    ids,
     service,
     uiService,
     inUse,
     onIdChanged,
     disabled,
-    readOnly,
-    onFocusChange,
-    "data-tip": tip,
 }: {
     dlc: ProjectDlc;
+    ids: readonly string[];
     service: DlcService | null;
     uiService: ProjectSectionProps["uiService"];
     inUse: (id: string) => boolean;
     onIdChanged: (from: string, to: string) => void;
     disabled: boolean;
-    /** True while somebody else is inside this row. See `configLiveSession`. */
-    readOnly?: boolean;
-    onFocusChange?: (focused: boolean) => void;
-    "data-tip"?: string;
 }) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState(dlc.id);
+    const abandoning = useRef(false);
 
     useEffect(() => {
         setDraft(dlc.id);
     }, [dlc.id]);
 
     const commit = useCallback(async () => {
+        if (abandoning.current) {
+            abandoning.current = false;
+            return;
+        }
         const next = draft.trim();
         if (!next || next === dlc.id || !service) {
             setDraft(dlc.id);
@@ -409,27 +368,39 @@ function IdInput({
     }, [dlc.id, draft, inUse, onIdChanged, service, t, uiService]);
 
     return (
-        <Input
-            size="sm"
-            value={draft}
-            disabled={disabled}
-            readOnly={readOnly}
-            data-tip={tip}
-            aria-label={t("project.dlc.idTitle")}
-            className="w-full min-w-0"
-            data-dlc-field={`${dlc.id}:id`}
-            onChange={event => setDraft(event.target.value)}
-            onFocus={() => onFocusChange?.(true)}
-            onBlur={() => {
-                onFocusChange?.(false);
-                void commit();
-            }}
-            onKeyDown={event => {
-                if (event.key === "Enter") {
-                    event.currentTarget.blur();
-                }
-            }}
-        />
+        <>
+            <Input
+                size="sm"
+                value={draft}
+                disabled={disabled}
+                aria-label={t("project.dlc.idTitle")}
+                className="w-full min-w-0"
+                data-dlc-field={`${dlc.id}:id`}
+                onChange={event => setDraft(event.target.value)}
+                onFocus={() => {
+                    abandoning.current = false;
+                }}
+                onBlur={() => {
+                    void commit();
+                }}
+                onKeyDown={event => {
+                    if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                        abandoning.current = true;
+                        setDraft(dlc.id);
+                        event.currentTarget.blur();
+                    }
+                }}
+            />
+            {/* Under the id rather than under the name: it is what the id produces. It follows the
+                field while it is typed in, by the rule the commit applies, because an author reading
+                it is checking the id they are typing - and what they type is not always the file
+                they get. */}
+            <span className="text-2xs text-fg-subtle">
+                {t("project.dlc.idFile", { file: dlcArtifactFileName(editedDlcId(ids, dlc.id, draft)) })}
+            </span>
+        </>
     );
 }
 
@@ -442,7 +413,7 @@ function Field({
 }) {
     return (
         <div className="grid min-w-0 gap-1 [&>*]:min-w-0">
-            <span className="min-w-0 truncate text-2xs font-medium text-fg-muted">{label}</span>
+            <span className="min-w-0 truncate text-2xs text-fg-muted">{label}</span>
             {children}
         </div>
     );
@@ -461,9 +432,6 @@ function CommittedInput({
     label,
     handle,
     onCommit,
-    readOnly,
-    onFocusChange,
-    "data-tip": tip,
 }: {
     value: string;
     disabled: boolean;
@@ -471,18 +439,19 @@ function CommittedInput({
     /** `<dlcId>:name` - what verification finds this field by. */
     handle: string;
     onCommit: (value: string) => void;
-    /** True while somebody else is inside this row. See `configLiveSession`. */
-    readOnly?: boolean;
-    onFocusChange?: (focused: boolean) => void;
-    "data-tip"?: string;
 }) {
     const [draft, setDraft] = useState(value);
+    const abandoning = useRef(false);
 
     useEffect(() => {
         setDraft(value);
     }, [value]);
 
     const commit = useCallback(() => {
+        if (abandoning.current) {
+            abandoning.current = false;
+            return;
+        }
         const next = draft.trim();
         if (next && next !== value) {
             onCommit(next);
@@ -496,19 +465,22 @@ function CommittedInput({
             size="sm"
             value={draft}
             disabled={disabled}
-            readOnly={readOnly}
-            data-tip={tip}
             aria-label={label}
             className="w-full min-w-0"
             data-dlc-field={handle}
             onChange={event => setDraft(event.target.value)}
-            onFocus={() => onFocusChange?.(true)}
+            onFocus={() => {
+                abandoning.current = false;
+            }}
             onBlur={() => {
-                onFocusChange?.(false);
                 commit();
             }}
             onKeyDown={event => {
                 if (event.key === "Enter") {
+                    event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                    abandoning.current = true;
+                    setDraft(value);
                     event.currentTarget.blur();
                 }
             }}

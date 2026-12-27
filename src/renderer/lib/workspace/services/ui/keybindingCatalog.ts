@@ -39,11 +39,13 @@ import {
     FlaskConical,
     Grid3x3,
     Group,
+    Hand,
     History,
     IndentDecrease,
     IndentIncrease,
     IterationCw,
     Keyboard,
+    LayoutPanelTop,
     Locate,
     Maximize2,
     MonitorPlay,
@@ -260,6 +262,8 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("story.select-last", "end", "story.keybindings.selectLast", CATEGORY.story, ArrowDownToLine),
     entry("story.select-first-mod", "mod+home", "story.keybindings.selectFirst", CATEGORY.story, ArrowUpToLine),
     entry("story.select-last-mod", "mod+end", "story.keybindings.selectLast", CATEGORY.story, ArrowDownToLine),
+    entry("story.fold-row", "arrowleft", "story.keybindings.foldRow", CATEGORY.story, ChevronLeft),
+    entry("story.unfold-row", "arrowright", "story.keybindings.unfoldRow", CATEGORY.story, ChevronRight),
 
     // --- UI editor ----------------------------------------------------------
     entry("ui-editor.undo", "mod+z", "workspace.shell.keybindings.catalog.uiEditor.undo", CATEGORY.uiEditor, Undo2),
@@ -274,6 +278,7 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("ui-editor.delete", "delete", "workspace.shell.keybindings.catalog.uiEditor.delete", CATEGORY.uiEditor, Trash2),
     entry("ui-editor.backspace", "backspace", "workspace.shell.keybindings.catalog.uiEditor.delete", CATEGORY.uiEditor, Trash2),
     entry("ui-editor.f2", "f2", "workspace.shell.keybindings.catalog.uiEditor.rename", CATEGORY.uiEditor, PenLine),
+    entry("ui-editor.auto-layout", "shift+a", "workspace.shell.keybindings.catalog.uiEditor.autoLayout", CATEGORY.uiEditor, LayoutPanelTop),
     entry("ui-editor.escape", "escape", "workspace.shell.keybindings.catalog.uiEditor.escape", CATEGORY.uiEditor, X),
     // Alignment follows Figma's Alt row, with WASD standing in for the four edges so the two
     // centring chords keep their mnemonic letters (H and V). The glyphs are the same eight the
@@ -297,6 +302,25 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("ui-editor.nudge-down-large", "shift+arrowdown", "workspace.shell.keybindings.catalog.uiEditor.nudgeDownLarge", CATEGORY.uiEditor, ChevronsDown),
     // Each selected element's top-left corner onto the nearest point of the project's grid.
     entry("ui-editor.snap-to-grid", "r", "workspace.shell.keybindings.catalog.uiEditor.snapToGrid", CATEGORY.uiEditor, Grid3x3),
+    // Layer order, as in Figma: Cmd/Ctrl+] and [ one step, with Alt all the way.
+    entry("ui-editor.bring-forward", "mod+]", "workspace.shell.keybindings.catalog.uiEditor.bringForward", CATEGORY.uiEditor, MoveUp),
+    entry("ui-editor.send-backward", "mod+[", "workspace.shell.keybindings.catalog.uiEditor.sendBackward", CATEGORY.uiEditor, MoveDown),
+    entry("ui-editor.bring-to-front", "mod+alt+]", "workspace.shell.keybindings.catalog.uiEditor.bringToFront", CATEGORY.uiEditor, ArrowUpToLine),
+    entry("ui-editor.send-to-back", "mod+alt+[", "workspace.shell.keybindings.catalog.uiEditor.sendToBack", CATEGORY.uiEditor, ArrowDownToLine),
+    // The view: bare keys, as in a design tool (Cmd+= and Cmd+- belong to the Studio's own zoom).
+    entry("ui-editor.zoom-in", "=", "workspace.shell.keybindings.catalog.uiEditor.zoomIn", CATEGORY.uiEditor, ZoomIn),
+    entry("ui-editor.zoom-out", "-", "workspace.shell.keybindings.catalog.uiEditor.zoomOut", CATEGORY.uiEditor, ZoomOut),
+    entry("ui-editor.zoom-actual", "shift+0", "workspace.shell.keybindings.catalog.uiEditor.zoomActual", CATEGORY.uiEditor, Square),
+    entry("ui-editor.zoom-fit", "shift+1", "workspace.shell.keybindings.catalog.uiEditor.zoomFit", CATEGORY.uiEditor, Maximize2),
+    entry("ui-editor.zoom-selection", "shift+2", "workspace.shell.keybindings.catalog.uiEditor.zoomSelection", CATEGORY.uiEditor, Locate),
+    // Tools.
+    entry("ui-editor.tool-select", "v", "workspace.shell.keybindings.catalog.uiEditor.toolSelect", CATEGORY.uiEditor, SquareDashedMousePointer),
+    entry("ui-editor.tool-hand", "h", "workspace.shell.keybindings.catalog.uiEditor.toolHand", CATEGORY.uiEditor, Hand),
+    // Walking the layer tree from the keyboard.
+    entry("ui-editor.select-children", "enter", "workspace.shell.keybindings.catalog.uiEditor.selectChildren", CATEGORY.uiEditor, IndentIncrease),
+    entry("ui-editor.select-parent", "shift+enter", "workspace.shell.keybindings.catalog.uiEditor.selectParent", CATEGORY.uiEditor, IndentDecrease),
+    entry("ui-editor.select-next-sibling", "tab", "workspace.shell.keybindings.catalog.uiEditor.selectNextSibling", CATEGORY.uiEditor, ChevronDown),
+    entry("ui-editor.select-previous-sibling", "shift+tab", "workspace.shell.keybindings.catalog.uiEditor.selectPreviousSibling", CATEGORY.uiEditor, ChevronUp),
 
     // --- Blueprint editor ----------------------------------------------------
     entry("blueprint.undo", "mod+z", "workspace.shell.keybindings.catalog.blueprint.undo", CATEGORY.blueprint, Undo2),
@@ -304,6 +328,12 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("blueprint.copy", "mod+c", "workspace.shell.keybindings.catalog.blueprint.copy", CATEGORY.blueprint, Copy),
     entry("blueprint.cut", "mod+x", "workspace.shell.keybindings.catalog.blueprint.cut", CATEGORY.blueprint, Scissors),
     entry("blueprint.paste", "mod+v", "workspace.shell.keybindings.catalog.blueprint.paste", CATEGORY.blueprint, ClipboardPaste),
+    // The selection in the blueprint text format, for a paste elsewhere or a question to a chat tool.
+    entry("blueprint.copy-as-text", "mod+shift+c", "workspace.shell.keybindings.catalog.blueprint.copyAsText", CATEGORY.blueprint, Copy),
+    // The UI editor's everyday keys, which the blueprint canvas lacked.
+    entry("blueprint.duplicate", "mod+d", "workspace.shell.keybindings.catalog.blueprint.duplicate", CATEGORY.blueprint, CopyPlus),
+    entry("blueprint.select-all", "mod+a", "workspace.shell.keybindings.catalog.blueprint.selectAll", CATEGORY.blueprint, Copy),
+    entry("blueprint.deselect", "escape", "workspace.shell.keybindings.catalog.blueprint.deselect", CATEGORY.blueprint, Copy),
 
     // --- Story motion editor -------------------------------------------------
     entry("story-motion.undo", "mod+z", "workspace.shell.keybindings.catalog.storyMotion.undo", CATEGORY.storyMotion, Undo2),
@@ -355,6 +385,9 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("assets.cut", "mod+x", "assets.shortcuts.cut", CATEGORY.assets, Scissors),
     entry("assets.paste", "mod+v", "assets.shortcuts.paste", CATEGORY.assets, ClipboardPaste),
     entry("assets.delete", "delete", "assets.shortcuts.delete", CATEGORY.assets, Trash2),
+    // The Mac delete key sends Backspace. Bound only to Delete, the panel ignored it there while the
+    // story and UI editors beside it took both.
+    entry("assets.delete-backspace", "backspace", "assets.shortcuts.deleteBackspace", CATEGORY.assets, Trash2),
     entry("assets.rename", "f2", "assets.shortcuts.rename", CATEGORY.assets, PenLine),
 
     // --- Audio preview -------------------------------------------------------
@@ -425,6 +458,28 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("lint.find", "mod+f", "workspace.shell.keybindings.catalog.lintFind", CATEGORY.lint, Search),
     entry("blueprint.overview.find", "mod+f", "workspace.shell.keybindings.catalog.blueprintOverviewFind", CATEGORY.blueprint, Search),
 ];
+
+/**
+ * The parts of a group that listen on their own, by the id prefix their bindings share. Each is an
+ * editor or a panel whose keys are live only while focus is in it, filed under the group of the thing
+ * it belongs to: Assets holds the panel and three previews.
+ */
+const OWN_SURFACE_PREFIXES = [
+    "assets.audio.",
+    "assets.video.",
+    "assets.image.",
+    "blueprint.overview.",
+    "story-motion.library.",
+] as const;
+
+/**
+ * Where a binding's key is heard. Two bindings of one surface are live together, so one chord cannot
+ * serve both; two of different surfaces can share it. The group (`categoryKey`) says only where a row
+ * is listed, and a group can hold several surfaces.
+ */
+export function keybindingSurface(item: KeybindingCatalogEntry): string {
+    return OWN_SURFACE_PREFIXES.find(prefix => item.id.startsWith(prefix)) ?? item.categoryKey;
+}
 
 const CATALOG_BY_ID = new Map(KEYBINDING_CATALOG.map(item => [item.id, item]));
 

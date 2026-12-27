@@ -12,10 +12,8 @@ export type EditorFontAcquireResult =
 type FontEntry = {
     refCount: number;
     readonly cssFamily: string;
-    loaded?: {
-        blobUrl: string;
-        fontFace: FontFace;
-    };
+    revision: number;
+    loaded?: FontFace;
     loading?: Promise<EditorFontAcquireResult>;
 };
 
@@ -33,23 +31,17 @@ export function cssFamilyForAssetId(assetId: string): string {
     return `nlEditorFont_${assetId.replace(/[^a-zA-Z0-9]/g, "_")}`;
 }
 
-function formatHint(format: string): string | null {
-    const f = format.toLowerCase().replace(/^\./, "");
-    if (UNSUPPORTED_FORMATS.has(f)) {
-        return null;
-    }
-    const map: Record<string, string> = {
-        woff2: "woff2",
-        woff: "woff",
-        ttf: "truetype",
-        otf: "opentype",
-    };
-    return map[f] ?? null;
-}
+/** The formats an editor window can draw; `UNSUPPORTED_FORMATS` are the ones an import refuses. */
+const DRAWN_FORMATS = new Set(["woff2", "woff", "ttf", "otf"]);
 
 /**
- * Ref-counted FontFace registration for UI editor previews (canvas + inspector).
- * Ties blob URLs to document.fonts entries and tears them down when unused.
+ * Ref-counted FontFace registration for UI editor previews (canvas + inspector), torn down when
+ * unused.
+ *
+ * A face is built from the font's bytes, never from a `blob:` URL of them. Studio's windows are
+ * `file://` documents, whose origin is opaque, and the browser's font loader asks for a font in CORS
+ * mode: the URL is refused with a bare `NetworkError`, and every imported font was drawn in the next
+ * family of its list.
  */
 export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> implements IUIEditorFontFaceService {
     private assetsService: AssetsService | null = null;
@@ -80,9 +72,10 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
             u();
         }
         this.unsubscribers = [];
-        for (const id of [...this.entries.keys()]) {
-            this.invalidate(id);
+        for (const entry of this.entries.values()) {
+            this.teardownLoaded(entry);
         }
+        this.entries.clear();
         this.assetsService = null;
     }
 
@@ -94,32 +87,31 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
 
         let entry = this.entries.get(assetId);
         if (!entry) {
-            entry = { refCount: 0, cssFamily: cssFamilyForAssetId(assetId) };
+            entry = { refCount: 0, cssFamily: cssFamilyForAssetId(assetId), revision: 0 };
             this.entries.set(assetId, entry);
         }
         entry.refCount += 1;
 
-        if (entry.loaded) {
-            return { ok: true, cssFamily: entry.cssFamily };
-        }
-
-        if (!entry.loading) {
-            entry.loading = this.loadIntoEntry(assetId, entry).finally(() => {
-                const current = this.entries.get(assetId);
-                if (current) {
-                    current.loading = undefined;
-                }
-            });
-        }
-
-        const result = await entry.loading;
-        if (!result.ok) {
-            entry.refCount -= 1;
-            if (entry.refCount <= 0) {
-                this.entries.delete(assetId);
+        while (true) {
+            if (entry.loaded) {
+                return { ok: true, cssFamily: entry.cssFamily };
             }
+            const revision = entry.revision;
+            const result = await this.ensureLoading(assetId, entry);
+            if (this.entries.get(assetId) !== entry) {
+                return { ok: false, error: "Font load aborted" };
+            }
+            if (entry.revision !== revision) {
+                continue;
+            }
+            if (!result.ok) {
+                entry.refCount -= 1;
+                if (entry.refCount <= 0) {
+                    this.entries.delete(assetId);
+                }
+            }
+            return result;
         }
-        return result;
     }
 
     public release(assetId: string): void {
@@ -139,8 +131,29 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
         if (!entry) {
             return;
         }
+        entry.revision += 1;
         this.teardownLoaded(entry);
-        this.entries.delete(assetId);
+        entry.loading = undefined;
+        if (entry.refCount > 0) {
+            void this.ensureLoading(assetId, entry);
+        }
+    }
+
+    private ensureLoading(assetId: string, entry: FontEntry): Promise<EditorFontAcquireResult> {
+        if (!entry.loading) {
+            const loading = this.loadIntoEntry(assetId, entry, entry.revision)
+                .catch((error: unknown): EditorFontAcquireResult => ({
+                    ok: false,
+                    error: error instanceof Error ? error.message : String(error),
+                }))
+                .finally(() => {
+                    if (entry.loading === loading) {
+                        entry.loading = undefined;
+                    }
+                });
+            entry.loading = loading;
+        }
+        return entry.loading;
     }
 
     private teardownLoaded(entry: FontEntry): void {
@@ -148,15 +161,14 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
             return;
         }
         try {
-            void document.fonts.delete(entry.loaded.fontFace);
+            void document.fonts.delete(entry.loaded);
         } catch {
             // ignore
         }
-        URL.revokeObjectURL(entry.loaded.blobUrl);
         entry.loaded = undefined;
     }
 
-    private async loadIntoEntry(assetId: string, entry: FontEntry): Promise<EditorFontAcquireResult> {
+    private async loadIntoEntry(assetId: string, entry: FontEntry, revision: number): Promise<EditorFontAcquireResult> {
         const assetsService = this.assetsService;
         if (!assetsService) {
             return { ok: false, error: "Assets service not ready" };
@@ -189,51 +201,36 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
                 error: `Font format ".${resolvedFormat}" is not supported in the editor`,
             };
         }
-        const finalHint = formatHint(resolvedFormat);
-        if (finalHint === null) {
+        if (!DRAWN_FORMATS.has(resolvedFormat)) {
             return { ok: false, error: "Font format is not supported in the editor" };
         }
 
-        if (this.entries.get(assetId) !== entry) {
+        if (this.entries.get(assetId) !== entry || entry.revision !== revision) {
             return { ok: false, error: "Font load aborted" };
         }
 
-        const mimeByHint: Record<string, string> = {
-            woff2: "font/woff2",
-            woff: "font/woff",
-            truetype: "font/ttf",
-            opentype: "font/otf",
-        };
-        const mime = mimeByHint[finalHint] ?? "application/octet-stream";
-
-        const blob = new Blob([new Uint8Array(buffer)], { type: mime });
-        const blobUrl = URL.createObjectURL(blob);
-        const src = `url(${blobUrl}) format('${finalHint}')`;
-
         let fontFace: FontFace;
         try {
-            fontFace = new FontFace(entry.cssFamily, src);
+            fontFace = new FontFace(entry.cssFamily, new Uint8Array(buffer).buffer);
             await fontFace.load();
             document.fonts.add(fontFace);
         } catch (err) {
-            URL.revokeObjectURL(blobUrl);
             return {
                 ok: false,
                 error: err instanceof Error ? err.message : String(err),
             };
         }
 
-        if (this.entries.get(assetId) !== entry) {
+        if (this.entries.get(assetId) !== entry || entry.revision !== revision) {
             try {
                 void document.fonts.delete(fontFace);
             } catch {
                 // ignore
             }
-            URL.revokeObjectURL(blobUrl);
             return { ok: false, error: "Font load aborted" };
         }
 
-        entry.loaded = { blobUrl, fontFace };
+        entry.loaded = fontFace;
         return { ok: true, cssFamily: entry.cssFamily };
     }
 }

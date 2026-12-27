@@ -23,6 +23,7 @@ export const PAGE_FLOW_TEMPLATES: readonly BlueprintLayerTemplate[] = [
                 title: "スプラッシュ画面",
                 description: "フェードイン・表示・フェードアウトの後に次のページへ移動し、クリックか任意のキーで表示を切り上げる",
             },
+            "zh-Hant": { title: "開屏動畫", description: "淡入、停留、淡出後前往下一個頁面，點擊或按任意鍵可結束停留" },
         },
         // Faded from Surface Init, which runs before the page is first painted, so the content is
         // already transparent when it appears rather than drawn once and then hidden.
@@ -71,6 +72,7 @@ export const PAGE_FLOW_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Press any key", description: "Opens the next page on a click or any key." },
             zh: { title: "按任意键继续", description: "点击或按任意键时前往下一个页面" },
             ja: { title: "任意のキーで続行", description: "クリックか任意のキーで次のページへ移動する" },
+            "zh-Hant": { title: "按任意鍵繼續", description: "點擊或按任意鍵時前往下一個頁面" },
         },
         graph: () => lines(
             "    click: blueprint.event.head.mouseClick @0,0",
@@ -92,6 +94,7 @@ export const PAGE_FLOW_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "定时跳转", description: "数秒后前往下一个页面，点击或按任意键可立即前往" },
             ja: { title: "時間経過で次へ", description: "数秒後に次のページへ移動し、クリックか任意のキーですぐに移動する" },
+            "zh-Hant": { title: "定時跳轉", description: "數秒後前往下一個頁面，點擊或按任意鍵可立即前往" },
         },
         // A click or a key skips the Delay rather than opening the page itself, so Go Page has one way
         // in whichever comes first. With two, time running out while the page was already leaving
@@ -123,6 +126,7 @@ export const PAGE_FLOW_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "自动关闭", description: "叠加在其他页面上时，数秒后自动关闭，点击或按任意键可立即关闭" },
             ja: { title: "自動で閉じる", description: "別のページの上に重ねて表示すると数秒後に閉じ、クリックか任意のキーですぐに閉じる" },
+            "zh-Hant": { title: "自動關閉", description: "疊加在其他頁面上時，數秒後自動關閉，點擊或按任意鍵可立即關閉" },
         },
         // For a card shown over the story - a chapter title, a location, an unlocked notice. As with
         // the timed page, a press skips the Delay rather than closing the page itself, so Close This

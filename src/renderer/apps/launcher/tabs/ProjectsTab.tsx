@@ -1,23 +1,67 @@
 
 import { getInterface } from "@/lib/app/bridge";
 import { RecentProjectMissingReason, RecentlyOpenedProject } from "@shared/types/state/appStateTypes";
-import { ConfirmModal, ContextMenu, IconButton, Input, Modal, dialogFooterButtonClass } from "@/lib/components/elements";
+import { Button, ConfirmModal, ContextMenu, IconButton, Input, Modal, dialogFooterButtonClass } from "@/lib/components/elements";
 import type { ContextMenuDef } from "@/lib/components/elements";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
-import { AlertTriangle, FolderOpen, MoreVertical, Plus, Search, X } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { AlertTriangle, CloudDownload, FolderOpen, Loader2, MoreVertical, Plus, Search, Users, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProject";
-import { revealInFileManagerKey } from "@/lib/app/platform";
+import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
 import { useHomeDir } from "@/lib/app/hooks/useHomeDir";
 import { useMissingRecentProjects, useRecentProjectIcons, useRecentProjects, useRemoveRecentProject, useRevealRecentProject } from "@/lib/app/hooks/useRecentProjects";
-import { createProjectFromWizard, openProjectFromFolder, relocateRecentProject } from "../projectActions";
+import {
+    createProjectFromWizard,
+    launchProject,
+    openProjectFromFolder,
+    relocateRecentProject,
+    type ProjectFolderTarget,
+    type ProjectFolderTeamGate,
+} from "../projectActions";
 import { nameMonogramColor, nameInitials } from "@/lib/components/monogram";
+import { useTeamProjects } from "@/lib/app/teamProjects";
+import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
+import { TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement } from "@/lib/settings/teamProjectsPlacement";
+import { projectTitle } from "@/lib/team";
+import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
+import { forgetServerProject, serverCan, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword, useServers } from "@/lib/vcs/servers";
+import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
+import { AddServerModal } from "@/apps/settings/panels";
+import { localCopyOf } from "./localCopy";
+import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
+import { ServerProjectDetailView } from "./ServerProjectDetail";
+import {
+    CloneProjectDialog,
+    ProjectAction,
+    isEmptyOnServer,
+    lastVersionLine,
+    nameServerProject,
+    openProjectPath,
+    useLocalRepositories,
+    useNewTeamProject,
+    useServerProjectList,
+} from "./teamProjectShared";
 
-export function ProjectsTab() {
+export function ProjectsTab({
+    incomingError = null,
+    incomingTeamGate = null,
+    onTutorialAdd,
+}: {
+    incomingError?: { message: string; at: number } | null;
+    incomingTeamGate?: (ProjectFolderTeamGate & { at: number }) | null;
+    /** When the guided tour is active, the real add controls go straight into its wizard flow. */
+    onTutorialAdd?: () => void;
+} = {}) {
     const { t } = useTranslation();
     const [isOpening, setIsOpening] = useState(false);
+    // The row being opened, so it alone shows that something is happening: the whole list used to
+    // fade at once, with nothing saying which project had been clicked.
+    const [openingPath, setOpeningPath] = useState<string | null>(null);
     const [operationError, setOperationError] = useState<string | null>(null);
+    useEffect(() => {
+        if (incomingError) setOperationError(incomingError.message);
+    }, [incomingError]);
     // Live, so a project opened or removed from another window shows up here too.
     const recentProjects = useRecentProjects();
     const removeRecentProject = useRemoveRecentProject();
@@ -38,6 +82,71 @@ export function ProjectsTab() {
     const [removeTarget, setRemoveTarget] = useState<RecentlyOpenedProject | null>(null);
     const homeDir = useHomeDir();
     const isBusy = isOpening;
+    // Which remembered projects work with a Team server, and whether this machine is still
+    // connected to it. Keyed on the list's paths so a project added or removed is read at once.
+    const { teamProjects, reload: reloadTeamProjects } = useTeamProjects(
+        useMemo(() => recentProjects.map(project => project.path).join("\n"), [recentProjects]),
+    );
+    // The team project whose "cannot open this" dialog is up: its server was signed out of.
+    const [teamGate, setTeamGate] = useState<ProjectFolderTeamGate | null>(null);
+    // A team project waiting on "yes, make it personal", or on "yes, delete it".
+    const [detachTarget, setDetachTarget] = useState<ProjectFolderTeamGate | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<ProjectFolderTarget | null>(null);
+    const [teamError, setTeamError] = useState<string | null>(null);
+    const [teamBusy, setTeamBusy] = useState(false);
+    // The team project whose server is being signed in to, which opens once that is done.
+    const [signingIn, setSigningIn] = useState<ProjectFolderTeamGate | null>(null);
+    const signedInTo = useRef(false);
+    // The project on this machine alone that is being put on the account's server.
+    const [uploadTarget, setUploadTarget] = useState<RecentlyOpenedProject | null>(null);
+    // A gate raised from the macOS File menu, which lives above this tab: adopt it as the same
+    // gate a list row or the folder button would open.
+    useEffect(() => {
+        if (!incomingTeamGate) return;
+        setTeamError(null);
+        setTeamGate({ project: incomingTeamGate.project, team: incomingTeamGate.team });
+    }, [incomingTeamGate]);
+
+    // The Team server the account menu shows, and - under `team.projectsPlacement = "projects"`,
+    // the default - the projects on it that this disk has no copy of yet, listed after the ones
+    // it has. Only that one account's: with several signed in, the face in the corner says whose
+    // list this is, and switching it there switches this.
+    const { servers } = useServers();
+    const { active: activeOrigin } = useActiveSignIn(servers);
+    const teamSession = useMemo(
+        () => servers.find(server => server.remoteOrigin === activeOrigin) ?? null,
+        [servers, activeOrigin],
+    );
+    const placement = useGlobalSetting(TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement);
+    const listedSession = placement === "projects" ? teamSession : null;
+    const serverList = useServerProjectList(listedSession);
+    const { repositories, readLocal } = useLocalRepositories();
+    const recentKey = useMemo(() => recentProjects.map(project => project.path).join("\n"), [recentProjects]);
+    // Which server projects have a copy here follows the list: re-read as it changes.
+    useEffect(() => {
+        void readLocal();
+    }, [recentKey, readLocal]);
+    /** Each cloned server project by its copy's path, so a recent row can open its details. */
+    const serverProjectByPath = useMemo(() => {
+        const out = new Map<string, VcsServerProject>();
+        for (const project of serverList.projects ?? []) {
+            const local = localCopyOf(project, repositories);
+            if (local !== null) out.set(normalizeProjectPath(local.path), project);
+        }
+        return out;
+    }, [serverList.projects, repositories]);
+    /** The server's projects with no copy here, the most recently changed first. */
+    const unclonedProjects = useMemo(() => (serverList.projects ?? [])
+        .filter(project => localCopyOf(project, repositories) === null)
+        .sort((a, b) => (b.history?.lastAt ?? 0) - (a.history?.lastAt ?? 0)), [serverList.projects, repositories]);
+    /** The server project whose details are up, in a dialog over the list. */
+    const [detailTarget, setDetailTarget] = useState<VcsServerProject | null>(null);
+    /** The not-yet-cloned project waiting on "yes, clone it". */
+    const [cloneTarget, setCloneTarget] = useState<VcsServerProject | null>(null);
+    /** The overflow menu of a not-yet-cloned row, or of the "+" button. */
+    const [serverRowMenu, setServerRowMenu] = useState<{ project: VcsServerProject; x: number; y: number } | null>(null);
+    const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+    const { creating, newProject: makeTeamProject, dialog: unsentDialog } = useNewTeamProject();
 
     // Plain case-insensitive substring, over name *and* path. Matching the path is what makes this
     // worth having: several projects can share a name ("Demo", "test"), and where they live is
@@ -51,6 +160,81 @@ export function ProjectsTab() {
             || project.path.toLowerCase().includes(query),
         );
     }, [recentProjects, searchQuery]);
+    // The same substring over what a not-yet-cloned row shows: its name and its description.
+    const visibleUncloned = useMemo(() => {
+        const query = searchQuery.trim().toLowerCase();
+        if (!query) return unclonedProjects;
+        return unclonedProjects.filter(project =>
+            projectTitle(project).toLowerCase().includes(query)
+            || project.description.toLowerCase().includes(query),
+        );
+    }, [unclonedProjects, searchQuery]);
+
+    /** Pick a not-yet-cloned project: ask to clone it, or show why there is nothing to clone. */
+    const handleOpenServerProject = (project: VcsServerProject) => {
+        if (isEmptyOnServer(project)) {
+            setDetailTarget(project);
+            return;
+        }
+        setCloneTarget(project);
+    };
+
+    /** Clone a server project through the wizard, which asks where the copy goes. */
+    const handleClone = async (project: VcsServerProject) => {
+        setOperationError(null);
+        const error = await createProjectFromWizard({ remoteUrl: project.remote, remoteTitle: projectTitle(project) });
+        if (error) setOperationError(error);
+        // A wizard that cloned has opened the workspace and retired this window; one that was
+        // cancelled leaves this list up, and re-reading keeps it honest about what is here.
+        await readLocal();
+    };
+
+    const serverRowMenuItems = (project: VcsServerProject): ContextMenuDef => [
+        ...(isEmptyOnServer(project) ? [] : [{
+            id: "clone",
+            label: t("launcher.projects.team.clone.action"),
+            onClick: () => setCloneTarget(project),
+        }]),
+        {
+            id: "details",
+            label: t("launcher.projects.team.details"),
+            onClick: () => setDetailTarget(project),
+        },
+    ];
+
+    /**
+     * The "+" button: straight to the wizard with no Team server signed in, and otherwise a menu
+     * of the two things it can make - a project here, or one on the account's server.
+     */
+    const handleAddClick = (event: MouseEvent<HTMLElement>) => {
+        if (isBusy) return;
+        if (onTutorialAdd) {
+            onTutorialAdd();
+            return;
+        }
+        if (teamSession === null) {
+            void handleAddProject();
+            return;
+        }
+        // Opened leftwards from the button's right edge: the button sits against the window's
+        // edge, and a menu placed at its right would be squeezed into wrapping its labels.
+        const rect = event.currentTarget.getBoundingClientRect();
+        setAddMenu({ x: Math.max(8, rect.right - ADD_MENU_WIDTH), y: rect.bottom + 4 });
+    };
+
+    /** Open a remembered project, with nothing left to ask about it. */
+    const openRecent = async (project: ProjectFolderTarget) => {
+        setIsOpening(true);
+        setOpeningPath(project.path);
+        setOperationError(null);
+        try {
+            const error = await launchProject({ projectPath: project.path });
+            if (error !== null) setOperationError(error || t("launcher.projects.errorOpenFolder"));
+        } finally {
+            setIsOpening(false);
+            setOpeningPath(null);
+        }
+    };
 
     const handleOpenRecentProject = async (project: RecentlyOpenedProject) => {
         if (isBusy) return;
@@ -64,18 +248,26 @@ export function ProjectsTab() {
         }
 
         setIsOpening(true);
+        setOpeningPath(project.path);
         setOperationError(null);
         try {
-            // Open workspace with the project path
-            await getInterface().workspace.launch(
-                { projectPath: project.path },
-                true // Close launcher window after opening workspace
-            );
+            // Asked about before a project opens whose server this machine is not signed in to: what
+            // is changed in it then stays here. Read afresh rather than from the marks on screen,
+            // because signing out happens in another window.
+            const team = (await reloadTeamProjects()).get(normalizeProjectPath(project.path));
+            if (team && !team.connected) {
+                setTeamError(null);
+                setTeamGate({ project, team });
+                return;
+            }
+            const error = await launchProject({ projectPath: project.path });
+            if (error !== null) setOperationError(error || t("launcher.projects.errorOpenFolder"));
         } catch (error) {
             console.error("Error opening recent project:", error);
             setOperationError(error instanceof Error ? error.message : String(error));
         } finally {
             setIsOpening(false);
+            setOpeningPath(null);
         }
     };
 
@@ -94,6 +286,8 @@ export function ProjectsTab() {
                 setMissingTarget(null);
             }
             // Cancelled at the folder picker: leave the dialog up, the question still stands.
+        } catch (error) {
+            setMissingError(error instanceof Error ? error.message : String(error));
         } finally {
             setIsRelocating(false);
         }
@@ -114,6 +308,49 @@ export function ProjectsTab() {
         setRemoveTarget(null);
     };
 
+    /**
+     * Make a team project personal: its server address goes, its content and history stay, and the
+     * workspace offers to reconnect later. Done here, with the project closed, because a project's
+     * server settings do not change while it is open.
+     */
+    const handleDetach = async (project: ProjectFolderTarget) => {
+        setTeamBusy(true);
+        setTeamError(null);
+        try {
+            const result = await getInterface().vcs.detachRecentProject(project.path).catch(() => null);
+            if (!result?.success) {
+                setTeamError(t(result?.code === "recent-project-open"
+                    ? "launcher.projects.errorProjectOpen"
+                    : "launcher.projects.team.errorDetach"));
+                return false;
+            }
+            await reloadTeamProjects();
+            return true;
+        } finally {
+            setTeamBusy(false);
+        }
+    };
+
+    /** Move a project's folder to the trash and take it off the list. */
+    const handleDelete = async (project: ProjectFolderTarget) => {
+        setTeamBusy(true);
+        setTeamError(null);
+        try {
+            const result = await getInterface().app.trashRecentProject(project.path).catch(() => null);
+            if (!result?.success) {
+                setTeamError(t(result?.code === "recent-project-open"
+                    ? "launcher.projects.errorProjectOpen"
+                    : "launcher.projects.errorRemoveProject"));
+                return false;
+            }
+            return true;
+        } finally {
+            setTeamBusy(false);
+        }
+    };
+
+    const trashName = t(isMacPlatform() ? "launcher.projects.trashMac" : "launcher.projects.trashOther");
+
     const handleRevealProject = async (project: RecentlyOpenedProject) => {
         setOperationError(null);
         const error = await revealRecentProject(project.path);
@@ -129,6 +366,7 @@ export function ProjectsTab() {
      */
     const rowMenuItems = (project: RecentlyOpenedProject): ContextMenuDef => {
         const isMissing = missingByPath.has(normalizeProjectPath(project.path));
+        const team = isMissing ? undefined : teamProjects.get(normalizeProjectPath(project.path));
         return [
             {
                 id: "open",
@@ -149,12 +387,39 @@ export function ProjectsTab() {
                 label: t(revealInFileManagerKey()),
                 onClick: () => void handleRevealProject(project),
             }]),
+            // What the server knows about it, where the account shown is the one it is on.
+            ...(serverProjectByPath.has(normalizeProjectPath(project.path)) ? [{
+                id: "details",
+                label: t("launcher.projects.team.details"),
+                onClick: () => setDetailTarget(serverProjectByPath.get(normalizeProjectPath(project.path)) ?? null),
+            }] : []),
+            // A project on this machine alone, and a server to put it on.
+            ...(!isMissing && team === undefined && teamSession !== null ? [{
+                id: "upload",
+                label: t("launcher.projects.team.upload.action", { server: serverDisplayName(teamSession) }),
+                onClick: () => setUploadTarget(project),
+            }] : []),
+            // The one place a team project's server is changed from: outside it.
+            ...(team ? [{
+                id: "detach",
+                label: t("launcher.projects.team.gate.detach"),
+                onClick: () => {
+                    setTeamError(null);
+                    setDetachTarget({ project, team });
+                },
+            }] : []),
             { id: "sep", separator: true as const },
             {
                 id: "remove",
                 label: t("launcher.projects.removeFromRecent"),
                 onClick: () => setRemoveTarget(project),
             },
+            // A missing folder has nothing left to trash; the list-only item above is its way out.
+            ...(isMissing ? [] : [{
+                id: "remove-project",
+                label: t("launcher.projects.removeProject"),
+                onClick: () => setDeleteTarget(project),
+            }]),
         ];
     };
 
@@ -166,10 +431,15 @@ export function ProjectsTab() {
      */
     const handleAddProject = async () => {
         if (isBusy) return;
+        setIsOpening(true);
         setOperationError(null);
-        const error = await createProjectFromWizard();
-        if (error !== null) {
-            setOperationError(error || t("launcher.projects.errorCreate"));
+        try {
+            const error = await createProjectFromWizard();
+            if (error !== null) setOperationError(error || t("launcher.projects.errorCreate"));
+        } catch (error) {
+            setOperationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setIsOpening(false);
         }
     };
 
@@ -179,9 +449,16 @@ export function ProjectsTab() {
         setIsOpening(true);
         setOperationError(null);
         try {
-            const error = await openProjectFromFolder();
-            if (error !== null) {
-                setOperationError(error || t("launcher.projects.errorOpenFolder"));
+            const result = await openProjectFromFolder();
+            if (result.status === "team-gate") {
+                // Same gate as a recent row: a team project whose server this machine has
+                // signed out of offers converting or deleting, and never opens a workspace.
+                setTeamError(null);
+                setTeamGate({ project: result.project, team: result.team });
+                return;
+            }
+            if (result.status === "error") {
+                setOperationError(result.message || t("launcher.projects.errorOpenFolder"));
             }
         } catch (error) {
             console.error("Error opening folder:", error);
@@ -194,15 +471,94 @@ export function ProjectsTab() {
     // Before the first project the tab is the welcome pane and nothing else. The header goes with
     // it: a search field over an empty list can only ever return the same emptiness, and its two
     // icons are the same two actions the pane offers at a size an eye lands on.
-    if (recentProjects.length === 0) {
+    // A team project not yet cloned is a project too: the pane stays away while there is one, and
+    // while the server is still saying whether there is.
+    const overlays = (
+        <>
+            {addMenu && teamSession && (
+                <ContextMenu
+                    items={[
+                        {
+                            id: "new-project",
+                            label: t("launcher.projects.addProject"),
+                            onClick: () => void handleAddProject(),
+                        },
+                        {
+                            id: "new-team-project",
+                            label: t("launcher.projects.team.newOn", { server: serverDisplayName(teamSession) }),
+                            disabled: creating,
+                            onClick: () => void makeTeamProject(teamSession),
+                        },
+                    ]}
+                    position={addMenu}
+                    onClose={() => setAddMenu(null)}
+                />
+            )}
+            {unsentDialog}
+            {cloneTarget && teamSession && (
+                <CloneProjectDialog
+                    project={cloneTarget}
+                    server={serverDisplayName(teamSession)}
+                    onClone={project => void handleClone(project)}
+                    onClose={() => setCloneTarget(null)}
+                />
+            )}
+            {detailTarget && teamSession && (
+                <ServerProjectDetailModal
+                    session={teamSession}
+                    project={detailTarget}
+                    local={localCopyOf(detailTarget, repositories)}
+                    onClone={project => {
+                        setDetailTarget(null);
+                        void handleClone(project);
+                    }}
+                    onOpen={projectPath => {
+                        setDetailTarget(null);
+                        setOperationError(null);
+                        void openProjectPath(projectPath).then(error => {
+                            if (error !== null) setOperationError(error || t("launcher.projects.errorOpenFolder"));
+                        });
+                    }}
+                    onForget={async () => {
+                        const gone = await forgetServerProject(teamSession.remoteOrigin, detailTarget);
+                        if (gone) {
+                            serverList.drop(detailTarget.id);
+                            setDetailTarget(null);
+                        }
+                        return gone;
+                    }}
+                    onClose={() => setDetailTarget(null)}
+                />
+            )}
+        </>
+    );
+
+    if (recentProjects.length === 0 && unclonedProjects.length === 0) {
         return (
             <div className="h-full w-full flex flex-col pt-4 px-6 pb-6 text-fg">
-                {operationError && <OperationError message={operationError} />}
-                <WelcomePane
-                    isBusy={isBusy}
-                    onAddProject={handleAddProject}
-                    onOpenFolder={handleOpenFolder}
-                />
+                {operationError && <OperationError message={operationError} onDismiss={() => setOperationError(null)} />}
+                {/* Team projects are still being read: say so, rather than a blank page that might
+                    as well be an empty account. */}
+                {listedSession !== null && serverList.problem && (
+                    <div className="mb-3 flex items-center gap-2 px-3 text-xs text-fg-muted" data-team-list-problem>
+                        <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                    </div>
+                )}
+                {listedSession !== null && serverList.reading && (
+                    <div className="flex flex-1 items-center justify-center gap-2 text-sm text-fg-muted">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {t("common.loading")}
+                    </div>
+                )}
+                {!(listedSession !== null && serverList.reading) && (
+                    <WelcomePane
+                        isBusy={isBusy}
+                        onAddProject={handleAddClick}
+                        onOpenFolder={handleOpenFolder}
+                    />
+                )}
+                {overlays}
             </div>
         );
     }
@@ -254,22 +610,32 @@ export function ProjectsTab() {
                 >
                     <FolderOpen className="h-4 w-4" />
                 </IconButton>
-                <IconButton
-                    variant="ghost"
+                {/* The screen's first action carries its words: a bare "+" in the corner was the weakest
+                    control on a page whose whole job is to start or open a project. */}
+                <Button
                     size="sm"
-                    onClick={handleAddProject}
+                    onClick={handleAddClick}
                     disabled={isBusy}
-                    data-tip={t("launcher.projects.addProject")}
-                    aria-label={t("launcher.projects.addProject")}
+                    data-projects-action="add"
+                    data-tour="launcher-add-project"
                 >
-                    <Plus className="h-4 w-4" />
-                </IconButton>
+                    <Plus className="h-3.5 w-3.5" />
+                    {t("launcher.projects.addProject")}
+                </Button>
             </div>
 
-            {operationError && <OperationError message={operationError} />}
+            {operationError && <OperationError message={operationError} onDismiss={() => setOperationError(null)} />}
+            {/* A conversion asked for from a row's menu has no dialog left open to answer in. */}
+            {listedSession !== null && serverList.problem && (
+                <div className="mb-3 flex items-center gap-2 px-3 text-xs text-fg-muted" data-team-list-problem>
+                    <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                </div>
+            )}
+            {teamError && !teamGate && <OperationError message={teamError} onDismiss={() => setTeamError(null)} />}
 
             <div className="flex-1 min-h-0 overflow-y-auto">
-                {visibleProjects.length === 0 && (
+                {visibleProjects.length === 0 && visibleUncloned.length === 0 && (
                     <div className="px-3 py-10 text-center text-sm text-fg-muted">
                         {t("launcher.projects.search.empty", { query: searchQuery.trim() })}
                     </div>
@@ -279,13 +645,26 @@ export function ProjectsTab() {
                     const identity = normalizeProjectPath(project.path);
                     const missingEntry = missingByPath.get(identity);
                     const icon = iconsByPath.get(identity);
+                    const team = missingEntry ? undefined : teamProjects.get(identity);
                     return (
-                        <div key={`${project.path}-${index}`} className="relative group">
+                        <div
+                            key={`${project.path}-${index}`}
+                            className="relative group"
+                            // The same menu as the row's ⋮ button, at the pointer - as the
+                            // not-yet-fetched team rows below already do.
+                            onContextMenu={(e) => {
+                                e.preventDefault();
+                                setRowMenu({ project, x: e.clientX, y: e.clientY });
+                            }}
+                        >
                             <button
                                 type="button"
                                 onClick={() => handleOpenRecentProject(project)}
                                 disabled={isOpening}
-                                className="w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:opacity-50 disabled:cursor-not-allowed"
+                                className={cn(
+                                    "w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:cursor-wait",
+                                    openingPath === project.path && "bg-fill",
+                                )}
                                 data-tip={t("launcher.projects.openNamed", { name: project.name })}
                             >
                                 {/* The project's own app icon when it has one, and the two letters of
@@ -310,8 +689,29 @@ export function ProjectsTab() {
                                     </span>
                                 )}
                                 <span className="flex-1 min-w-0">
-                                    <span className={cn("block text-sm truncate", missingEntry ? "text-fg-muted" : "text-fg")}>
-                                        {project.name}
+                                    <span className="flex items-baseline gap-2 min-w-0">
+                                        <span className={cn("text-sm truncate", missingEntry ? "text-fg-muted" : "text-fg")}>
+                                            {project.name}
+                                        </span>
+                                        {openingPath === project.path && (
+                                            <Loader2
+                                                aria-label={t("common.loading")}
+                                                className="w-3.5 h-3.5 flex-shrink-0 self-center animate-spin text-fg-subtle"
+                                            />
+                                        )}
+                                        {/* Plain words beside the name rather than a chip: it is a
+                                            fact about the project, read once, and the server it is
+                                            on is one hover away. */}
+                                        {team && (
+                                            <span
+                                                data-recent-team={team.connected ? "connected" : "disconnected"}
+                                                data-tip={t("launcher.projects.team.on", { server: team.server })}
+                                                className="flex flex-shrink-0 items-center gap-1 text-2xs text-fg-subtle"
+                                            >
+                                                <Users className="w-3 h-3" />
+                                                {t("launcher.projects.team.label")}
+                                            </span>
+                                        )}
                                     </span>
                                     {/* Cut the path at its HEAD. Two recents can share a name (two
                                         "Demo"s), and then the only thing telling them apart is the
@@ -333,6 +733,12 @@ export function ProjectsTab() {
                                             <span className="truncate">{t(missingReasonKey(missingEntry.reason))}</span>
                                         </span>
                                     )}
+                                    {team && !team.connected && (
+                                        <span className="mt-0.5 flex items-center gap-1 text-xs text-fg-muted">
+                                            <AlertTriangle className="w-3 h-3 flex-shrink-0" />
+                                            <span className="truncate">{t("launcher.projects.team.signedOut", { server: team.server })}</span>
+                                        </span>
+                                    )}
                                 </span>
                             </button>
                             <button
@@ -342,7 +748,7 @@ export function ProjectsTab() {
                                     const rect = e.currentTarget.getBoundingClientRect();
                                     setRowMenu({ project, x: rect.right, y: rect.bottom + 4 });
                                 }}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong transition-opacity cursor-default"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                                 data-tip={t("launcher.projects.moreActions")}
                                 aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
                             >
@@ -351,7 +757,27 @@ export function ProjectsTab() {
                         </div>
                     );
                 })}
+
+                {listedSession !== null && visibleUncloned.length > 0 && (
+                    <UnclonedGroup
+                        session={listedSession}
+                        projects={visibleUncloned}
+                        disabled={isOpening}
+                        onOpen={handleOpenServerProject}
+                        onMenu={(project, x, y) => setServerRowMenu({ project, x, y })}
+                    />
+                )}
             </div>
+
+            {serverRowMenu && (
+                <ContextMenu
+                    items={serverRowMenuItems(serverRowMenu.project)}
+                    position={{ x: serverRowMenu.x, y: serverRowMenu.y }}
+                    onClose={() => setServerRowMenu(null)}
+                />
+            )}
+
+            {overlays}
 
             {rowMenu && (
                 <ContextMenu
@@ -366,9 +792,102 @@ export function ProjectsTab() {
                     isOpen
                     onClose={() => setRemoveTarget(null)}
                     onConfirm={() => void handleConfirmRemoveRecentProject()}
+                    // Removes the entry, not the folder: a blue default, not a red one.
+                    variant="primary"
                     title={t("launcher.projects.removeConfirm.title")}
                     message={t("launcher.projects.removeConfirm.message", { name: removeTarget.name })}
                     confirmText={t("launcher.projects.removeConfirm.confirm")}
+                />
+            )}
+
+            {teamGate && (
+                <TeamProjectGateDialog
+                    project={teamGate.project}
+                    server={teamGate.team.server}
+                    error={teamError}
+                    busy={teamBusy}
+                    onSignIn={() => setSigningIn(teamGate)}
+                    onOpenAnyway={() => {
+                        const { project } = teamGate;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
+                    onDetach={async () => {
+                        if (await handleDetach(teamGate.project)) setTeamGate(null);
+                    }}
+                    onClose={() => setTeamGate(null)}
+                />
+            )}
+
+            {signingIn && (
+                <AddServerModal
+                    // The machine is known and its Team port is not: versions are kept on another one.
+                    initialAddress={serverMachine(signingIn.team.remoteOrigin)}
+                    signInWithPassword={signInWithPassword}
+                    signInWithBrowser={signInWithBrowser}
+                    onAdded={session => {
+                        if (session.remoteOrigin === signingIn.team.remoteOrigin) signedInTo.current = true;
+                    }}
+                    onClose={() => {
+                        const { project } = signingIn;
+                        setSigningIn(null);
+                        void reloadTeamProjects();
+                        if (!signedInTo.current) return;
+                        signedInTo.current = false;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
+                />
+            )}
+
+            {uploadTarget && teamSession && (
+                <UploadProjectDialog
+                    project={uploadTarget}
+                    session={teamSession}
+                    onUploaded={project => {
+                        setUploadTarget(null);
+                        void reloadTeamProjects();
+                        void openRecent(project);
+                    }}
+                    onClose={() => setUploadTarget(null)}
+                />
+            )}
+
+            {detachTarget && (
+                <ConfirmModal
+                    isOpen
+                    onClose={() => setDetachTarget(null)}
+                    onConfirm={() => {
+                        const target = detachTarget;
+                        setDetachTarget(null);
+                        void handleDetach(target.project);
+                    }}
+                    variant="primary"
+                    title={t("launcher.projects.team.detachConfirm.title")}
+                    message={t("launcher.projects.team.detachConfirm.message", {
+                        name: detachTarget.project.name,
+                        server: detachTarget.team.server,
+                    })}
+                    confirmText={t("launcher.projects.team.detachConfirm.confirm")}
+                />
+            )}
+
+            {deleteTarget && (
+                <ConfirmModal
+                    isOpen
+                    variant="danger"
+                    isLoading={teamBusy}
+                    onClose={() => setDeleteTarget(null)}
+                    onConfirm={() => {
+                        const target = deleteTarget;
+                        void handleDelete(target).then(done => {
+                            setDeleteTarget(null);
+                            if (done) setTeamGate(null);
+                        });
+                    }}
+                    title={t("launcher.projects.removeProjectConfirm.title")}
+                    message={t("launcher.projects.removeProjectConfirm.message", { name: deleteTarget.name, trash: trashName })}
+                    confirmText={t("launcher.projects.removeProjectConfirm.confirm")}
                 />
             )}
 
@@ -387,10 +906,162 @@ export function ProjectsTab() {
     );
 }
 
-function OperationError({ message }: { message: string }) {
+/** Room the "+" menu is given to the left of the button, wide enough for its longer label. */
+const ADD_MENU_WIDTH = 288;
+
+/**
+ * The team projects on the account's server that have no copy on this disk, after the ones that
+ * do. Under its own heading so a row that clones is never mistaken for one that opens, and each
+ * row says so with a cloud mark where the others have their icon.
+ */
+function UnclonedGroup({
+    session,
+    projects,
+    disabled,
+    onOpen,
+    onMenu,
+}: {
+    session: VcsServerSession;
+    projects: readonly VcsServerProject[];
+    disabled: boolean;
+    onOpen: (project: VcsServerProject) => void;
+    onMenu: (project: VcsServerProject, x: number, y: number) => void;
+}) {
+    const { t, formatDate } = useTranslation();
     return (
-        <div className="mb-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
-            {message}
+        <div data-projects-uncloned className="mt-3">
+            <div className="flex items-center gap-2 px-3 pb-1 pt-2 text-2xs text-fg-subtle">
+                <span className="truncate">{t("launcher.projects.team.uncloned", { server: serverDisplayName(session) })}</span>
+                <span className="h-px flex-1 bg-edge" aria-hidden />
+            </div>
+            {projects.map(project => {
+                const version = lastVersionLine(project, session.account, t, formatDate);
+                const empty = isEmptyOnServer(project);
+                const title = projectTitle(project);
+                return (
+                    <div key={project.id} className="relative group">
+                        <button
+                            type="button"
+                            onClick={() => onOpen(project)}
+                            onContextMenu={(e) => {
+                                e.preventDefault();
+                                onMenu(project, e.clientX, e.clientY);
+                            }}
+                            disabled={disabled}
+                            data-uncloned-project={project.id}
+                            data-tip={empty ? undefined : t("launcher.projects.team.clone.hint", { name: title })}
+                            className="w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <span
+                                aria-hidden
+                                className="relative flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-sm font-medium text-white/90 opacity-60"
+                                style={{ backgroundColor: nameMonogramColor(title) }}
+                            >
+                                {nameInitials(title)}
+                                <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-surface text-fg-muted">
+                                    <CloudDownload className="h-3 w-3" />
+                                </span>
+                            </span>
+                            <span className="flex-1 min-w-0">
+                                <span className="flex items-baseline gap-2 min-w-0">
+                                    <span className="text-sm truncate text-fg">{title}</span>
+                                    <span className="flex flex-shrink-0 items-center gap-1 text-2xs text-fg-subtle">
+                                        <Users className="w-3 h-3" />
+                                        {t("launcher.projects.team.label")}
+                                    </span>
+                                </span>
+                                <span className="flex gap-2 text-xs text-fg-subtle">
+                                    {project.description !== "" && <span className="min-w-0 truncate">{project.description}</span>}
+                                    {version !== null && <span className="shrink-0">{version}</span>}
+                                    <span className="shrink-0">
+                                        {t(empty ? "launcher.servers.nothingSent" : "launcher.projects.team.notCloned")}
+                                    </span>
+                                </span>
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                onMenu(project, rect.right, rect.bottom + 4);
+                            }}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
+                            data-tip={t("launcher.projects.moreActions")}
+                            aria-label={t("launcher.projects.moreActionsNamed", { name: title })}
+                        >
+                            <MoreVertical className="w-4 h-4" />
+                        </button>
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+/**
+ * A server project's page - description, who made it, its size, its versions, and taking it off
+ * the server - as a dialog over the home list, which is where the Team tab's own list used to
+ * open it. Its one primary control opens the copy here or clones one.
+ */
+function ServerProjectDetailModal({
+    session,
+    project,
+    local,
+    onClone,
+    onOpen,
+    onForget,
+    onClose,
+}: {
+    session: VcsServerSession;
+    project: VcsServerProject;
+    local: ReturnType<typeof localCopyOf>;
+    onClone: (project: VcsServerProject) => void;
+    onOpen: (projectPath: string) => void;
+    onForget: () => Promise<boolean>;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    return (
+        <Modal isOpen onClose={onClose} title={t("launcher.projects.team.detailsTitle")} size="lg">
+            <div className="flex h-[19rem] min-h-0 flex-col" data-projects-detail={project.id}>
+                <ServerProjectDetailView
+                    remoteOrigin={session.remoteOrigin}
+                    project={project}
+                    server={serverDisplayName(session)}
+                    account={session.account}
+                    canDetail={serverCan(session, "session")}
+                    canHistory={serverCan(session, "project-history")}
+                    onForget={onForget}
+                    action={(
+                        <ProjectAction
+                            project={project}
+                            local={local}
+                            onOpen={onOpen}
+                            onGet={onClone}
+                        />
+                    )}
+                />
+            </div>
+        </Modal>
+    );
+}
+
+/** A failure from the last action, selectable to copy into a report, and closable. */
+function OperationError({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+    const { t } = useTranslation();
+    return (
+        <div className="mb-3 flex items-start gap-2 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+            <span className="nl-selectable-text min-w-0 flex-1 break-words">{message}</span>
+            <button
+                type="button"
+                className="shrink-0 rounded-md p-0.5 text-danger/80 hover:bg-danger/10 hover:text-danger"
+                aria-label={t("common.close")}
+                data-tip={t("common.close")}
+                onClick={onDismiss}
+            >
+                <X className="h-3.5 w-3.5" />
+            </button>
         </div>
     );
 }
@@ -413,7 +1084,7 @@ function WelcomePane({
     onOpenFolder,
 }: {
     isBusy: boolean;
-    onAddProject: () => void;
+    onAddProject: (event: MouseEvent<HTMLElement>) => void;
     onOpenFolder: () => void;
 }) {
     const { t } = useTranslation();
@@ -430,6 +1101,7 @@ function WelcomePane({
                     label={t("launcher.projects.addProject")}
                     onClick={onAddProject}
                     disabled={isBusy}
+                    tourTarget="launcher-add-project"
                 />
                 <WelcomeAction
                     icon={<FolderOpen className="h-6 w-6" />}
@@ -454,17 +1126,20 @@ function WelcomeAction({
     label,
     onClick,
     disabled,
+    tourTarget,
 }: {
     icon: ReactNode;
     label: string;
-    onClick: () => void;
+    onClick: (event: MouseEvent<HTMLElement>) => void;
     disabled: boolean;
+    tourTarget?: string;
 }) {
     return (
         <button
             type="button"
             onClick={onClick}
             disabled={disabled}
+            data-tour={tourTarget}
             className={cn(
                 "group flex w-24 flex-col items-center gap-2 cursor-default",
                 "text-fg-muted hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed",
@@ -563,3 +1238,161 @@ function MissingProjectDialog({
 }
 
 
+
+/**
+ * What opening a project on a server answers while this machine is not signed in to that server.
+ *
+ * Signing in leads, because that is what brings the project back to its team. Opening it as it is
+ * comes next, and is the only way for a project on a Lore server that is not a Team server, which
+ * nothing signs in to: what is changed is kept here, and goes to the server once signed in.
+ */
+function TeamProjectGateDialog({
+    project,
+    server,
+    error,
+    busy,
+    onSignIn,
+    onOpenAnyway,
+    onDetach,
+    onClose,
+}: {
+    project: ProjectFolderTarget;
+    server: string;
+    error: string | null;
+    busy: boolean;
+    onSignIn: () => void;
+    onOpenAnyway: () => void;
+    onDetach: () => Promise<void>;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+
+    return (
+        <Modal
+            isOpen
+            onClose={onClose}
+            title={t("launcher.projects.team.gate.title", { server })}
+            size="md"
+            footer={
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={() => void onDetach()}
+                        disabled={busy}
+                        data-team-gate="detach"
+                    >
+                        {t("launcher.projects.team.gate.detach")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={onOpenAnyway}
+                        disabled={busy}
+                        data-team-gate="open"
+                    >
+                        {t("launcher.projects.team.gate.openAnyway")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
+                        onClick={onSignIn}
+                        disabled={busy}
+                        data-team-gate="sign-in"
+                    >
+                        {t("launcher.projects.team.gate.signIn")}
+                    </button>
+                </div>
+            }
+        >
+            <p className="text-sm text-fg">{t("launcher.projects.team.gate.message")}</p>
+            <div className="my-3 rounded-md bg-fill-subtle px-3 py-2">
+                <div className="text-sm text-fg truncate">{project.name}</div>
+                <div className="text-xs text-fg-subtle break-all">{project.path}</div>
+            </div>
+            <p className="text-sm text-fg-muted">{t("launcher.projects.team.gate.note")}</p>
+            {error && (
+                <div className="mt-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+                    {error}
+                </div>
+            )}
+        </Modal>
+    );
+}
+
+/**
+ * Put a project on this machine on the account's server, and open it there.
+ *
+ * Everything about it goes: its content and the versions it has. It stays where it is on this
+ * disk and becomes the author's copy of the team project.
+ */
+function UploadProjectDialog({
+    project,
+    session,
+    onUploaded,
+    onClose,
+}: {
+    project: RecentlyOpenedProject;
+    session: VcsServerSession;
+    onUploaded: (project: RecentlyOpenedProject) => void;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
+    const server = serverDisplayName(session);
+
+    const upload = async () => {
+        setBusy(true);
+        setFailure(null);
+        // No name: it goes under its app id, which the main process reads out of the project.
+        const sent = await getInterface().vcs.publishProject(project.path, session.remoteOrigin, "").catch(() => null);
+        if (sent?.success && sent.data.ok) {
+            await nameServerProject(session.remoteOrigin, project.path, project.name);
+            onUploaded(project);
+            return;
+        }
+        setBusy(false);
+        // It goes under its app id, so that is what is taken: another project may well share its title.
+        if (sent?.success && !sent.data.ok) setFailure(t(sent.data.problem.kind === "name-taken"
+            ? "launcher.projects.team.upload.taken"
+            : SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
+        else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.errorProjectOpen" : "launcher.projects.team.upload.failed"));
+    };
+
+    return (
+        <Modal
+            isOpen
+            // Not closed from outside while it is sending: closing it would read as stopping it.
+            onClose={() => { if (!busy) onClose(); }}
+            title={t("launcher.projects.team.upload.title", { server })}
+            size="sm"
+            footer={
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={onClose}
+                        disabled={busy}
+                    >
+                        {t("common.cancel")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
+                        onClick={() => void upload()}
+                        disabled={busy}
+                        data-projects-action="upload"
+                    >
+                        {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        {t(busy ? "launcher.projects.team.upload.busy" : "launcher.projects.team.upload.confirm")}
+                    </button>
+                </div>
+            }
+        >
+            <p className="text-sm text-fg">{t("launcher.projects.team.upload.message", { name: project.name, server })}</p>
+            <p className="mt-2 text-sm text-fg-muted">{t("launcher.projects.team.upload.note")}</p>
+            {failure && <p className="mt-3 text-sm text-danger" role="alert">{failure}</p>}
+        </Modal>
+    );
+}

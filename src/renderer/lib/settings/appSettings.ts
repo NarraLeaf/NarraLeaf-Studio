@@ -1,5 +1,6 @@
 import { AppSettingDefinition, SettingCategory, SettingScope } from "@/lib/settings/models";
 import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MENU_BAR_MODES } from "@/lib/settings/menuBarOptions";
+import { TEAM_AVATAR_VISIBLE_DEFAULT, TEAM_AVATAR_VISIBLE_KEY, TEAM_LATENCY_VISIBLE_DEFAULT, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
 import { SettingValueType } from "@/lib/settings/types";
 import {
     EDITOR_FONT_FAMILY_DEFAULT,
@@ -29,12 +30,15 @@ import {
     STORY_ROW_HIGHLIGHT_OPTIONS,
 } from "@/lib/settings/storyRowHighlightOptions";
 import {
-    GROUP_SUBMENUS_DEFAULT,
-    GROUP_SUBMENUS_KEY,
-    CHARACTER_LIST_GROUPING_DEFAULT,
     CHARACTER_LIST_GROUPING_KEY,
-    CHARACTER_LIST_GROUPING_OPTIONS,
+    CHARACTER_LIST_LAYOUT_DEFAULT,
+    CHARACTER_LIST_LAYOUT_OPTIONS,
 } from "@/lib/settings/characterListOptions";
+import {
+    TEAM_PROJECTS_PLACEMENT_DEFAULT,
+    TEAM_PROJECTS_PLACEMENT_KEY,
+    TEAM_PROJECTS_PLACEMENT_OPTIONS,
+} from "@/lib/settings/teamProjectsPlacement";
 import {
     SPELLCHECK_FOLLOW_PROJECT,
     SPELLCHECK_LANGUAGE_DEFAULT,
@@ -65,7 +69,7 @@ import {
     QUIT_CHECKPOINT_TIMEOUT_MIN_SECONDS,
     QUIT_CHECKPOINT_TIMEOUT_STEP_SECONDS,
 } from "@shared/constants/quit";
-import { isMacPlatform, isWindowsPlatform } from "@/lib/app/platform";
+import { isLinuxPlatform, isMacPlatform, isWindowsPlatform } from "@/lib/app/platform";
 import { LOCALE_META, SUPPORTED_LOCALES } from "@shared/i18n";
 import { deviceDefaultLocale } from "@/lib/i18n/deviceLocale";
 import { clearAllProjectStats } from "@/lib/stats/clearAllProjectStats";
@@ -244,6 +248,16 @@ export const AppSettingCategories: SettingCategory[] = [
  * their rows stay in place, closed, with the reason - an address typed there is kept, and the author
  * can see it is not the one in use.
  */
+/**
+ * The two Team rows (avatar, latency) only mean something once this machine is signed in to a Team
+ * server: without an account there is nothing to show or to time.
+ */
+async function teamSignInAvailability(): Promise<{ enabled: boolean }> {
+    const { getInterface } = await import("@/lib/app/bridge");
+    const listed = await getInterface().vcs.listServers().catch(() => null);
+    return { enabled: listed?.success === true && listed.data.servers.length > 0 };
+}
+
 async function customStoreSourceAvailability(): Promise<{ enabled: boolean; reasonKey?: "settings.items.storeSource.customOnly" }> {
     const { getInterface } = await import("@/lib/app/bridge");
     const result = await getInterface().app.state.getGlobalState(STORE_SOURCE_KEY);
@@ -391,6 +405,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // for Updates row still work, so this turns off the *asking*, not the feature.
         key: UPDATE_AUTO_CHECK_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Check for updates automatically",
@@ -404,6 +419,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the two presses: the check announces the version, Download in the panel starts it.
         key: UPDATE_AUTO_DOWNLOAD_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Download updates automatically",
@@ -411,8 +427,8 @@ export const AppSettings: AppSettingDefinition[] = [
         description: "A new version is downloaded and prepared in the background. Restarting Studio applies it.",
         descriptionKey: "update.setting.autoDownload.description",
         defaultValue: true,
-        // Only Windows installs its own updates; elsewhere there is nothing for this to download.
-        visible: () => isWindowsPlatform(),
+        // Linux installs its own AppImage updates, so it needs the same switch Windows has.
+        visible: () => isWindowsPlatform() || isLinuxPlatform(),
     },
     {
         // Read by the main process's UpdateManager at every check (`updateSource.ts`). Automatic asks
@@ -421,6 +437,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // where Studio looks for a newer version and which release page it links to.
         key: UPDATE_SOURCE_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Update download source",
@@ -448,6 +465,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // and the tray's Check for Updates row both send it (`UPDATE_PANEL_SETTING_KEY`).
         key: UPDATE_PANEL_SETTING_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "softwareUpdate",
@@ -645,14 +663,16 @@ export const AppSettings: AppSettingDefinition[] = [
         // Applied by the Story scene editor via `storyEditorTextStyle.tsx`.
         key: "editor.fontSize",
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Integer,
         label: "Story editor font size",
         labelKey: "settings.items.editorFontSize.label",
-        description: `Font size (px) for story text in the scene editor (${EDITOR_FONT_SIZE_MIN}-${EDITOR_FONT_SIZE_MAX}).`,
+        description: `Font size for story text in the scene editor (${EDITOR_FONT_SIZE_MIN}-${EDITOR_FONT_SIZE_MAX}).`,
         descriptionKey: "settings.items.editorFontSize.description",
         descriptionParams: { min: EDITOR_FONT_SIZE_MIN, max: EDITOR_FONT_SIZE_MAX },
         defaultValue: EDITOR_FONT_SIZE_DEFAULT,
+        unit: "px",
     },
     {
         // Applied by the Story scene editor via `storyEditorTextStyle.tsx`.
@@ -663,6 +683,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // this list (see `editorFontCssFamily`, which is what actually has to accept it).
         key: "editor.fontFamily",
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Font,
         label: "Story editor font",
@@ -686,6 +707,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // settings change, which would take the undo stack with it.
         key: EDITOR_LINE_NUMBERS_KEY,
         category: "editor",
+        group: "textEditor",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show line numbers",
@@ -699,6 +721,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // as the line-number gutter above.
         key: EDITOR_SOFT_WRAP_KEY,
         category: "editor",
+        group: "textEditor",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Wrap long lines",
@@ -711,6 +734,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // Applied by the workspace editor area (`EditorGroup` keep-alive logic).
         key: "editor.maxActiveEditors",
         category: "editor",
+        group: "editorTabs",
         scope: SettingScope.Global,
         type: SettingValueType.Integer,
         label: "Maximum active editors",
@@ -726,6 +750,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the chosen one automatically. Gates only the exec-output direction.
         key: "blueprint.dragConnect.execOutput",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from execution output pins to create nodes",
@@ -739,6 +764,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // direction: only nodes that accept the dragged pin's value type are offered.
         key: "blueprint.dragConnect.dataOutput",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from data output pins to create nodes",
@@ -752,6 +778,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // input pin: the new node's matching output is wired into that input.
         key: "blueprint.dragConnect.input",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from input pins to create nodes",
@@ -768,6 +795,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the editor's fallback, both come from `slashAtAliasDefault()`. See globalState.ts.
         key: SLASH_AT_ALIAS_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Use “@” to open the action creator",
@@ -788,6 +816,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // canonical English spellings parse in every locale regardless.
         key: LOCALIZED_COMMANDS_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show story commands in the interface language",
@@ -806,6 +835,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the words that told them apart.
         key: HIDE_PARAM_NAMES_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Commands show only parameter values",
@@ -823,6 +853,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // writing, highlighting the directives suits staging.
         key: STORY_ROW_HIGHLIGHT_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Highlight story rows",
@@ -838,41 +869,43 @@ export const AppSettings: AppSettingDefinition[] = [
         },
     },
     {
-        // Applied wherever the cast is offered for picking: the story editor's speaker picker (the
-        // "#" slot and the nametag) and the voice table's speaker filter. It arranges a list and
-        // nothing else - every character is offered either way, and the groups themselves are the
-        // Characters panel's, which this cannot change. Grouped by default; a project that files no
-        // cast groups sees the same list under both.
+        // Applied wherever the cast is offered for picking: the story editor's candidate menus (the
+        // "#" slot, the nametag and command arguments, where asset folders follow it too) and the
+        // voice table's speaker filter. It arranges a list and nothing else - every character is
+        // offered either way, and the groups themselves are the Characters panel's, which this cannot
+        // change. A project that files nothing sees the same list under all three.
         key: CHARACTER_LIST_GROUPING_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
-        label: "Character lists",
+        label: "Groups when picking a character",
         labelKey: "settings.items.characterListGrouping.label",
-        description: "How the cast is arranged where a character is picked.",
+        description: "How character groups are shown where a character is picked. In the story editor's menus, asset folders follow it too.",
         descriptionKey: "settings.items.characterListGrouping.description",
-        defaultValue: CHARACTER_LIST_GROUPING_DEFAULT,
-        options: [...CHARACTER_LIST_GROUPING_OPTIONS],
+        defaultValue: CHARACTER_LIST_LAYOUT_DEFAULT,
+        options: [...CHARACTER_LIST_LAYOUT_OPTIONS],
         optionLabelKeys: {
+            submenus: "settings.items.characterListGrouping.options.submenus",
             grouped: "settings.items.characterListGrouping.options.grouped",
             all: "settings.items.characterListGrouping.options.all",
         },
     },
     {
-        // Read by the story editor's candidate menus: the speaker picker (the "#" slot and the
-        // nametag) files characters under their cast groups, the argument menu files assets under
-        // their folders and characters under their groups. On, each group or folder is one entry
-        // whose contents open in a column beside it; off, everything is one list. Typing a name lists
-        // the matches either way.
-        key: GROUP_SUBMENUS_KEY,
+        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
+        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
+        // control: they are taken only for scenes that changed, and never while the workspace is
+        // frozen.
+        key: "story.autoSnapshot.enabled",
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
-        label: "Show groups as submenus",
-        labelKey: "settings.items.groupSubmenus.label",
-        description: "In candidate menus, each character group and asset folder is one entry whose contents open in a column beside it.",
-        descriptionKey: "settings.items.groupSubmenus.description",
-        defaultValue: GROUP_SUBMENUS_DEFAULT,
+        label: "Automatic scene snapshots",
+        labelKey: "settings.items.autoSnapshotEnabled.label",
+        description: "While you edit, keeps a copy of each changed scene every 10 minutes, shown in the Scene History panel.",
+        descriptionKey: "settings.items.autoSnapshotEnabled.description",
+        defaultValue: true,
     },
     {
         /**
@@ -888,6 +921,7 @@ export const AppSettings: AppSettingDefinition[] = [
          */
         key: SPELLCHECK_LANGUAGE_KEY,
         category: "editor",
+        group: "spellcheck",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Spellcheck language",
@@ -930,6 +964,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the row above can have nothing to offer.
         key: "editor.dictionaries",
         category: "editor",
+        group: "spellcheck",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "dictionaries",
@@ -945,6 +980,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // closing that window hands the editor back to the workspace or ends it.
         key: DETACHED_EDITOR_ON_CLOSE_KEY,
         category: "editor",
+        group: "editorTabs",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "When a detached editor window closes",
@@ -970,6 +1006,20 @@ export const AppSettings: AppSettingDefinition[] = [
         labelKey: "settings.items.confirmBeforeClose.label",
         description: "Ask for confirmation when you close a workspace window.",
         descriptionKey: "settings.items.confirmBeforeClose.description",
+        defaultValue: false,
+    },
+    {
+        // Applied by the main process in `App.handleWorkspaceExitRequest`, for the close box,
+        // the macOS red light and Cmd+W. Only when the window was the last workspace on screen;
+        // File ▸ Back to Launcher goes home whichever way this is set.
+        key: "workspace.launcherAfterLastClose",
+        category: "workspace",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show the launcher after closing a workspace",
+        labelKey: "settings.items.closeShowsLauncher.label",
+        description: "When off, closing the last workspace leaves NarraLeaf Studio running in the background with no window open.",
+        descriptionKey: "settings.items.closeShowsLauncher.description",
         defaultValue: false,
     },
     {
@@ -1075,6 +1125,26 @@ export const AppSettings: AppSettingDefinition[] = [
         defaultValue: "",
     },
     {
+        // Where the launcher lists the projects on the Team server the account menu shows: in
+        // the Projects tab beside the ones on this disk, or in the Team tab on their own. Read
+        // live by both tabs, so a change moves the list without reopening the window. See
+        // lib/settings/teamProjectsPlacement.
+        key: TEAM_PROJECTS_PLACEMENT_KEY,
+        category: "servers",
+        scope: SettingScope.Global,
+        type: SettingValueType.Enum,
+        label: "Team projects",
+        labelKey: "settings.items.teamProjectsPlacement.label",
+        description: "Where the launcher lists the projects on your Team server.",
+        descriptionKey: "settings.items.teamProjectsPlacement.description",
+        defaultValue: TEAM_PROJECTS_PLACEMENT_DEFAULT,
+        options: [...TEAM_PROJECTS_PLACEMENT_OPTIONS],
+        optionLabelKeys: {
+            projects: "settings.items.teamProjectsPlacement.options.projects",
+            team: "settings.items.teamProjectsPlacement.options.team",
+        },
+    },
+    {
         // Rendered by `SETTING_PANELS.agentAccess`. Nothing is stored under this key: agent access
         // lives in main (`<userData>/agent-mcp.json`, owner-only), because it holds the token and
         // decides whether an outside program may change a project - and every renderer can write
@@ -1123,6 +1193,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // measures the buckets over IPC and clears them the same way.
         key: "data.cache",
         category: "data",
+        group: "cacheAndLogs",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "cacheInventory",
@@ -1137,6 +1208,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // so this cannot become a way to open an arbitrary directory.
         key: "data.openLogsFolder",
         category: "data",
+        group: "cacheAndLogs",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Studio's log files",
@@ -1176,6 +1248,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // reset below on purpose - see `resetSettings`.
         key: "data.resetWorkspaceLayout",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Reset the workspace layout",
@@ -1193,6 +1266,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // statistics are refused by the main process, so this cannot take them with it.
         key: "data.resetAllPreferences",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Reset all settings",
@@ -1212,6 +1286,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // its own window and has no current project; the per-project reset lives on the dashboard.
         key: "dashboard.clearAllStats",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Clear all statistics data",
@@ -1282,6 +1357,37 @@ export const AppSettings: AppSettingDefinition[] = [
         description: "The search box in the middle of the title bar.",
         descriptionKey: "settings.items.titleBarSearchVisible.description",
         defaultValue: true,
+    },
+    {
+        // Read by the workspace title bar (`TeamAccountAvatar`). Only meaningful while a window has
+        // a session with a Team server, so the row is absent until this machine is signed in to
+        // one: without an account there is nothing for it to show or hide.
+        key: TEAM_AVATAR_VISIBLE_KEY,
+        category: "appearance",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show Team avatar",
+        labelKey: "settings.items.teamAvatarVisible.label",
+        description: "Your Team account in the title bar, while a project is connected to a Team server.",
+        descriptionKey: "settings.items.teamAvatarVisible.description",
+        defaultValue: TEAM_AVATAR_VISIBLE_DEFAULT,
+        availability: teamSignInAvailability,
+        hiddenWhenUnavailable: true,
+    },
+    {
+        // Read by the status bar's Team cell (`TeamStatusEntry`), which pings the server only while
+        // this is on. Absent until this machine is signed in to a Team server, like the avatar.
+        key: TEAM_LATENCY_VISIBLE_KEY,
+        category: "appearance",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show Team server latency",
+        labelKey: "settings.items.teamLatencyVisible.label",
+        description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
+        descriptionKey: "settings.items.teamLatencyVisible.description",
+        defaultValue: TEAM_LATENCY_VISIBLE_DEFAULT,
+        availability: teamSignInAvailability,
+        hiddenWhenUnavailable: true,
     },
     {
         // Nothing is stored under this key - the background's own settings (image, opacity, fill,
@@ -1426,9 +1532,10 @@ export const AppSettings: AppSettingDefinition[] = [
         availability: customStoreSourceAvailability,
     },
     {
-        // Read by the main-process GameBuildManager (readElectronMirror) and
-        // passed to electron-builder as electronDownload.mirror for cross-platform
-        // game builds. Empty = official Electron download source.
+        // Read by the main-process GameBuildManager (readElectronMirror) and handed to the
+        // packaging worker, which downloads Electron from it for cross-platform game builds
+        // (buildWorker/electronRelease.ts). Empty = official Electron download source. Only an
+        // https address is accepted; the build refuses any other when it starts.
         key: "build.electronMirror",
         category: "network",
         scope: SettingScope.Global,

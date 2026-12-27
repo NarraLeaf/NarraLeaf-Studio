@@ -5,6 +5,7 @@ import type { WeatherBakeSpec } from "@shared/weather/model";
 import {
     createWeatherRenderPool,
     resolveWeatherRenderThreads,
+    weatherRenderMemoryBudget,
     weatherRenderThreadCount,
     weatherRenderThreadFootprint,
     WEATHER_RENDER_THREADS,
@@ -120,6 +121,25 @@ describe("the weather render pool", () => {
         expect(await pool.next()).toBeNull();
     });
 
+    it("finishes a pending read when closing terminates its render thread", async () => {
+        const pool = createWeatherRenderPool(SPEC, {
+            threads: 1,
+            spawn: () => {
+                let rejectFrame: (error: Error) => void = () => undefined;
+                return {
+                    render: () => new Promise((_resolve, reject) => { rejectFrame = reject; }),
+                    close: () => rejectFrame(new Error("thread terminated")),
+                };
+            },
+        });
+        const pending = pool.next();
+
+        pool.close();
+
+        await expect(pending).resolves.toBeNull();
+        await expect(pool.next()).resolves.toBeNull();
+    });
+
     it("reports a thread that died rather than handing back a short clip", async () => {
         // A truncated stream makes the encoder complain about its input, which names the wrong
         // thing entirely. The bake turns this into its own sentence.
@@ -201,5 +221,16 @@ describe("how many threads a bake asks for", () => {
             .toBe(weatherRenderThreadCount(SPEC, os.cpus().length));
         expect(resolveWeatherRenderThreads(SPEC, null, { NLS_WEATHER_BAKE_THREADS: "lots" }))
             .toBe(weatherRenderThreadCount(SPEC, os.cpus().length));
+    });
+});
+
+describe("weatherRenderMemoryBudget", () => {
+    const MiB = 1024 * 1024;
+    const GiB = 1024 * MiB;
+
+    it("halves the budget on an 8 GB machine and caps at the existing gigabyte", () => {
+        expect(weatherRenderMemoryBudget(8 * GiB)).toBe(512 * MiB);
+        expect(weatherRenderMemoryBudget(4 * GiB)).toBe(256 * MiB);
+        expect(weatherRenderMemoryBudget(64 * GiB)).toBe(1024 * MiB);
     });
 });

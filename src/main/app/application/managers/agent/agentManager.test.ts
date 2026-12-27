@@ -237,3 +237,77 @@ describe("AgentManager routing with more than one project open", () => {
         expect(only.invokeIpcRequest).toHaveBeenCalledTimes(1);
     });
 });
+
+/**
+ * `writesConfirmed`: a call whose write the author has already answered for, one call at a time, in
+ * Studio's own window. It may pass exactly one refusal - the Settings switch that governs agents
+ * connected from outside - and nothing else changes for it.
+ */
+describe("AgentManager calls whose write the author confirmed", () => {
+    const confirmed = { clientName: "Sidechat", writesConfirmed: true };
+
+    it("run while that switch is off, where the same call without it is refused", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace]);
+        expect((await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, ctx)).ok).toBe(false);
+        expect(workspace.invokeIpcRequest).not.toHaveBeenCalled();
+
+        const result = await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, confirmed);
+        expect(result.ok).toBe(true);
+        expect(workspace.invokeIpcRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it("reach the workspace as allowed to write, so its own gate does not refuse what main let through", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace]);
+        await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, confirmed);
+        const request = workspace.invokeIpcRequest.mock.calls[0][1];
+        expect(request.policy.writesEnabled).toBe(true);
+    });
+
+    it("leave a read's policy as the author's switch has it", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace]);
+        await manager.callTool(tool("story_list"), {}, { clientName: "Sidechat" });
+        const request = workspace.invokeIpcRequest.mock.calls[0][1];
+        expect(request.policy.writesEnabled).toBe(false);
+    });
+
+    it("leave an outside agent's policy as the author's switch has it", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace], { allowWrites: true });
+        await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, ctx);
+        const request = workspace.invokeIpcRequest.mock.calls[0][1];
+        expect(request.policy.writesEnabled).toBe(true);
+        expect(request.clientName).toBe("test-client");
+    });
+
+    it("still refuse a write that does not name its project while several are open", async () => {
+        const a = fakeWorkspace(path.resolve("/games/a"));
+        const b = fakeWorkspace(path.resolve("/games/b"));
+        const manager = await createManager([a, b]);
+        const result = await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, confirmed);
+        expect(result).toMatchObject({ ok: false, error: { code: "no_workspace" } });
+        expect(a.invokeIpcRequest).not.toHaveBeenCalled();
+        expect(b.invokeIpcRequest).not.toHaveBeenCalled();
+    });
+
+    it("still refuse a write to a project that is not trusted", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace]);
+        Object.assign((manager as unknown as { app: Record<string, unknown> }).app, {
+            projectTrustManager: { isTrusted: () => false },
+        });
+        const result = await manager.callTool(tool("scene_rename"), { scene: "s", name: "t" }, confirmed);
+        expect(result).toMatchObject({ ok: false, error: { code: "untrusted" } });
+        expect(workspace.invokeIpcRequest).not.toHaveBeenCalled();
+    });
+
+    it("still refuse a write to a project no window has open", async () => {
+        const workspace = fakeWorkspace(path.resolve("/games/a"));
+        const manager = await createManager([workspace]);
+        const result = await manager.callTool(tool("scene_rename"), { scene: "s", name: "t", project: path.resolve("/games/elsewhere") }, confirmed);
+        expect(result).toMatchObject({ ok: false, error: { code: "no_workspace" } });
+        expect(workspace.invokeIpcRequest).not.toHaveBeenCalled();
+    });
+});

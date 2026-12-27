@@ -1,11 +1,13 @@
 import { getInterface } from "@/lib/app/bridge";
 import type { StoryDocument, StoryId } from "@shared/types/story";
+import { expandStoryCustomCommandsInDocument } from "@shared/story/customCommands";
 import { weatherBakeKey } from "@shared/weather/bakeKey";
 import type { WeatherBakeSpec } from "@shared/weather/model";
 import { collectWeatherSpecs } from "@shared/weather/stage";
 import { Service } from "../Service";
 import { Services, type WorkspaceContext } from "../services";
 import { ProjectService } from "../core/ProjectService";
+import { StoryCustomCommandService } from "../story/StoryCustomCommandService";
 import { StoryService } from "../story/StoryService";
 import { UIDocumentService } from "../ui-editor/UIDocumentService";
 
@@ -50,17 +52,21 @@ export class WeatherPrebakeService extends Service<WeatherPrebakeService> {
     protected async init(ctx: WorkspaceContext, depend: (services: Service[]) => Promise<void>): Promise<void> {
         await depend([
             ctx.services.get<StoryService>(Services.Story),
+            ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands),
             ctx.services.get<UIDocumentService>(Services.UIDocument),
             ctx.services.get<ProjectService>(Services.Project),
         ]);
 
         const storyService = ctx.services.get<StoryService>(Services.Story);
+        const customCommandService = ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands);
         const uiDocumentService = ctx.services.get<UIDocumentService>(Services.UIDocument);
         const projectService = ctx.services.get<ProjectService>(Services.Project);
 
         this.unsubs.push(
             storyService.onDocumentChanged(() => this.schedule()),
             storyService.onLibraryChanged(() => this.schedule()),
+            // A custom command can hold a weather row, which every call to it then asks for.
+            customCommandService.onCommandsChanged(() => this.schedule()),
             // The stage's design size is half of what a clip's identity is, so a resize means every
             // story now names different pictures than the ones already on disk.
             uiDocumentService.onDocumentChanged(() => this.schedule()),
@@ -99,11 +105,12 @@ export class WeatherPrebakeService extends Service<WeatherPrebakeService> {
     private async submit(): Promise<void> {
         const ctx = this.getContext();
         const storyService = ctx.services.get<StoryService>(Services.Story);
+        const customCommands = ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands).library();
         const documents: StoryDocument[] = [];
         for (const entry of storyService.listStories()) {
             const document = await this.readStory(storyService, entry.id);
             if (document) {
-                documents.push(document);
+                documents.push(expandStoryCustomCommandsInDocument(document, customCommands));
             }
         }
         const specs = collectWeatherSpecs(

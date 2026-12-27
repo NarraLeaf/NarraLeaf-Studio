@@ -40,8 +40,8 @@ import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { getAgentBridgeInterface, getInterface } from "@/lib/app/bridge";
 import { Service } from "../Service";
 import { Services, type WorkspaceContext } from "../services";
+import type { TeamDocumentsService } from "../teamDocs/TeamDocumentsService";
 import type { ConsoleService, ConsoleLogLevel } from "../core/ConsoleService";
-import type { LiveSessionService } from "../live/LiveSessionService";
 import { AgentFollowService, type AgentWriteTarget } from "./AgentFollowService";
 import { AgentActivityLog, type AgentActivityToolMeta } from "./AgentActivityLog";
 import { AgentOffscreenRenderer } from "./agentOffscreenRenderer";
@@ -153,7 +153,20 @@ export class AgentBridgeService extends Service<AgentBridgeService> {
     private state(): AgentCallResult {
         const follow = this.follow?.getState();
         const state: AgentWorkspaceState = { paused: follow?.paused ?? false, follow: follow?.follow ?? true };
+        const team = this.teamState();
+        if (team) state.team = team;
         return { ok: true, content: [{ type: "text", text: JSON.stringify(state) }], structured: state };
+    }
+
+    /** Whether this window's project is a Team project, and how it stands with its server. */
+    private teamState(): AgentWorkspaceState["team"] {
+        try {
+            const view = this.getContext().services.get<TeamDocumentsService>(Services.TeamDocuments)?.getView() ?? null;
+            return view === null ? undefined : { state: view.state, mayEdit: view.mayEdit };
+        } catch {
+            // Answered at once and from any moment, including before the services are up.
+            return undefined;
+        }
     }
 
     private async run(request: AgentCallRequest): Promise<AgentCallResult> {
@@ -227,8 +240,8 @@ export class AgentBridgeService extends Service<AgentBridgeService> {
             drivesGame: !internal && !plugin && descriptor?.drivesGame === true,
             policy: request.policy,
             paused: follow.getState().paused,
+            pausedBy: follow.getState().pausedBy,
             freeze: getProjectWriteFreeze(),
-            liveSession: this.liveSessionActive(ctx),
         });
         if (refused) {
             this.log("warning", request, `${request.tool} refused: ${refused.ok ? "" : refused.error.code}`);
@@ -291,14 +304,6 @@ export class AgentBridgeService extends Service<AgentBridgeService> {
     /** A call refused before it started: one finished entry, no running row. */
     private recordAtOnce(request: AgentCallRequest, result: AgentCallResult, meta?: AgentActivityToolMeta): void {
         this.activity.record(request.tool, request.clientName, "workspace", { ...finishOf(result), durationMs: 0 }, meta);
-    }
-
-    private liveSessionActive(ctx: WorkspaceContext): boolean {
-        try {
-            return ctx.services.get<LiveSessionService>(Services.Live).getView().phase !== "idle";
-        } catch {
-            return false;
-        }
     }
 
     private log(level: ConsoleLogLevel, request: AgentCallRequest, message: string): void {

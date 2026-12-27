@@ -104,10 +104,10 @@ describe("a transfer that cannot reach its server", () => {
             project: "p1",
             transferId: "t2",
             label: "asset-2",
-            destination: path.join(directory, "content", "asset-2.png"),
+            destination: path.join(directory, "assets", "content", "asset-2.png"),
             size: 128,
             digest: "abc",
-        });
+        }, directory);
         expect(answered).toEqual({ ok: true, kind: "accepted" });
 
         const views = transfers.views();
@@ -128,10 +128,10 @@ describe("what a restart picks up", () => {
             project: "p1",
             transferId: "t3",
             label: "asset-3",
-            destination: path.join(directory, "content", "asset-3.png"),
+            destination: path.join(directory, "assets", "content", "asset-3.png"),
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         // The journal is written behind the answer, so give the queued write its turn.
         await new Promise<void>((settle) => setTimeout(settle, 20));
         const written = await fs.readFile(path.join(directory, JOURNAL), "utf-8");
@@ -155,10 +155,10 @@ describe("what a restart picks up", () => {
             project: "p1",
             transferId: "t4",
             label: "asset-4",
-            destination: path.join(directory, "content", "asset-4.png"),
+            destination: path.join(directory, "assets", "content", "asset-4.png"),
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         await new Promise<void>((settle) => setTimeout(settle, 20));
 
         const second = engine(directory);
@@ -166,7 +166,7 @@ describe("what a restart picks up", () => {
             action: "resume",
             remoteOrigin: "nlteam://elsewhere",
             project: "p1",
-        });
+        }, directory);
         expect(answered).toEqual({ ok: true, kind: "accepted", count: 1 });
 
         // A different project's resume touches nothing.
@@ -175,7 +175,7 @@ describe("what a restart picks up", () => {
             action: "resume",
             remoteOrigin: "nlteam://elsewhere",
             project: "p2",
-        });
+        }, directory);
         expect(other).toEqual({ ok: true, kind: "accepted", count: 0 });
     });
 
@@ -200,7 +200,7 @@ describe("what a restart picks up", () => {
 describe("abandoning", () => {
     it("takes out the half of a file that had already landed", async () => {
         const directory = await temporary();
-        const destination = path.join(directory, "content", "asset-5.png");
+        const destination = path.join(directory, "assets", "content", "asset-5.png");
         await fs.mkdir(path.dirname(destination), { recursive: true });
         await fs.writeFile(partial(destination), randomBytes(500));
 
@@ -214,7 +214,7 @@ describe("abandoning", () => {
             destination,
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         await transfers.handle({
             action: "abandon",
             remoteOrigin: "nlteam://nowhere",
@@ -297,12 +297,62 @@ describe("the boundary a path is held to", () => {
             await fs.mkdir(path.join(real, "assets", "content", "ab"), { recursive: true });
             await fs.mkdir(outside, { recursive: true });
             await fs.writeFile(path.join(outside, "secret.txt"), "x");
-            await fs.symlink(outside, path.join(real, "assets", "content", "cd"), "dir");
-            await fs.symlink(path.join(outside, "secret.txt"), path.join(real, "assets", "content", "ab", "link"));
+            // A junction where a folder is linked: made without privilege on Windows, a symlink elsewhere.
+            await fs.symlink(outside, path.join(real, "assets", "content", "cd"), "junction");
 
             expect(await fileIsInAssetContent(real, path.join(real, "assets", "content", "ab", "new"))).toBe(true);
             expect(await fileIsInAssetContent(real, path.join(real, "assets", "content", "cd", "new"))).toBe(false);
+
+            try {
+                await fs.symlink(path.join(outside, "secret.txt"), path.join(real, "assets", "content", "ab", "link"));
+            } catch (cause) {
+                // Windows links a file only for an account allowed to; the folder above needs no leave.
+                if (process.platform === "win32" && (cause as NodeJS.ErrnoException).code === "EPERM") return;
+                throw cause;
+            }
             expect(await fileIsInAssetContent(real, path.join(real, "assets", "content", "ab", "link"))).toBe(false);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    /**
+     * The link that the comparison used to follow on both sides: with the store itself somewhere
+     * else, every file "inside" it was somewhere else too, and read as inside.
+     */
+    it.each([
+        ["the store itself", ["assets", "content"]],
+        ["the folder the store is in", ["assets"]],
+    ])("refuses every file of a store when %s is a link out of the project", async (_what, linked) => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "nls-team-boundary-"));
+        try {
+            const real = path.join(root, "project");
+            const outside = path.join(root, "outside");
+            await fs.mkdir(path.join(real, ...linked.slice(0, -1)), { recursive: true });
+            await fs.mkdir(path.join(outside, "content", "ab"), { recursive: true });
+            await fs.writeFile(path.join(outside, "content", "ab", "there"), "x");
+            await fs.mkdir(path.join(outside, "ab"), { recursive: true });
+            await fs.writeFile(path.join(outside, "ab", "there"), "x");
+            await fs.symlink(outside, path.join(real, ...linked), "junction");
+
+            const store = path.join(real, "assets", "content");
+            expect(await fileIsInAssetContent(real, path.join(store, "ab", "there"))).toBe(false);
+            expect(await fileIsInAssetContent(real, path.join(store, "ab", "new"))).toBe(false);
+            expect(await fileIsInAssetContent(real, path.join(store, "cd", "ef", "new"))).toBe(false);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it("takes a file of a project that is itself kept behind a link, which is the author's own", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "nls-team-boundary-"));
+        try {
+            const kept = path.join(root, "kept");
+            const opened = path.join(root, "opened");
+            await fs.mkdir(path.join(kept, "assets", "content", "ab"), { recursive: true });
+            await fs.symlink(kept, opened, "junction");
+
+            expect(await fileIsInAssetContent(opened, path.join(opened, "assets", "content", "ab", "new"))).toBe(true);
         } finally {
             await fs.rm(root, { recursive: true, force: true });
         }

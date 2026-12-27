@@ -16,13 +16,14 @@ export class DirectoryService {
             if (result && result.success && result.data.dir) {
                 return { success: true, data: { dir: result.data.dir } };
             } else {
-                // Fallback to ~/Projects if API fails
-                console.warn("Failed to get platform-specific directory, using fallback");
-                return { success: true, data: { dir: "~/Projects" } };
+                // No guess in its place: a literal "~/Projects" is not a path the disk resolves, and
+                // the location box would offer it as if it were. Empty leaves the author to browse.
+                console.warn("Failed to get platform-specific directory");
+                return { success: false, error: "no default project directory" };
             }
         } catch (error) {
             console.error("Failed to get default project directory:", error);
-            return { success: true, data: { dir: "~/Projects" } };
+            return { success: false, error: String(error) };
         }
     }
 

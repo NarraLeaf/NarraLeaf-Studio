@@ -2,7 +2,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateState } from "@shared/constants/update";
-import { revealUpdatePanel, updateIsOnOffer, updateProgress, updateStatusKey } from "@/lib/app/updatePresentation";
+import {
+    revealUpdatePanel,
+    updateIsOnOffer,
+    updateProgress,
+    updateStatusKey,
+    updateUnsupportedKey,
+} from "@/lib/app/updatePresentation";
 import { UpdateIndicator } from "./UpdateIndicator";
 
 /**
@@ -96,6 +102,13 @@ describe("updatePresentation", () => {
         expect(updateIsOnOffer(state({ status: "error", availableVersion: "1.4.3" }))).toBe(true);
         expect(updateIsOnOffer(state({ status: "downloading", availableVersion: "1.4.3" }))).toBe(true);
     });
+
+    it("explains why a manual update cannot install itself", () => {
+        expect(updateUnsupportedKey(state({ status: "manual", blockedReason: "appimage" }))).toBe("update.unsupported.linuxAppImage");
+        expect(updateUnsupportedKey(state({ status: "manual", blockedReason: "location" }))).toBe("update.unsupported.macosLocation");
+        expect(updateUnsupportedKey(state({ status: "manual", blockedReason: "unsigned" }))).toBe("update.unsupported.macos");
+        expect(updateUnsupportedKey(state({ status: "manual" }))).toBe("update.unsupported.platform");
+    });
 });
 
 describe("UpdateIndicator", () => {
@@ -133,6 +146,16 @@ describe("UpdateIndicator", () => {
         expect(screen.queryByText("update.actions.cancel")).toBeNull();
         fireEvent.click(screen.getByText("update.actions.restart"));
         expect(bridge.install).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers the download page and Linux reason when a manual update cannot self-install", async () => {
+        await show(state({ status: "manual", availableVersion: "2.0.0", canInstall: false, blockedReason: "appimage" }));
+        fireEvent.click(screen.getByLabelText("update.indicator.label"));
+
+        expect(screen.getByText("update.status.manual(2.0.0)")).toBeTruthy();
+        expect(screen.getByText("update.unsupported.linuxAppImage")).toBeTruthy();
+        expect(screen.queryByText("update.actions.download")).toBeNull();
+        expect(screen.getByText("update.actions.openDownloadPage")).toBeTruthy();
     });
 
     it("can be opened by a notification", async () => {

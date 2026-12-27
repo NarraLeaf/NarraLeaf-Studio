@@ -6,7 +6,7 @@ import type { LintAlphaProbe, LintAssetEntry, LintContext, LintStoryEntry } from
 import { createTestLintContext } from "../testContext";
 import { resolveLintMessageParams, type LintFinding, type LintRuleId } from "../types";
 import { createTranslator } from "@shared/i18n";
-import { PORTABILITY_LINT_RULES } from "./portability";
+import { findPlatformGaps, platformGapsFor, PORTABILITY_LINT_RULES } from "./portability";
 
 /**
  * The `portability` rules. Most of them are as much about what they must stay quiet on as what they
@@ -37,6 +37,14 @@ function asset(id: string, name: string, overrides: Partial<LintAssetEntry> = {}
     return { id, type: AssetType.Image, name, ext: "png", meta: {}, tags: [], ...overrides };
 }
 
+/** A project whose every asset is used by something, unless the test says otherwise. */
+function mediaContext(overrides: Parameters<typeof createTestLintContext>[0] = {}): LintContext {
+    return createTestLintContext({
+        referencedAssetIds: new Set((overrides.assets ?? []).map(entry => entry.id)),
+        ...overrides,
+    });
+}
+
 describe("portability/media-format", () => {
     const oggAssets = [asset("bgm", "theme.ogg", { type: AssetType.Audio, ext: "ogg" })];
 
@@ -48,30 +56,30 @@ describe("portability/media-format", () => {
     const EVERY_PLATFORM = Object.keys(GAME_BUILD_FORMATS_BY_PLATFORM) as GameBuildPlatform[];
 
     it("says nothing when the project has never declared a build target", async () => {
-        const ctx = createTestLintContext({ assets: oggAssets, buildPlatforms: [] });
+        const ctx = mediaContext({ assets: oggAssets, buildPlatforms: [] });
 
         expect(await runRule("portability/media-format", ctx)).toEqual([]);
     });
 
     it("fires for a platform the project actually builds for", async () => {
-        const ctx = createTestLintContext({ assets: oggAssets, buildPlatforms: ["ios"] });
+        const ctx = mediaContext({ assets: oggAssets, buildPlatforms: ["ios"] });
 
         const findings = await runRule("portability/media-format", ctx);
 
         expect(findings).toHaveLength(1);
-        expect(findings[0].messageKey).toBe("lint.rule.portabilityMediaFormat.message");
+        expect(findings[0].messageKey).toBe("lint.rule.portabilityMediaFormat.messageSomeSafari");
         expect(findings[0].messageParams).toEqual({ asset: "theme.ogg", platform: "ios" });
         expect(findings[0].location).toEqual({ kind: "asset", assetId: "bgm", assetName: "theme.ogg" });
     });
 
     it("stays silent for a windows-only project", async () => {
-        const ctx = createTestLintContext({ assets: oggAssets, buildPlatforms: ["windows"] });
+        const ctx = mediaContext({ assets: oggAssets, buildPlatforms: ["windows"] });
 
         expect(await runRule("portability/media-format", ctx)).toEqual([]);
     });
 
     it("lists only the selected platforms that cannot play it", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             assets: [asset("bgm", "theme.ogg", { type: AssetType.Audio, ext: "ogg" })],
             buildPlatforms: ["windows", "web", "ios", "android"],
         });
@@ -83,12 +91,14 @@ describe("portability/media-format", () => {
     });
 
     it("names the platforms by their display names, joined the way each language writes a list", async () => {
-        const ctx = createTestLintContext({ assets: oggAssets, buildPlatforms: ["windows", "web", "ios"] });
+        const ctx = mediaContext({ assets: oggAssets, buildPlatforms: ["windows", "web", "ios"] });
 
         const [finding] = await runRule("portability/media-format", ctx);
 
-        expect(render("en", finding)).toBe("theme.ogg does not play on Web, iOS");
-        expect(render("zh", finding)).toBe("theme.ogg 在 Web、iOS 上无法播放");
+        // Only older versions of Safari lack the container, and the sentence says so: "does not play
+        // on Web" sent authors off to fix a web build that most players hear perfectly well.
+        expect(render("en", finding)).toBe("theme.ogg does not play in some versions of Safari (Web, iOS)");
+        expect(render("zh", finding)).toBe("theme.ogg 在部分版本的 Safari 上无法播放（Web、iOS）");
         expect(render("ja", finding)).toContain("Web、iOS");
         expect(render("zh", finding)).not.toMatch(/web|ios/);
     });
@@ -102,7 +112,7 @@ describe("portability/media-format", () => {
 
         const safari = await runRule(
             "portability/media-format",
-            createTestLintContext({ assets: oggAudio, buildPlatforms: ["web", "ios"] }),
+            mediaContext({ assets: oggAudio, buildPlatforms: ["web", "ios"] }),
         );
 
         expect(safari.map(entry => entry.messageParams)).toEqual([
@@ -114,7 +124,7 @@ describe("portability/media-format", () => {
         // Every Chromium target demuxes Ogg; only the 18.4 container gap is being reported.
         const chromium = await runRule(
             "portability/media-format",
-            createTestLintContext({ assets: oggAudio, buildPlatforms: ["windows", "macos", "linux", "android"] }),
+            mediaContext({ assets: oggAudio, buildPlatforms: ["windows", "macos", "linux", "android"] }),
         );
 
         expect(chromium).toEqual([]);
@@ -125,7 +135,7 @@ describe("portability/media-format", () => {
         for (const platform of EVERY_PLATFORM) {
             const findings = await runRule(
                 "portability/media-format",
-                createTestLintContext({
+                mediaContext({
                     assets: [asset("v1", "cut.ogv", { type: AssetType.Video, ext: "ogv" })],
                     buildPlatforms: [platform],
                 }),
@@ -134,10 +144,17 @@ describe("portability/media-format", () => {
         }
 
         expect(reported).toEqual(Object.fromEntries(EVERY_PLATFORM.map(platform => [platform, platform])));
+
+        // No version of any engine decodes the picture, so this one keeps the unqualified sentence.
+        const [finding] = await runRule("portability/media-format", mediaContext({
+            assets: [asset("v1", "cut.ogv", { type: AssetType.Video, ext: "ogv" })],
+            buildPlatforms: ["web"],
+        }));
+        expect(render("en", finding)).toBe("cut.ogv does not play on Web");
     });
 
     it("treats .ogm and .ogx as the same container as .ogv", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             assets: [
                 asset("v2", "cut2.ogm", { type: AssetType.Video, ext: "ogm" }),
                 asset("v3", "cut3.ogx", { type: AssetType.Video, ext: "ogx" }),
@@ -154,7 +171,7 @@ describe("portability/media-format", () => {
     });
 
     it("says nothing about WebM: Safari 17.4 plays it everywhere, and 17.4 is the floor", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             assets: [
                 asset("clip", "intro.webm", { type: AssetType.Video, ext: "webm" }),
                 asset("loop", "loop.weba", { type: AssetType.Audio, ext: "weba" }),
@@ -166,7 +183,7 @@ describe("portability/media-format", () => {
     });
 
     it("stays silent for a container every target plays", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             assets: [
                 asset("bgm", "theme.mp3", { type: AssetType.Audio, ext: "mp3" }),
                 asset("clip", "intro.mp4", { type: AssetType.Video, ext: "mp4" }),
@@ -178,7 +195,7 @@ describe("portability/media-format", () => {
     });
 
     it("only judges media assets", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             // An SVG font could be named `.ogg` and still not be something anyone plays.
             assets: [asset("odd", "notes.ogg", { type: AssetType.Other, ext: "ogg" })],
             buildPlatforms: ["web", "ios"],
@@ -187,8 +204,29 @@ describe("portability/media-format", () => {
         expect(await runRule("portability/media-format", ctx)).toEqual([]);
     });
 
+    it("leaves out a file nothing uses, which no build carries", async () => {
+        const used = asset("bgm", "theme.ogg", { type: AssetType.Audio, ext: "ogg" });
+        const spare = asset("old", "theme-draft.ogg", { type: AssetType.Audio, ext: "ogg" });
+        const spareClip = asset("cut", "draft.ogv", { type: AssetType.Video, ext: "ogv" });
+        const project = {
+            assets: [used, spare, spareClip],
+            referencedAssetIds: new Set(["bgm"]),
+            buildPlatforms: ["web"] as GameBuildPlatform[],
+        };
+        const reported = async (ctx: LintContext) =>
+            (await runRule("portability/media-format", ctx)).map(finding => finding.messageParams?.asset);
+
+        expect(await reported(mediaContext(project))).toEqual(["theme.ogg"]);
+        // Not known to be unused is not the same as unused: a widget the index could not read may be
+        // playing either of them, so both stay reported.
+        expect(await reported(mediaContext({
+            ...project,
+            assetIndex: { complete: false, gaps: [{ reason: "documentUnreadable" }] },
+        }))).toEqual(["theme.ogg", "theme-draft.ogg", "draft.ogv"]);
+    });
+
     it("falls back to the name when the record carries no extension", async () => {
-        const ctx = createTestLintContext({
+        const ctx = mediaContext({
             assets: [asset("bgm", "theme.OGG", { type: AssetType.Audio, ext: undefined })],
             buildPlatforms: ["web"],
         });
@@ -394,5 +432,50 @@ describe("portability/vfx-alpha", () => {
 
         expect(await runRule("portability/vfx-alpha", ctx)).toHaveLength(3);
         expect(probeVideoAlpha).toHaveBeenCalledTimes(1);
+    });
+});
+
+/* ---------------------------------------------------------------------------------------------- */
+/* What the build dialog asks                                                                       */
+/* ---------------------------------------------------------------------------------------------- */
+
+describe("what each platform falls short on", () => {
+    const song = asset("bgm", "theme.ogg", { type: AssetType.Audio, ext: "ogg" });
+    const clip = asset("cut", "cut.ogv", { type: AssetType.Video, ext: "ogv" });
+
+    it("answers for platforms the project has never been built for", async () => {
+        const gaps = await findPlatformGaps(mediaContext({ assets: [song, clip], buildPlatforms: [] }));
+
+        expect(platformGapsFor(gaps, ["windows"]).media.map(gap => gap.asset.id)).toEqual(["cut"]);
+        expect(platformGapsFor(gaps, ["windows", "web"]).media).toEqual([
+            { asset: song, platforms: ["web"], gap: "someSafari" },
+            { asset: clip, platforms: ["windows", "web"], gap: "never" },
+        ]);
+        expect(platformGapsFor(gaps, []).media).toEqual([]);
+    });
+
+    it("names the overlays that would cover the stage, for the platforms that draw them opaque", async () => {
+        const { ctx } = alphaContext([{ id: "row-1", assetId: "petals" }, { id: "row-2", assetId: "petals", blendMode: "screen" }], {
+            buildPlatforms: [],
+        });
+        const gaps = await findPlatformGaps(ctx);
+
+        expect(platformGapsFor(gaps, ["windows", "android"]).overlays).toEqual([]);
+        expect(platformGapsFor(gaps, ["windows", "web"]).overlays.map(gap => [gap.block.id, gap.asset.id, gap.platforms]))
+            .toEqual([["row-1", "petals", ["web"]]]);
+    });
+
+    it("finds nothing for a rule the project turned off", async () => {
+        const { ctx, probeVideoAlpha } = alphaContext([{ id: "row-1", assetId: "petals" }], { assets: [petals(), song] });
+        const project = { ...ctx, referencedAssetIds: new Set(["petals", "bgm"]) };
+        const without = (rule: LintRuleId) =>
+            findPlatformGaps({ ...project, config: { ...ctx.config, severities: { [rule]: "off" as const } } });
+
+        expect(await findPlatformGaps(project)).toMatchObject({ media: [{ gap: "someSafari" }], overlays: [{ platforms: ["ios", "web"] }] });
+        expect(await without("portability/media-format")).toMatchObject({ media: [], overlays: [{}] });
+        probeVideoAlpha.mockClear();
+        expect(await without("portability/vfx-alpha")).toMatchObject({ media: [{}], overlays: [] });
+        // A question the project does not ask spawns nothing.
+        expect(probeVideoAlpha).not.toHaveBeenCalled();
     });
 });

@@ -1,7 +1,8 @@
 {
   "name": "narraleaf-studio",
   "productName": "NarraLeaf Studio",
-  "version": "1.9.0",
+  "desktopName": "narraleaf-studio.desktop",
+  "version": "2.0.1",
   "private": true,
   "description": "IDE for NarraLeaf Projects",
   "homepage": "https://github.com/NarraLeaf/NarraLeaf-Studio#readme",
@@ -19,6 +20,7 @@
   "author": "NarraLeaf Project",
   "main": "dist/main/index.js",
   "scripts": {
+    "install:private": "node scripts/install-private-bindings.mjs",
     "build": "yarn build:runtime && yarn build:main && yarn build:apps && yarn build:builtin-plugins",
     "build:dev": "yarn build:runtime:dev && yarn build:main:dev && yarn build:apps:dev && yarn build:builtin-plugins:dev",
     "build:apps": "node project/build/build-apps.js",
@@ -57,7 +59,7 @@
     "@electron/fuses": "^1.8.0",
     "@electron/get": "^3.1.0",
     "@monaco-editor/react": "^4.7.0",
-    "@narraleaf/bindings": "1.1.0",
+    "@narraleaf/bindings": "1.1.1",
     "@tanstack/react-virtual": "^3.14.8",
     "@xyflow/react": "^12.10.2",
     "ag-psd": "^31.0.2",
@@ -66,6 +68,7 @@
     "electron-store": "^9.0.0",
     "electron-updater": "^6.8.9",
     "esbuild": "^0.25.11",
+    "https-proxy-agent": "^7.0.6",
     "iconv-lite": "^0.6.3",
     "koffi": "2.16.2",
     "lucide-react": "^0.546.0",
@@ -89,6 +92,7 @@
     "@lore-vcs/sdk-arm64-graviton-linux": "0.8.5"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
     "@lore-vcs/sdk": "0.8.5",
     "@narraleaf/studio-shell": "1.0.0",
     "@testing-library/dom": "^10.4.1",
@@ -109,6 +113,7 @@
     "esbuild-postcss": "^0.0.4",
     "jsdom": "^29.1.1",
     "onnxruntime-web": "1.20.1",
+    "openai": "7.74.0",
     "oxfmt": "0.64.0",
     "oxlint": "1.79.0",
     "oxlint-tsgolint": "7.0.2001",
@@ -116,12 +121,14 @@
     "postcss-import": "^16.1.1",
     "rimraf": "^6.0.1",
     "tailwindcss": "^3",
+    "tsrs": "7.1.0-beta.tsrs5",
     "typescript": "^5.7.3",
     "vitest": "^3.2.4",
     "ws": "^8.17.0"
   },
   "packageManager": "yarn@4.10.3+sha512.c38cafb5c7bb273f3926d04e55e1d8c9dfa7d9c3ea1f36a4868fa028b9e5f72298f0b7f401ad5eb921749eb012eb1c3bb74bf7503df3ee43fd600d14a018266f",
   "resolutions": {
-    "dts-bundle-generator/typescript": "^5.7.3"
+    "dts-bundle-generator/typescript": "^5.7.3",
+    "csstype": "3.2.3"
   }
 }

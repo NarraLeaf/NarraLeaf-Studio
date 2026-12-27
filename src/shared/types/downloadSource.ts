@@ -3,8 +3,8 @@
  *
  * There are deliberately two shapes here, because the code has two:
  *
- * - A **source** is a base URL a downstream tool composes paths onto. electron-builder's
- *   `electronDownload.mirror` wants `<mirror><version>/<file>`; its binaries mirror wants
+ * - A **source** is a base URL a download composes paths onto. The Electron mirror wants
+ *   `<mirror>v<version>/<file>`; electron-builder's binaries mirror wants
  *   `<mirror><name>/<name>.7z`; a registry URL points at one document. Each is its own
  *   setting because each has its own layout - `GameBuildManager` already documents why one
  *   cannot be synthesized from another.

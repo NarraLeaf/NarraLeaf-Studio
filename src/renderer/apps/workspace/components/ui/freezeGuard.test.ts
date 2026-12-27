@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
-import { freezeContextMenuRows, isDeferredWriteAllowed, isFreezeBlocking, makeFreezeGuard } from "./freezeGuard";
+import { createTranslator, type LocaleCode, type TranslationKey } from "@shared/i18n";
+import { freezeContextMenuRows, freezeUnavailableKey, isDeferredWriteAllowed, isFreezeBlocking, makeFreezeGuard } from "./freezeGuard";
 
 /**
  * The frozen editors' read-only affordance, asserted on the decision rather than on rendered React.
@@ -22,6 +23,39 @@ describe("isDeferredWriteAllowed", () => {
 
     it("defers it while frozen, so opening a panel writes nothing", () => {
         expect(isDeferredWriteAllowed(true)).toBe(false);
+    });
+});
+
+/**
+ * The sentence on a greyed control names a way out, so it has to be the way out this freeze has.
+ */
+describe("freezeUnavailableKey", () => {
+    it("sends an author looking at a past version to the control that leaves it", () => {
+        const key = freezeUnavailableKey({ kind: "revision", revision: "rev-1", label: "#3" });
+
+        expect(key).toBe("workspace.shell.freeze.unavailableRevision");
+        // Said with the words on that control, in every language, and without the word for
+        // unfreezing - there is no such button while a version is open.
+        const said = (locale: LocaleCode, name: TranslationKey) => createTranslator(locale).t(name);
+        for (const [locale, unfreeze] of [["zh", "解除冻结"], ["zh-Hant", "解除凍結"], ["ja", "凍結"], ["en", "nfreeze"]] as const) {
+            expect(said(locale, key)).not.toContain(unfreeze);
+        }
+        for (const locale of ["zh", "zh-Hant", "ja"] as const) {
+            // The Japanese label ends in the dictionary form the sentence conjugates.
+            const leave = said(locale, "workspace.shell.versionControl.returnToCurrent").replace(/る$/, "");
+            expect(said(locale, key)).toContain(leave);
+        }
+        expect(said("en", key).toLowerCase())
+            .toContain(said("en", "workspace.shell.versionControl.returnToCurrent").toLowerCase());
+    });
+
+    it("keeps the ordinary sentence for a freeze that is unfrozen, and the session's for a session", () => {
+        expect(freezeUnavailableKey({ kind: "manual" })).toBe("workspace.shell.freeze.unavailable");
+        expect(freezeUnavailableKey(null)).toBe("workspace.shell.freeze.unavailable");
+        expect(freezeUnavailableKey({ kind: "live-session", session: "room-1", writable: [] }))
+            .toBe("workspace.shell.freeze.unavailableLive");
+        expect(freezeUnavailableKey({ kind: "live-session", session: "team-documents", writable: [] }))
+            .toBe("workspace.shell.freeze.unavailableTeam");
     });
 });
 

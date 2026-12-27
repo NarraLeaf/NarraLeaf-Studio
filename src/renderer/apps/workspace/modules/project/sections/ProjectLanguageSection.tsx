@@ -11,6 +11,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { Select, type SelectOption } from "@/lib/components/elements";
 import {
     normalizeLanguageChangeConfiguration,
@@ -28,7 +29,7 @@ export function ProjectLanguageSection({
     onConfigChange,
 }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(
         () => normalizeLanguageChangeConfiguration(config.app?.languageChange),
         [config.app?.languageChange],

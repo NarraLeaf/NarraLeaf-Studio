@@ -183,7 +183,10 @@ export const SurfaceGridOverlay = memo(function SurfaceGridOverlay({ designSize,
         }
         const measure = () => {
             const rect = host.getBoundingClientRect();
-            const dpr = window.devicePixelRatio || 1;
+            // The window this overlay is drawn in, which a detached editor's is not the opener's:
+            // its device pixel ratio and its resizes are its own.
+            const view = host.ownerDocument.defaultView;
+            const dpr = view?.devicePixelRatio || 1;
             const next: OverlayFrame = {
                 width: rect.width,
                 height: rect.height,
@@ -194,12 +197,13 @@ export const SurfaceGridOverlay = memo(function SurfaceGridOverlay({ designSize,
             setFrame(previous => (sameFrame(previous, next) ? previous : next));
         };
         measure();
+        const view = host.ownerDocument.defaultView;
         const observer = new ResizeObserver(measure);
         observer.observe(host);
-        window.addEventListener("resize", measure);
+        view?.addEventListener("resize", measure);
         return () => {
             observer.disconnect();
-            window.removeEventListener("resize", measure);
+            view?.removeEventListener("resize", measure);
         };
     }, []);
 

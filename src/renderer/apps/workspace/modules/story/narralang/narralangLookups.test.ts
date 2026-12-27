@@ -15,8 +15,10 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { StoryDocument } from "@shared/types/story";
+import type { StoryDocument, StoryScene } from "@shared/types/story";
 import type { NarralangParseLookups } from "@/lib/story/narralang/narralangParse";
+import { printNarralangScene } from "@/lib/story/narralang/narralangPrinter";
+import { reconcileNarralangScene } from "@/lib/story/narralang/narralangReconcile";
 import type { WorkspaceContext } from "@/lib/workspace/services/services";
 import { Services } from "@/lib/workspace/services/services";
 import {
@@ -51,6 +53,7 @@ const CHARACTERS = [
         profile: {
             getId: () => "char-alice",
             getName: () => "爱丽丝",
+            getNicknames: () => [],
             getColor: () => null,
             appearance: {
                 getKind: () => "preset" as const,
@@ -63,6 +66,7 @@ const CHARACTERS = [
         profile: {
             getId: () => "char-doll",
             getName: () => "人偶",
+            getNicknames: () => ["小人", "旧友"],
             getColor: () => null,
             appearance: {
                 getKind: () => "layered" as const,
@@ -179,6 +183,20 @@ describe("the NarraLang reference tables", () => {
         it(`spells a ${axis} and reads the same one back`, check);
     }
 
+    it("reads a character's alias, a name before an alias, and refuses a shared one", () => {
+        expect(parseLookups.characterId?.("小人")).toBe("char-doll");
+        const [first, second] = CHARACTERS;
+        const cast = {
+            get: (id: Services) => id !== Services.Character ? SERVICES.get(id) : { listCharacter: () => [
+                { profile: { ...first.profile, getNicknames: () => ["旧友", "人偶"] } },
+                second,
+            ] },
+        } as unknown as WorkspaceContext["services"];
+        const read = narralangReferences(cast, DOCUMENT).parseLookups.characterId;
+        expect(read?.("旧友")).toBe("ambiguous");
+        expect(read?.("人偶")).toBe("char-doll");
+    });
+
     it("refuses to pick between two things answering to one name", () => {
         const twins = {
             get(id: Services) {
@@ -190,5 +208,42 @@ describe("the NarraLang reference tables", () => {
         } as unknown as WorkspaceContext["services"];
 
         expect(narralangReferences(twins, DOCUMENT).parseLookups.appTagId?.("Demo")).toBe("ambiguous");
+    });
+
+    it("refuses an ambiguous asset name when reconciling a printed scene", () => {
+        const twins = {
+            get(id: Services) {
+                if (id === Services.Assets) {
+                    return { getAssets: () => ({ image: { image: { name: "shared" } }, audio: { audio: { name: "shared" } } }) };
+                }
+                return SERVICES.get(id);
+            },
+        } as unknown as WorkspaceContext["services"];
+        const scene = {
+            id: "scene-1",
+            name: "Hall",
+            runtimeName: "Hall",
+            rootBlockIds: ["background"],
+            blocks: {
+                background: {
+                    id: "background", kind: "action", parentId: null, childrenIds: [],
+                    payload: { action: "setBackground", assetId: "image" },
+                },
+            },
+        } as StoryScene;
+        const { lookups: names, parseLookups: references } = narralangReferences(twins, DOCUMENT);
+        const printed = printNarralangScene(scene, names);
+
+        expect(printed.issues).toEqual([]);
+        const result = reconcileNarralangScene({
+            scene,
+            nextText: `${printed.text}  Additional narration.\n`,
+            lookups: names,
+            parseLookups: references,
+        });
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+            expect(result.diagnostics).toContainEqual(expect.objectContaining({ reason: "ambiguousName", detail: "asset" }));
+        }
     });
 });

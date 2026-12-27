@@ -1,7 +1,6 @@
-import type { WriteStream } from "fs";
 import path from "path";
 import { once } from "events";
-import { finished, pipeline } from "stream/promises";
+import { pipeline } from "stream/promises";
 import {
     PROJECT_PACKAGE_BODY_OFFSET,
     PROJECT_PACKAGE_FORMAT,
@@ -44,8 +43,14 @@ export interface ProjectPackageWriteResult {
 
 export interface ProjectPackageReadResult {
     projectName: string;
+    /** Files written into the folder. */
     fileCount: number;
     byteLength: number;
+    /**
+     * Files the package listed and the import left where they were: paths an export never carries.
+     * See {@link belongsInAPackage}.
+     */
+    leftOutCount: number;
 }
 
 interface ProjectPackageSource {
@@ -91,7 +96,9 @@ async function packProject(source: ProjectPackageSource): Promise<ProjectPackage
         const byteLength = await streamPackage(source, walked, out);
         return { fileCount: walked.files.length, byteLength, skippedCount: walked.skippedCount };
     } catch (error) {
-        out.destroy();
+        if (!out.closed) {
+            await new Promise<void>(resolve => out.once("close", resolve));
+        }
         await fs.rm(source.packagePath, { force: true }).catch(() => undefined);
         throw error;
     }
@@ -100,58 +107,44 @@ async function packProject(source: ProjectPackageSource): Promise<ProjectPackage
 async function streamPackage(
     source: ProjectPackageSource,
     walked: WalkedProject,
-    out: WriteStream,
+    out: ReturnType<typeof nodeFs.createWriteStream>,
 ): Promise<number> {
     let byteLength = PROJECT_PACKAGE_BODY_OFFSET;
-    out.write(projectPackageMagic());
-
-    const entries: ProjectPackageIndex["files"] = [];
-    for (const file of walked.files) {
-        const size = await copyFileInto(out, file.absolutePath, file.relativePath);
-        entries.push({ path: file.relativePath, size });
-        byteLength += size;
-    }
-
-    const index = encodeProjectPackageIndex({
-        format: PROJECT_PACKAGE_FORMAT,
-        version: PROJECT_PACKAGE_FORMAT_VERSION,
-        createdAt: source.createdAt,
-        projectName: source.projectName,
-        projectIdentifier: source.projectIdentifier,
-        directories: walked.directories,
-        files: entries,
-    });
-    out.write(index);
-
-    const trailer = Buffer.alloc(PROJECT_PACKAGE_INDEX_LENGTH_SIZE);
-    trailer.writeUInt32LE(index.byteLength, 0);
-    out.write(trailer);
-
-    out.end();
-    await finished(out);
-    return byteLength + index.byteLength + PROJECT_PACKAGE_INDEX_LENGTH_SIZE;
-}
-
-/**
- * One file into the open package, chunk by chunk, returning how many bytes it turned out to be.
- *
- * The count is taken from what is handed to the output rather than from `bytesWritten`, which only
- * counts bytes the filesystem has already taken and therefore lags behind whatever is still queued.
- * An index built from a lagging count would put every later file at the wrong offset.
- */
-async function copyFileInto(out: WriteStream, absolutePath: string, relativePath: string): Promise<number> {
-    let size = 0;
-    try {
-        for await (const chunk of nodeFs.createReadStream(absolutePath)) {
-            size += (chunk as Buffer).length;
-            if (!out.write(chunk)) {
-                await once(out, "drain");
+    async function* chunks(): AsyncGenerator<Uint8Array> {
+        yield projectPackageMagic();
+        const entries: ProjectPackageIndex["files"] = [];
+        for (const file of walked.files) {
+            let size = 0;
+            try {
+                for await (const chunk of nodeFs.createReadStream(file.absolutePath)) {
+                    const bytes = chunk as Buffer;
+                    size += bytes.length;
+                    yield bytes;
+                }
+            } catch (error) {
+                throw describeFileFailure(file.relativePath, error);
             }
+            entries.push({ path: file.relativePath, size });
+            byteLength += size;
         }
-    } catch (error) {
-        throw describeFileFailure(relativePath, error);
+        const index = encodeProjectPackageIndex({
+            format: PROJECT_PACKAGE_FORMAT,
+            version: PROJECT_PACKAGE_FORMAT_VERSION,
+            createdAt: source.createdAt,
+            projectName: source.projectName,
+            projectIdentifier: source.projectIdentifier,
+            directories: walked.directories,
+            files: entries,
+        });
+        yield index;
+        const trailer = Buffer.alloc(PROJECT_PACKAGE_INDEX_LENGTH_SIZE);
+        trailer.writeUInt32LE(index.byteLength, 0);
+        yield trailer;
+        byteLength += index.byteLength + PROJECT_PACKAGE_INDEX_LENGTH_SIZE;
     }
-    return size;
+    // The pipeline owns backpressure and closes both streams before a failure reaches cleanup.
+    await pipeline(chunks(), out);
+    return byteLength;
 }
 
 /**
@@ -507,11 +500,20 @@ async function unpackProjectPackage(
 
     const index = await readPackageIndex(packagePath, byteLength);
     for (const directory of index.directories) {
-        await footprint.makeDirectory(resolveInsideTarget(targetDir, directory));
+        const directoryPath = resolveInsideTarget(targetDir, directory);
+        if (belongsInAPackage(directory)) {
+            await footprint.makeDirectory(directoryPath);
+        }
     }
 
+    let fileCount = 0;
+    let leftOutCount = 0;
     for (const file of locateProjectPackageFiles(index)) {
         const filePath = resolveInsideTarget(targetDir, file.path);
+        if (!belongsInAPackage(file.path)) {
+            leftOutCount += 1;
+            continue;
+        }
         try {
             await footprint.makeDirectory(path.dirname(filePath));
             if (file.size === 0) {
@@ -522,9 +524,32 @@ async function unpackProjectPackage(
         } catch (error) {
             throw describeFileFailure(file.path, error);
         }
+        fileCount += 1;
     }
 
-    return { projectName: index.projectName, fileCount: index.files.length, byteLength };
+    return { projectName: index.projectName, fileCount, byteLength, leftOutCount };
+}
+
+/**
+ * Whether an import writes this path: the same answer the export gives when it decides what to
+ * carry.
+ *
+ * A package Studio wrote holds none of the paths that predicate leaves out, so for one of those
+ * this changes nothing. It matters for a package that was not written that way - by an older
+ * Studio, whose list was shorter, or by hand. The paths left out are the ones Studio treats as its
+ * own account of a project on one machine: its working directory, a build, a repository, a
+ * dependency tree. Studio reads several of them back without asking where they came from, because
+ * it is the only thing that writes them; unpacking somebody else's copy would make that untrue.
+ * The recipient's Studio writes each of them again when it needs one.
+ *
+ * Left out rather than refused: a package from before a path joined the list is still a good
+ * package, and what it carries there is exactly what the newer export stopped carrying.
+ *
+ * Asked after the path has been resolved inside the folder, so a path that would escape it is
+ * still the error it always was rather than something quietly skipped.
+ */
+function belongsInAPackage(packagePath: string): boolean {
+    return !shouldExcludeProjectPackagePath(packagePath);
 }
 
 /**
@@ -560,19 +585,29 @@ async function readLegacyPackageInto(
     packagePath: string,
     targetDir: string,
     footprint: UnpackFootprint,
-): Promise<{ projectName: string; fileCount: number }> {
+): Promise<{ projectName: string; fileCount: number; leftOutCount: number }> {
     const payload = decodeProjectPackage(await fs.readFile(packagePath));
 
     for (const directory of payload.directories) {
-        await footprint.makeDirectory(resolveInsideTarget(targetDir, directory));
+        const directoryPath = resolveInsideTarget(targetDir, directory);
+        if (belongsInAPackage(directory)) {
+            await footprint.makeDirectory(directoryPath);
+        }
     }
+    let fileCount = 0;
+    let leftOutCount = 0;
     for (const file of payload.files) {
         const filePath = resolveInsideTarget(targetDir, file.path);
+        if (!belongsInAPackage(file.path)) {
+            leftOutCount += 1;
+            continue;
+        }
         await footprint.makeDirectory(path.dirname(filePath));
         await footprint.writeNewFile(filePath, file.data);
+        fileCount += 1;
     }
 
-    return { projectName: payload.projectName, fileCount: payload.files.length };
+    return { projectName: payload.projectName, fileCount, leftOutCount };
 }
 
 async function readSpan(filePath: string, offset: number, length: number): Promise<Uint8Array> {

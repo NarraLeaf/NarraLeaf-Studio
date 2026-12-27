@@ -25,9 +25,21 @@ import {
     signingExpiryCode,
     signingPlatformForTarget,
     signingReachesNetwork,
+    unprotectedTargetCodes,
 } from "./preflight";
 
 const config = (app: unknown): ProjectConfigData => ({ app, metadata: {} } as ProjectConfigData);
+
+describe("unprotectedTargetCodes", () => {
+    it("names every target protection does not reach, and no desktop one", () => {
+        expect(unprotectedTargetCodes(["windows", "macos", "linux"])).toEqual([]);
+        expect(unprotectedTargetCodes(["windows", "web"])).toEqual(["web-unprotected"]);
+        expect(unprotectedTargetCodes(["player"])).toEqual(["player-unprotected"]);
+        expect(unprotectedTargetCodes(["ios"])).toEqual(["mobile-unprotected"]);
+        expect(unprotectedTargetCodes(["web", "player", "android", "ios", "windows"]))
+            .toEqual(["web-unprotected", "player-unprotected", "mobile-unprotected"]);
+    });
+});
 
 describe("readMobileOrientation", () => {
     it("reads each configured orientation", () => {
@@ -116,6 +128,16 @@ describe("sidecar preflight", () => {
             { pluginId: "acme.p", sidecarId: "acme.p.bridge", kind: "executable", platformKey: "windows-x64", target },
             { pluginId: "acme.p", sidecarId: "acme.p.bridge", kind: "executable", platformKey: "linux-x64" },
         ]);
+    });
+
+    it("uses a universal macOS sidecar for both thin macOS targets", () => {
+        const manifest = manifestWith("acme.p", [{
+            id: "acme.p.bridge",
+            targets: { "macos-universal": target },
+        }]);
+
+        expect(collectSidecarRequirements([manifest], ["macos-arm64", "macos-x64"])
+            .every(requirement => requirement.target === target)).toBe(true);
     });
 
     it("yields nothing for plugins that contribute no sidecar at all", () => {

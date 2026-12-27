@@ -4,7 +4,8 @@ import { WorkspaceClosingOverlay } from "./components/WorkspaceClosingOverlay";
 import { WorkspaceOpeningOverlay } from "./components/WorkspaceOpeningOverlay";
 import { EditableTextContextMenu } from "./components/EditableTextContextMenu";
 import { WorkspaceLayout } from "./components/layout";
-import { WorkspaceProvider, useWorkspace } from "./context";
+import { useWorkspace } from "./context";
+import { WorkspaceProvider } from "./context/WorkspaceContext";
 import { useModuleLoader } from "./hooks/useModuleLoader";
 import { useWorkspaceEditorSession } from "./hooks/useWorkspaceEditorSession";
 import { useFileMenu } from "./hooks/useFileMenu";
@@ -19,12 +20,14 @@ import { useProjectTakenOver } from "./hooks/useWorkspaceFrozen";
 import { RegistryProvider } from "./registry";
 import { WorkspaceAssetDragProvider } from "./dnd/WorkspaceAssetDragProvider";
 import { DetachedEditorsHost } from "./detached/DetachedEditorsHost";
+import { PluginAmbientLayers } from "@/lib/plugins/realm/hostViews";
 import { PreviewBlueprintNavigateBridge } from "./modules/blueprint-lite/PreviewBlueprintNavigateBridge";
 import { StoryRowHighlightBridge } from "./modules/story/scene-editor/StoryRowHighlightBridge";
 import { DevModeStoryRowOpenBridge } from "./modules/story/scene-editor/DevModeStoryRowOpenBridge";
 import { isProjectLockedError, isWorkspaceStartupError, WorkspaceStartupErrorKind } from "@/lib/workspace/startup/workspaceProjectPreflight";
 import { CommandLineRunHost } from "./CommandLineRunHost";
 import { useAvatarBakeBeforeLaunch } from "./modules/characters/useCharacterAvatarBake";
+import { WorkspaceTutorial } from "./tutorial/WorkspaceTutorial";
 
 /**
  * Main workspace application component
@@ -55,11 +58,13 @@ function WorkspaceContent() {
     return (
         <>
             <DetachedEditorsHost />
+            <PluginAmbientLayers />
             <PreviewBlueprintNavigateBridge />
             <StoryRowHighlightBridge />
             <DevModeStoryRowOpenBridge />
             <EditableTextContextMenu />
             <WorkspaceLayout title="NarraLeaf Studio" />
+            {!recovery && <WorkspaceTutorial />}
         </>
     );
 }

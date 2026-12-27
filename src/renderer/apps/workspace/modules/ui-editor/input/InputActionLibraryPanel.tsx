@@ -21,7 +21,7 @@ import { HelpTrigger } from "@/lib/help";
 import { useFreezeGuard } from "../../../components/ui/freezeGuard";
 import { StackSection } from "../../../components/ui/SectionStack";
 import { InputBindingList } from "./InputBindingList";
-import { interfaceDocumentFreezeScope } from "../uiLiveSession";
+import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 import { onInputActionPanelFocus } from "./inputActionPanelFocus";
 import { answeredActionIdsForSelection, scrollRowIntoListView } from "../panel/selectionHighlights";
 import { useSelectionHighlight } from "../panel/useSelectionHighlight";
@@ -245,9 +245,10 @@ export function InputActionLibraryPanel({ documentService, uiService, open, onOp
             }
             const answered = answeredCounts[action.id] ?? 0;
             if (answered > 0 && uiService) {
-                const confirmed = await uiService.showConfirm(
+                const confirmed = await uiService.showDestructiveConfirm(
                     t("uiEditor.inputActions.deleteConfirm", { name: action.name }),
                     tn("uiEditor.inputActions.deleteDetail", answered),
+                    t("common.delete"),
                 );
                 if (!confirmed) {
                     return;
@@ -394,7 +395,7 @@ export function InputActionLibraryPanel({ documentService, uiService, open, onOp
                     and nothing in the rows says so. */}
                 <div className="space-y-2" data-help-topic="focusNavigation">
                     <div className="group/help flex items-center justify-between gap-2 px-1 pt-2">
-                        <span className="min-w-0 truncate text-2xs font-medium text-fg-subtle">
+                        <span className="min-w-0 truncate text-2xs text-fg-muted">
                             {t("uiEditor.inputActions.navigationTitle")}
                         </span>
                         <HelpTrigger topic="focusNavigation" className="-my-1 h-5 w-5" />

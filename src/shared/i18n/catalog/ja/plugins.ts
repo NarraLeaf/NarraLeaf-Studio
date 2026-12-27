@@ -21,7 +21,10 @@ export const plugins = {
     emptyFiltered: "「{query}」に一致するプラグインがない",
     authorize: "承認する",
     uninstall: "アンインストール",
+    uninstallConfirm: "プラグイン「{name}」をアンインストールするか",
+    uninstallDetail: "使うには再インストールが必要になる",
     builtIn: "組み込み",
+    noDescription: "説明はありません",
     permissions: "権限",
     noPermissions: "特別な権限なし",
     updateAvailable: "更新あり",
@@ -154,6 +157,9 @@ export const plugins = {
             /** このウィンドウへ読み込む途中でプラグインが例外を投げた。理由はトーストの詳細に出る。 */
             loadFailed: "{name} を読み込めなかった",
             hostFailed: "プラグインを読み込めなかった",
+            frameNotLoaded: "プラグインのページを開けなかった。",
+            frameNotStarted: "Studio のプラグイン実行環境が起動しなかった。繰り返し発生する場合は Studio を再インストールする。",
+            entryNotLoaded: "プラグインのコードの読み込みがタイムアウトした。",
         },
     },
 } satisfies LocaleNamespace<"plugins">;

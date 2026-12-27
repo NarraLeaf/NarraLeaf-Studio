@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Accordion, AccordionItem } from "@/lib/components/elements/Accordion";
 import { AlertCircle, Upload, Link, FolderPlus, Layers, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
 import { ASSET_CATEGORY_ORDER, AssetCategory } from "@/lib/workspace/services/assets/assetTypes";
 import { Asset, AssetGroup, AssetSource } from "@/lib/workspace/services/assets/types";
 import { useAssetsPanelContext } from "../AssetsPanelContext";
@@ -23,7 +24,8 @@ import { AssetSupportBadge } from "../components/AssetSupportBadge";
 import { ASSET_CATEGORY_ICONS, ASSET_TYPE_ICONS } from "../constants";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
-import { AssetClaimMark, AssetTransferSweep, assetLibraryFreezeScope } from "../assetLiveSession";
+import { assetLibraryFreezeScope } from "../assetFreezeScopes";
+import { AssetTransferSweep } from "../assetTransfers";
 
 /** One row of the tree, already flattened. Only the section it belongs to varies. */
 type TreeListRow = ListViewRow<ResolvedAssetSet>;
@@ -162,6 +164,26 @@ export function AssetsListView({
         return () => publishRowOrder([]);
     }, [publishRowOrder, rowOrder]);
 
+    /**
+     * A section's root as a drop target: its header row and the body around the rows that sit in no
+     * folder. One handler for both, so the two light up together and agree on what they take.
+     */
+    const isRootDropTarget = (category: AssetCategory) => dropTargetId === `root:${category}`;
+    const rootDragOver = (event: DragEvent, category: AssetCategory) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (draggedItem?.category === category
+            || draggedAssetSet?.category === category
+            || otherPanelDragCategories?.has(category)
+            || event.dataTransfer.types.includes("Files")) {
+            setDropTargetId(`root:${category}`);
+        }
+    };
+    const rootDragLeave = (event: DragEvent, category: AssetCategory) => {
+        event.stopPropagation();
+        setDropTargetId((prev) => (prev === `root:${category}` ? null : prev));
+    };
+
     return (
         <Accordion openItems={openItems} onOpenChange={onOpenChange} multiple disableAnimation={disableAnimation}>
             {ASSET_CATEGORY_ORDER.map((category) => {
@@ -183,72 +205,76 @@ export function AssetsListView({
                             // where a command about the section as a whole belongs — today, Other's
                             // "New Text File". The body below still swallows contextmenu.
                             onContextMenu: (event) => showContextMenu(event, category, null, false),
+                            // The section's own row is its root as a drop target too. Below it, a
+                            // folder row and every row inside an open folder take the drop for that
+                            // folder, so a section holding nothing but folders had no root left to
+                            // drop on except a few pixels of padding.
+                            className: cn(isRootDropTarget(category) && "bg-primary/10"),
+                            onDragOver: (event) => rootDragOver(event, category),
+                            onDragLeave: (event) => rootDragLeave(event, category),
+                            onDrop: (event) => handleRootDrop(event, category),
                         }}
                         title={
                             <span className="flex items-center gap-1.5">
                                 <span>{t(`assets.categories.${category}`)}</span>
-                                <span className="text-xs text-fg-subtle">{tn("assets.itemCount", categoryAssets.length)}</span>
+                                <span className="text-2xs tabular-nums text-fg-subtle" aria-label={tn("assets.itemCount", categoryAssets.length)}>{categoryAssets.length}</span>
                             </span>
                         }
+                        // Always drawn: Import is how a file picker is reached at all, and a command
+                        // that appears only under the pointer reads as a command that does not exist.
+                        actionsAlwaysVisible
                         actions={
                             actionLoading ? (
-                                <RefreshCw className="w-3 h-3 animate-spin text-fg" />
+                                <span className="grid h-6 w-6 place-items-center">
+                                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-fg-muted" />
+                                </span>
                             ) : (
                                 <>
-                                    <button
+                                    <ToolbarButton
+                                        size="xs"
+                                        aria-label={t("common.import")}
                                         onClick={(e) => {
                                             e.stopPropagation();
                                             handleImport(category);
                                         }}
-                                        className="p-1 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                                         {...freeze.writes(false, t("common.import"))}
                                     >
-                                        <Upload className="w-3 h-3" />
-                                    </button>
-                                    <button
+                                        <Upload className="h-3.5 w-3.5" />
+                                    </ToolbarButton>
+                                    <ToolbarButton
+                                        size="xs"
+                                        aria-label={t("assets.importRemote")}
                                         onClick={(e) => {
                                             e.stopPropagation();
                                             handleImportRemote(category);
                                         }}
-                                        className="p-1 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                                         {...freeze.writes(
                                             Boolean(remoteImportBlockedReason),
                                             remoteImportBlockedReason ?? t("assets.importRemote"),
                                         )}
                                     >
-                                        <Link className="w-3 h-3" />
-                                    </button>
-                                    <button
+                                        <Link className="h-3.5 w-3.5" />
+                                    </ToolbarButton>
+                                    <ToolbarButton
+                                        size="xs"
+                                        aria-label={t("assets.menu.newGroup")}
                                         onClick={(e) => {
                                             e.stopPropagation();
                                             handleCreateGroup(category);
                                         }}
-                                        className="p-1 hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
                                         {...freeze.writes(false, t("assets.menu.newGroup"))}
                                     >
-                                        <FolderPlus className="w-3 h-3" />
-                                    </button>
+                                        <FolderPlus className="h-3.5 w-3.5" />
+                                    </ToolbarButton>
                                 </>
                             )
                         }
                     >
                         <div
-                            className={`${dropTargetId === `root:${category}` ? 'bg-primary/10' : ''}`}
+                            className={cn(isRootDropTarget(category) && "bg-primary/10")}
                             onDrop={(e) => handleRootDrop(e, category)}
-                            onDragOver={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (draggedItem?.category === category
-                                    || draggedAssetSet?.category === category
-                                    || otherPanelDragCategories?.has(category)
-                                    || e.dataTransfer.types.includes('Files')) {
-                                    setDropTargetId(`root:${category}`);
-                                }
-                            }}
-                            onDragLeave={(e) => {
-                                e.stopPropagation();
-                                setDropTargetId((prev) => (prev === `root:${category}` ? null : prev));
-                            }}
+                            onDragOver={(e) => rootDragOver(e, category)}
+                            onDragLeave={(e) => rootDragLeave(e, category)}
                             onContextMenu={(e) => e.preventDefault()}
                         >
                             {/* A section whose file could not be read draws this instead of rows. It
@@ -708,7 +734,7 @@ function AssetSetInheritedRow({ asset, cell, level, coordinate, onContextMenu }:
             level={level}
             icon={<Icon className="w-4 h-4 shrink-0 text-fg-subtle" />}
             label={asset.name}
-            labelClassName="italic text-fg-muted"
+            labelClassName="text-fg-muted"
             meta={<span className="text-fg-subtle">{t("assets.sets.inspector.variantInherited")}</span>}
             trailing={coordinate}
             dataAttributes={{ "data-asset-set-member": cell.label, "data-asset-set-inherited": "" }}
@@ -802,7 +828,7 @@ function GroupItem({ row }: { row: Extract<TreeListRow, { kind: "group" }> }) {
             )}
             icon={<FolderPlus className="w-4 h-4 shrink-0 text-primary" />}
             label={group.name}
-            meta={<span className="text-fg-subtle">({groupAssets.length + childGroups.length + groupSets.length})</span>}
+            meta={<span className="text-2xs tabular-nums text-fg-subtle">{groupAssets.length + childGroups.length + groupSets.length}</span>}
             onClick={(e) => {
                 handleItemSelect(group.id, true, e);
                 handleGroupFocus(group.id);
@@ -832,7 +858,7 @@ function AssetItem({ asset, category, level, trailing, assetSetValue }: {
     /** The set value this row answers, when it is drawn inside a set. */
     assetSetValue?: { setId: string; value: string };
 }) {
-    const { selectedItems, clipboard, draggedItem, handleItemSelect, handleAssetClick, handleAssetOpen, showContextMenu, handleDragStart, handleDragEnd, isFocused, isMultiSelectMode, mediaSupport, handleConvertMedia, assetClaims, assetTransfers, assetSetReveal } = useAssetsPanelContext();
+    const { selectedItems, clipboard, draggedItem, handleItemSelect, handleAssetClick, handleAssetOpen, showContextMenu, handleDragStart, handleDragEnd, isFocused, mediaSupport, handleConvertMedia, assetTransfers, assetSetReveal } = useAssetsPanelContext();
     const { t } = useTranslation();
     const Icon = ASSET_TYPE_ICONS[asset.type];
     const isSelected = selectedItems.has(`asset:${asset.id}`);
@@ -840,11 +866,8 @@ function AssetItem({ asset, category, level, trailing, assetSetValue }: {
     const revealed = assetSetReveal?.assetId === asset.id;
     const isDragging = !!draggedItem && !draggedItem.isGroup && draggedItem.item.id === asset.id;
     const support = mediaSupport.get(asset.id);
-    // Who else has this record open in a live session, or null. Read from one subscription for the
-    // whole panel; outside a session it is always null and costs a lookup.
-    const claimedBy = assetClaims[asset.id] ?? null;
-    // How far this file has got, while it is still coming in over a session. Undefined at every
-    // other moment, which is every moment outside one.
+    // How far this file has got, while it is still coming in from the team server. Undefined at
+    // every other moment.
     const arriving = assetTransfers[asset.id];
     // Inside a set, the row does not leave: which set a file belongs to is written in its tags, so a
     // drop somewhere else would move a row the set goes on drawing exactly where it was.
@@ -871,7 +894,7 @@ function AssetItem({ asset, category, level, trailing, assetSetValue }: {
             style={{ paddingLeft: `${20 + level * 12}px` }}
             onClick={(e) => {
                 handleItemSelect(asset.id, false, e);
-                handleAssetClick(asset, isMultiSelectMode);
+                handleAssetClick(asset, e.ctrlKey || e.metaKey || e.shiftKey);
             }}
             onDoubleClick={() => handleAssetOpen(asset)}
             onContextMenu={(e) => showContextMenu(e, category, asset, false, assetSetValue)}
@@ -881,7 +904,6 @@ function AssetItem({ asset, category, level, trailing, assetSetValue }: {
             {arriving !== undefined && <AssetTransferSweep share={arriving} />}
             <Icon className="w-4 h-4 text-fg-muted" />
             <span className="text-sm flex-1 truncate">{asset.name}</span>
-            {claimedBy && <AssetClaimMark account={claimedBy} />}
             {support && (
                 <AssetSupportBadge
                     record={support}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Lock } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { TextArea } from "@/lib/components/elements";
 import type { ProjectMetadata } from "@/lib/workspace/project/project";
@@ -147,7 +148,7 @@ function DetailField({
     // Name, version, author, website and description all commit to `project.json` on blur - which is
     // the trap: a frozen field takes the whole edit and only refuses at the blur nobody watches. So the
     // field is disabled rather than merely refused, and the reason is on it.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const frozen = freeze.writes();
     const [draft, setDraft] = useState(initialValue);
     // This field's writes still on their way. Drives the spinner, and holds the field off the stored
@@ -218,7 +219,7 @@ function DetailField({
     return (
         <label className="grid gap-1.5" data-tip={frozen["data-tip"]}>
             <div className="flex items-center gap-1.5">
-                <span className="text-xs font-medium text-fg-subtle">{label}</span>
+                <span className="text-2xs text-fg-muted">{label}</span>
                 {required ? <span className="text-2xs text-fg-subtle">{t("project.details.required")}</span> : null}
                 {inFlight > 0 ? <Loader2 className="h-3 w-3 animate-spin text-fg-subtle" /> : null}
             </div>
@@ -277,7 +278,7 @@ function ReadOnlyField({
 }) {
     return (
         <div className="grid gap-1.5">
-            <span className="text-xs font-medium text-fg-subtle">{label}</span>
+            <span className="text-2xs text-fg-muted">{label}</span>
             <div className="flex min-w-0 items-center gap-2 rounded-md border border-edge bg-fill-subtle px-2.5 py-1.5">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
                 <span className="min-w-0 truncate text-sm text-fg-muted">{value || "—"}</span>

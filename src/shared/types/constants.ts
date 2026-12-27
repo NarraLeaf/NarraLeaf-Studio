@@ -43,6 +43,14 @@ export enum UserDataNamespace {
      * project is version controlled and would carry the keys with it.
      */
     Signing = "signing",
+    /**
+     * JSON documents plugins keep on this machine, one directory per project and then per plugin.
+     *
+     * Outside the project on purpose: a project is version controlled, and what a plugin keeps
+     * there - a conversation with a model, a cache of its own - would be committed with the
+     * author's work. Deleting it loses plugin data, never project content.
+     */
+    PluginStorage = "plugin-storage",
 }
 
 /**

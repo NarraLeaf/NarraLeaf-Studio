@@ -94,7 +94,7 @@ export function appTagSelection(id: string | null | undefined): string {
 }
 
 /** Platforms shown, in display order. */
-export const DIALOG_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "android", "ios"];
+export const DIALOG_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "player", "android", "ios"];
 
 export const DESKTOP_PLATFORMS: GameBuildDesktopPlatform[] = ["windows", "macos", "linux"];
 
@@ -102,7 +102,8 @@ export const DESKTOP_PLATFORMS: GameBuildDesktopPlatform[] = ["windows", "macos"
  * Formats offered per platform. Desktop platforms get a portable ZIP, the
  * native installer, and the unpacked folder - the folder skips installer
  * generation entirely, which is the fast path for a local check. The web target
- * has no installer: an archive or the deployable site folder. Android offers
+ * has no installer: an archive or the deployable site folder. Player packages the
+ * same site into one `.nlgame` file. Android offers
  * both of its packages: the APK a device installs, and the AAB Google Play
  * takes.
  */
@@ -111,6 +112,7 @@ export const OFFERED_FORMATS: Record<GameBuildPlatform, GameBuildFormat[]> = {
     macos: ["zip", "dmg", "dir"],
     linux: ["zip", "appimage", "dir"],
     web: ["zip", "dir"],
+    player: ["nlgame"],
     android: ["apk", "aab"],
     ios: ["ipa"],
 };
@@ -129,6 +131,7 @@ const DEFAULT_FORMATS: Record<GameBuildPlatform, GameBuildFormat[]> = {
     macos: ["zip", "dmg"],
     linux: ["zip", "appimage"],
     web: ["zip"],
+    player: ["nlgame"],
     android: ["apk"],
     ios: ["ipa"],
 };

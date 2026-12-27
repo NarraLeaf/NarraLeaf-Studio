@@ -36,7 +36,10 @@ name (import it first with `assets_import`), a scene by id or name, a voice line
   {"kind": "scene", "name": "The confession", "group": "Chapter 1",
    "scene": {"scene": "Confession"}, "variants": [{"image": "cg_rooftop_a"}]},
   {"kind": "music", "name": "Original soundtrack",
-   "variants": [{"audio": "bgm_theme"}, {"audio": "bgm_rain"}]},
+   "variants": [
+     {"audio": "bgm_theme", "lyrics": "First line\nSecond line", "annotation": "Opening theme"},
+     {"audio": "bgm_rain", "annotation": "Plays in Act II"}
+   ]},
   {"kind": "voice", "name": "Aoi", "variants": [{"voiceUnit": "<unit id from list>"}]}
 ]}
 ```
@@ -84,6 +87,10 @@ unlock on the Extra page's own open event: it would race the graph that fills th
 
 For "clear the game, get everything", **Unlock Whole Gallery** (`narraleaf.gallery.unlockAll`) on an
 ending page's open event.
+
+Music variants also take `lyrics` (shown with the track, newlines preserved) and `annotation`
+(a short note about the track); pass `""` to clear either one. Both are withheld while the track is
+locked, like its name and audio.
 
 ## What a locked entry shows
 

@@ -49,6 +49,8 @@ const EVERY_REASON: Record<NarralangIssueReason, true> = {
     blueprintCondition: true,
     blueprintInterpolation: true,
     inlineEvent: true,
+    inlineImage: true,
+    inlineEffectMultiline: true,
     invalidRow: true,
     customTransform: true,
     customTransition: true,

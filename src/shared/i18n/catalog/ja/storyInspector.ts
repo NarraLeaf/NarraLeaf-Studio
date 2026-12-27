@@ -9,6 +9,7 @@ export const storyInspector = {
     advancedParams: "詳細なパラメータ",
     noVariablesDeclared: "宣言された変数がない",
     unassigned: "未割り当て",
+    editBehaviours: "振る舞いを編集",
 
     section: {
         conditions: "条件",
@@ -32,6 +33,8 @@ export const storyInspector = {
     },
 
     field: {
+        // A line of dialogue or narration that sets off the cast's behaviours
+        characterBehaviours: "振る舞いを実行",
         operation: "操作",
         value: "値",
         valueJson: "値（JSON）",
@@ -432,7 +435,7 @@ export const storyInspector = {
     },
 
     narration: {
-        editHint: "行をダブルクリックすると地の文を編集できる",
+        editHint: "行をクリックすると地の文を編集できる",
     },
 
     choice: {
@@ -642,6 +645,8 @@ export const storyInspector = {
     condition: {
         brokenExpression: "この式はもう解決できない。読んでいる変数の名前が変わったか、削除された可能性がある。式を直すまで、この枝は偽のまま",
         clear: "条件を消す",
+        discardGraph: "切り替えるとこの条件のブループリントが削除される",
+        discardGraphDetail: "ブループリントはシーンの取り消し履歴に含まれず、削除すると元に戻せない",
     },
 
     declaration: {

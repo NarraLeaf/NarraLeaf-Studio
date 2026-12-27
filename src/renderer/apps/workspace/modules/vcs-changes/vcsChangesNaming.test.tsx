@@ -28,6 +28,8 @@ const vcs = vi.hoisted(() => ({
         headNumber: 36,
         branch: "main",
     })),
+    // Stands in for the reload service too, which the tab listens to for files read again.
+    onReloaded: () => () => undefined,
 }));
 
 // Both spellings: the tab names itself through the comparison's naming layer, which reads the

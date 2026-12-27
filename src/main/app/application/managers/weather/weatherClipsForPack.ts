@@ -7,6 +7,14 @@ import {
     type StoryDocument,
     type StoryLibraryIndex,
 } from "@shared/types/story";
+import { STORY_CUSTOM_COMMAND_SCHEMA_VERSION } from "@shared/types/story/customCommands";
+import {
+    STORY_CUSTOM_COMMANDS_DOCUMENT_PATH,
+    customCommandLibrary,
+    expandStoryCustomCommandsInDocument,
+    normalizeStoryCustomCommandDocument,
+    type StoryCustomCommandLibrary,
+} from "@shared/story/customCommands";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument } from "@shared/types/ui-editor/document";
 import { Fs } from "@shared/utils/fs";
 import { isValidStoryId } from "@shared/utils/storyId";
@@ -75,7 +83,14 @@ export async function bakeWeatherClipsForPack(
     // other, and unlike the pre-baker there is no sense in which a later ask replaces an earlier one.
     // A preview and a build of the same project are two asks, and both want their clips.
     const claim: StudioTaskClaim = { owner: WeatherBakeOwner.pack(), attempt: "1" };
-    options.onStart?.(() => manager.abandon(claim));
+    let abandoned = false;
+    options.onStart?.(() => {
+        abandoned = true;
+        manager.abandon(claim);
+    });
+    if (abandoned) {
+        return [];
+    }
     const uidoc = await readJson<UIDocument>(
         path.join(projectPath, "editor", "ui", "uidoc.json"),
         {
@@ -89,7 +104,7 @@ export async function bakeWeatherClipsForPack(
         uidoc ?? undefined,
         await readVfxConfiguration(projectPath),
     );
-    if (specs.length === 0) {
+    if (specs.length === 0 || abandoned) {
         return [];
     }
 
@@ -103,7 +118,10 @@ export async function bakeWeatherClipsForPack(
         quality: "final",
         threads: options.threads,
         claim,
-    });
+    }, { cancelled: () => abandoned });
+    if (abandoned) {
+        return [];
+    }
     const clips: PackedWeatherClip[] = [];
     for (const spec of specs) {
         const key = weatherBakeKey(spec);
@@ -123,6 +141,9 @@ export async function bakeWeatherClipsForPack(
  * The authored documents rather than a folded bundle, for the same reason the variant preflight
  * reads them: a fold drops scenes, and a clip dropped here would be missing from a package that
  * still reaches the row.
+ *
+ * With the project's own story commands written out, as the bundle holds them: a `/vfx` row inside a
+ * custom command is in no scene until the call is expanded, and the packer looks for its clip.
  */
 async function readStories(projectPath: string): Promise<StoryDocument[]> {
     const index = await readJson<StoryLibraryIndex>(
@@ -134,6 +155,7 @@ async function readStories(projectPath: string): Promise<StoryDocument[]> {
         },
     );
     const entries = Array.isArray(index?.stories) ? index.stories : [];
+    const customCommands = await readCustomCommands(projectPath);
     const stories: StoryDocument[] = [];
     const seen = new Set<string>();
     for (const entry of entries) {
@@ -150,10 +172,23 @@ async function readStories(projectPath: string): Promise<StoryDocument[]> {
             },
         );
         if (document?.id === entry.id) {
-            stories.push(document);
+            stories.push(expandStoryCustomCommandsInDocument(document, customCommands));
         }
     }
     return stories;
+}
+
+/** The project's own story commands. A project that has none keeps no file. */
+async function readCustomCommands(projectPath: string): Promise<StoryCustomCommandLibrary> {
+    const raw = await readJson<unknown>(
+        path.join(projectPath, ...STORY_CUSTOM_COMMANDS_DOCUMENT_PATH.split("/")),
+        {
+            kind: "storyCommands",
+            subject: STORY_CUSTOM_COMMANDS_DOCUMENT_PATH,
+            supportedVersion: STORY_CUSTOM_COMMAND_SCHEMA_VERSION,
+        },
+    );
+    return customCommandLibrary(raw ? normalizeStoryCustomCommandDocument(raw).commands : null);
 }
 
 /**

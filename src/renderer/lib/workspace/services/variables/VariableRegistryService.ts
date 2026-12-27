@@ -1,3 +1,4 @@
+import { applyVariableOpToDocument } from "@shared/authority/project";
 import { encodeCanonicalJson } from "@shared/documents/canonicalJson";
 import { loadDocument, saveDocument, type DocumentStorage } from "@shared/documents/documentIo";
 import { variableRegistrySpec } from "@shared/documents/specs";
@@ -34,6 +35,18 @@ type VariableRegistryServiceEvents = {
     registryChanged: VariableRegistry;
     dirtyChanged: boolean;
 };
+
+
+/**
+ * How long an entry stated to a team server stands as the base of the next edit while its effect has
+ * not come back. A refused update never lands; this is what stops it being built on for ever.
+ */
+const VARIABLE_IN_FLIGHT_MS = 10_000;
+
+/** Two entries alike field for field, whatever order their keys were written in. */
+function sameEntry(left: VariableRegistryEntry, right: VariableRegistryEntry): boolean {
+    return encodeCanonicalJson(left) === encodeCanonicalJson(right);
+}
 
 /**
  * Somewhere a registry edit can go instead of into the registry.
@@ -74,9 +87,7 @@ export type VariableOpSink = {
 /**
  * Everything about a registry except when it was last written, as one comparable string.
  *
- * The document's own canonical encoder, so that two registries compare equal exactly when they would
- * produce the same file - key order included, which a hand-rolled walk over `entries` would get
- * wrong the moment a mutation reinserted a key.
+ * The document's own canonical encoder compares all content in canonical key order.
  *
  * `meta` is dropped by rest, not by naming the fields to keep, so a field added to the registry later
  * is compared without anybody remembering to add it here. The one thing that must NOT be compared is
@@ -122,13 +133,17 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     private savedContentKey: string | null = null;
     /** Where registry edits go instead of into the registry, when something else owns them. */
     private opSink: VariableOpSink | null = null;
+    /**
+     * Entries handed to the sink whose effects have not come back yet, by id, as they were stated.
+     * See {@link entryToEdit}.
+     */
+    private readonly inFlight = new Map<string, { entry: VariableRegistryEntry; at: number }>();
     private dirty = false;
     private revision = 0;
-    private lastSavedRevision = 0;
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
-        save: () => this.save(this.getRegistry()),
+        save: () => this.writeRegistry(this.getRegistry()),
         onError: err => console.warn("[VariableRegistryService] auto-save failed", err),
     });
 
@@ -177,48 +192,37 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         }
 
         this.revision = 0;
-        this.lastSavedRevision = 0;
         this.setDirty(false);
         this.events.emit("registryChanged", this.registry);
         return this.registry;
     }
 
     /**
-     * Write the registry, **unless doing so would only move the clock.**
-     *
-     * The declaration migration in {@link activate} re-runs on every open of a project that still
-     * holds project-scoped rows, and it re-runs by design: it has no "already done" flag, because a
-     * flag on a frozen project would record itself as done having written nothing. Its second run
-     * assigns the same entries the first one did, so the registry it hands here is byte-identical to
-     * the one on disk - and stamping `updatedAt` regardless turned that into a real change to the
-     * file, every time the project was opened, on every machine.
-     *
-     * ⚠ **That is not cosmetic; it is what makes two machines unable to share a project.** Both open
-     * it, both rewrite `editor/variables.json` with their own clock, and the next sync is a conflict
-     * on a document neither author touched - which then blocks joining a live session, because
-     * joining takes a checkpoint and syncs first. Measured on real machines: timestamps 115 ms and
-     * 813 ms apart, conflicting three times out of three.
-     *
-     * So the timestamp says when the registry last *changed*, which is what a timestamp on a
-     * document is for, and a save with nothing to say leaves the file alone entirely.
+     * Save the current registry through the automatic writer's queue. A supplied replacement is
+     * written after pending work. A content-identical save keeps the timestamp and file unchanged,
+     * so separate workspaces do not create conflicts over a clock update.
      */
     public async save(registry: VariableRegistry): Promise<void> {
-        if (this.unreadable) {
-            throw new RendererError(
-                `Refusing to write ${this.unreadable.path}: it is on disk but could not be read `
-                + `(${this.unreadable.reason}), so anything written now would replace it with an empty registry.`,
-            );
+        this.assertReadableForSave();
+        if (registry !== this.registry) {
+            await this.autoSaver.flush();
+            await this.writeRegistry(registry);
+            return;
         }
-        // This write supersedes whatever the timer was going to do.
-        this.autoSaver.cancel();
+        this.autoSaver.schedule();
+        await this.autoSaver.flush();
+    }
 
+    private async writeRegistry(registry: VariableRegistry): Promise<void> {
+        this.assertReadableForSave();
+        const current = this.registry;
+        const revision = this.revision;
         const key = contentKey(registry);
         if (key === this.savedContentKey) {
             // Nothing to write. The bookkeeping still runs: the caller asked for a save and is
             // entitled to be clean afterwards, and a dirty flag left standing here would have the
             // shell reporting unsaved work that does not exist.
             this.registry = registry;
-            this.lastSavedRevision = this.revision;
             this.setDirty(false);
             this.events.emit("registryChanged", this.registry);
             return;
@@ -232,11 +236,21 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
             },
         };
         await saveDocument(variableRegistrySpec, this.storage(), variableRegistrySpec.pathFor(), updated);
-        this.registry = updated;
         this.savedContentKey = key;
-        this.lastSavedRevision = this.revision;
-        this.setDirty(false);
-        this.events.emit("registryChanged", this.registry);
+        if (this.registry === current && this.revision === revision) {
+            this.registry = updated;
+            this.setDirty(false);
+            this.events.emit("registryChanged", this.registry);
+        }
+    }
+
+    private assertReadableForSave(): void {
+        if (this.unreadable) {
+            throw new RendererError(
+                `Refusing to write ${this.unreadable.path}: it is on disk but could not be read `
+                + `(${this.unreadable.reason}), so anything written now would replace it with an empty registry.`,
+            );
+        }
     }
 
     public getRegistry(): VariableRegistry {
@@ -326,6 +340,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
             ...(input?.description?.trim() ? { description: input.description.trim() } : {}),
         };
         if (this.opSink?.handle({ op: "create-variable", entry })) {
+            this.noteInFlight(entry);
             // ⚠ The entry is returned but is NOT in the registry: it arrives when the effect does.
             // A caller that goes on to edit what it was handed - `createEntry(...)` then a setter -
             // would be writing to an object nobody holds, exactly as creating a character inside a
@@ -338,8 +353,27 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         return entry;
     }
 
+    /**
+     * Put one entry back exactly as it was - what an undo of its deletion does. Through the server
+     * when one owns the registry (`create-variable`), where {@link replaceRegistry} is refused.
+     * Nothing when an entry with this id is already there.
+     */
+    public restoreEntry(entry: VariableRegistryEntry): void {
+        if (this.getEntry(entry.id)) {
+            return;
+        }
+        const copy = JSON.parse(JSON.stringify(entry)) as VariableRegistryEntry;
+        if (this.opSink?.handle({ op: "create-variable", entry: copy })) {
+            this.noteInFlight(copy);
+            return;
+        }
+        this.applyRegistryMutation(registry => {
+            registry.entries[copy.id] = copy;
+        });
+    }
+
     public renameEntry(id: string, name: string): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         const next = name.trim();
         // Nothing is stated for a name the registry is about to refuse: an emptied box leaves the
         // entry exactly as it was, and an operation saying so would be an effect for a change nobody
@@ -374,7 +408,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         valueType: StoryVariableValueType,
         defaultValue?: StoryLiteralValue,
     ): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             const next: VariableRegistryEntry = defaultValue === undefined
                 ? { ...entry, valueType }
@@ -396,7 +430,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     public setEntryDefault(id: string, defaultValue: StoryLiteralValue | undefined): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             // Built the way the mutation below writes it: clearing removes the key rather than
             // assigning `undefined`, which the canonical encoder refuses by name - and an operation
@@ -426,7 +460,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     public setEntryDescription(id: string, description: string | undefined): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             const trimmed = description?.trim();
             const { description: _cleared, ...rest } = entry;
@@ -470,7 +504,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     /**
-     * Whether a live session owns this registry's edits.
+     * Whether a shared (Team) document owns this registry's edits.
      *
      * What a caller has to ask before doing anything ALONGSIDE a deletion. The node sweep is derived
      * from the effect, so performing it here as well would be a second write for work the effect
@@ -522,6 +556,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     /** Send registry edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: VariableOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /**
@@ -549,37 +584,14 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
      * what catches it instead, on this very effect - a missing entry has a digest of its own.
      */
     public applyLiveOp(op: LiveVariableOp): void {
-        switch (op.op) {
-            case "create-variable":
-                this.applyRegistryMutation(registry => {
-                    registry.entries[op.entry.id] = { ...op.entry };
-                });
-                return;
-            case "update-variable":
-                this.applyRegistryMutation(registry => {
-                    if (!registry.entries[op.variableId]) {
-                        return;
-                    }
-                    registry.entries[op.variableId] = { ...op.entry };
-                });
-                return;
-            case "delete-variable":
-                // ⚠ **The node-ref sweep is not here, and its absence is deliberate.** It is a write
-                // to the blueprint document, which this service does not own; the caller performs it
-                // around this call and reports which blueprints it touched, so that derived work
-                // reaches the effect's digests. See `LiveSessionService.applyVariableOp`.
-                this.applyRegistryMutation(registry => {
-                    delete registry.entries[op.variableId];
-                });
-                return;
-            default: {
-                // A verb with no applier would otherwise be a silent no-op: the effect lands on every
-                // other machine in the room and not on this one, and nothing says so until a digest
-                // disagrees one message later.
-                const unapplied: never = op;
-                throw new RendererError(`No applier for live variable operation: ${JSON.stringify(unapplied)}`);
-            }
-        }
+        // ⚠ **The node-ref sweep of a deleted variable is not here, and its absence is deliberate.**
+        // It is a write to the blueprint document, which this service does not own; the caller
+        // performs it around this call, or the server derives it from the effect.
+        // The same applier the Team server runs over the file it holds (`@shared/authority/project`),
+        // so a document both apply one operation to comes out the same.
+        this.applyRegistryMutation(registry => {
+            applyVariableOpToDocument(registry, structuredClone(op));
+        });
     }
 
     /**
@@ -589,7 +601,47 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
      * the same document and none of them can come to send a patch instead.
      */
     private stated(next: VariableRegistryEntry): boolean {
-        return this.opSink?.handle({ op: "update-variable", variableId: next.id, entry: next }) === true;
+        if (this.opSink?.handle({ op: "update-variable", variableId: next.id, entry: next }) !== true) {
+            return false;
+        }
+        this.noteInFlight(next);
+        return true;
+    }
+
+    private noteInFlight(entry: VariableRegistryEntry): void {
+        this.inFlight.set(entry.id, { entry: JSON.parse(JSON.stringify(entry)) as VariableRegistryEntry, at: Date.now() });
+    }
+
+    /**
+     * The entry an edit starts from: the registry's, or - while a team server owns it - the one this
+     * window last stated, until its effect comes back.
+     *
+     * ⚠ Every update states the whole entry. Built from the registry's copy alone, a second edit
+     * made before the first one's effect arrives (a rename, a retype and a description in one call)
+     * would state the entry without the first edit, and the server would keep only the last. An entry
+     * created and not yet back is here too, so it can be edited straight away.
+     */
+    private entryToEdit(id: string): VariableRegistryEntry | undefined {
+        const current = this.getEntry(id);
+        return this.inFlightEntry(id, current) ?? current;
+    }
+
+    /** What this window last stated about `id`, while that has neither landed nor expired. */
+    private inFlightEntry(id: string, current = this.getEntry(id)): VariableRegistryEntry | undefined {
+        const held = this.inFlight.get(id);
+        if (!held) {
+            return undefined;
+        }
+        if (Date.now() - held.at >= VARIABLE_IN_FLIGHT_MS || (current !== undefined && sameEntry(current, held.entry))) {
+            this.inFlight.delete(id);
+            return undefined;
+        }
+        return held.entry;
+    }
+
+    /** Whether an entry this window stated has not come back from the server yet. */
+    public isEntryInFlight(id: string): boolean {
+        return this.inFlightEntry(id) !== undefined;
     }
 
     private scheduleAutoSave(): void {
@@ -604,11 +656,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         this.events.emit("dirtyChanged", value);
     }
 
-    /**
-     * First-time registry for a project that predates M-VAR: seed from the blueprint document's
-     * persistent variables (the field being relocated). Once the field is stripped, this seed reads
-     * the stripped-and-stashed legacy entries the UIGraphService migration hands over.
-     */
+    /** Project document storage with save-status reporting. */
     private storage(): DocumentStorage {
         return createProjectDocumentStorage(this.getContext(), storeWrite("workspace.shell.save.stores.variables", "retried"));
     }

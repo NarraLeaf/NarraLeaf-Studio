@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * One number an inline text effect lets the author set, drawn as a slider in the effect panel.
+ * One value an inline text effect lets the author set.
  *
- * Numbers only: a run's parameters are written into the document and into scripts as `key=value`,
- * and a slider with a range is the one control every effect so far has needed.
+ * Number parameters are drawn as sliders with a range. Text parameters are free-form values for
+ * effects that carry author copy, such as the title and body of a glossary tooltip. A run's
+ * parameters are written into the document and into scripts as `key=value`.
  */
-export type PluginInlineTextEffectParamDef = {
+export type PluginInlineTextEffectNumberParamDef = {
+    kind?: "number";
     /** Unique within the effect. Keys the stored value; never displayed. */
     key: string;
     /** Author-facing name of the parameter, in the interface language. Read like the effect's. */
@@ -18,6 +20,25 @@ export type PluginInlineTextEffectParamDef = {
     /** The value a run takes when the author has not moved the slider. Not stored. */
     default: number;
 };
+
+export type PluginInlineTextEffectTextParamDef = {
+    kind: "text";
+    /** Unique within the effect. Keys the stored value; never displayed. */
+    key: string;
+    /** Author-facing name of the parameter, in the interface language. Read like the effect's. */
+    label: string;
+    /** The value a run takes when the author has not typed anything. Not stored when empty. */
+    default: string;
+    placeholder?: string;
+    /** Draw a multiline field. Defaults to a single-line input. */
+    multiline?: boolean;
+    /** Longest value the panel accepts, in characters. */
+    maxLength?: number;
+};
+
+export type PluginInlineTextEffectParamDef =
+    | PluginInlineTextEffectNumberParamDef
+    | PluginInlineTextEffectTextParamDef;
 
 /**
  * An inline text effect's entry in the dialogue toolbar. The id is the one the runtime entry
@@ -114,6 +135,31 @@ export function normalizeInlineTextEffectDef(
         if (params.some(existing => existing.key === key)) {
             return `Inline text effect ${id}: parameter key is used twice: ${key}`;
         }
+        if (param.kind === "text") {
+            if (typeof param.default !== "string") {
+                return `Inline text effect ${id}: parameter ${key} needs a string default`;
+            }
+            if (param.maxLength !== undefined && (!Number.isFinite(param.maxLength) || param.maxLength <= 0)) {
+                return `Inline text effect ${id}: parameter ${key} needs a positive maxLength`;
+            }
+            const source = param;
+            const maxLength = param.maxLength === undefined ? 2000 : Math.min(10000, Math.floor(param.maxLength));
+            params.push({
+                kind: "text",
+                key,
+                get label() {
+                    return typeof source.label === "string" && source.label ? source.label : key;
+                },
+                default: param.default,
+                ...(typeof param.placeholder === "string" ? { placeholder: param.placeholder } : {}),
+                ...(param.multiline ? { multiline: true } : {}),
+                maxLength,
+            });
+            continue;
+        }
+        if (param.kind !== undefined && param.kind !== "number") {
+            return `Inline text effect ${id}: parameter ${key} has an unknown kind`;
+        }
         const { min, max } = param;
         if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) {
             return `Inline text effect ${id}: parameter ${key} needs a range with max above min`;
@@ -124,6 +170,7 @@ export function normalizeInlineTextEffectDef(
         const step = typeof param.step === "number" && param.step > 0 ? param.step : (max - min) / 100;
         const source = param;
         params.push({
+            kind: "number",
             key,
             get label() {
                 return typeof source.label === "string" && source.label ? source.label : key;

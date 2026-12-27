@@ -2,6 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const { promisify } = require('util');
 const ejs = require('ejs');
+const { isSingleFileApp } = require('./rendererChunks');
 
 const rootDir = path.resolve(__dirname, '../..');
 const appsDir = path.join(rootDir, 'src', 'renderer', 'apps');
@@ -53,6 +54,8 @@ async function renderHtml(appName) {
         title: `NarraLeaf - ${appName}`,
         base: `app://public`,
         script: `app://windows/${appName}/index.js`,
+        // A window that runs third-party code is one classic script; the rest are modules with chunks.
+        moduleScript: !isSingleFileApp(appName),
         style: `app://windows/${appName}/index.css`,
         htmlClass: GAME_HOSTING_APPS.has(appName) ? '' : 'nl-studio',
     });

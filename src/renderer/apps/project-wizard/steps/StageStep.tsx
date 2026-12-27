@@ -113,8 +113,8 @@ export function StageStep({ projectData, updateProjectData, templateStageSizes }
         : undefined;
 
     return (
-        <div className="h-full overflow-y-auto p-5">
-            <div className="max-w-xl space-y-4">
+        <div className="h-full overflow-y-auto p-5" data-tour="wizard-stage-form">
+            <div className="max-w-xl space-y-4" data-tour="wizard-stage">
                 <InputGroup
                     label={t("wizard.fields.stageSize")}
                     required

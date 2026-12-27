@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { HelpTrigger, type HelpTopicId } from "@/lib/help";
 import { isTopFloatingLayer, useFloatingLayer, useHostDocument, useWindowOverlayHost } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
+import { Badge } from "./Badge";
 import { CONTROL_HEIGHT_CLASS } from "./controlSize";
 import { cn } from "../../utils/cn";
 
@@ -54,6 +55,15 @@ export interface ModalProps {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /**
+     * Whose dialog this is, when it is not Studio's own: a plugin's name, for a dialog Studio
+     * draws on the plugin's behalf.
+     *
+     * Shown beside the title as an element of its own, in a form no title can take. The title is
+     * the other party's words - it can say anything, the name of somebody else included - so who
+     * the dialog belongs to is not left for the title to say.
+     */
+    owner?: string;
     children: React.ReactNode;
     size?: "sm" | "md" | "lg" | "xl";
     closeOnOverlayClick?: boolean;
@@ -79,6 +89,25 @@ const sizeStyles = {
     xl: "max-w-4xl",
 };
 
+const bodyScrollLocks = new WeakMap<Document, { count: number; overflow: string }>();
+
+function lockBodyScroll(doc: Document): () => void {
+    let lock = bodyScrollLocks.get(doc);
+    if (!lock) {
+        lock = { count: 0, overflow: doc.body.style.overflow };
+        bodyScrollLocks.set(doc, lock);
+        doc.body.style.overflow = "hidden";
+    }
+    lock.count += 1;
+    return () => {
+        lock.count -= 1;
+        if (lock.count === 0) {
+            doc.body.style.overflow = lock.overflow;
+            bodyScrollLocks.delete(doc);
+        }
+    };
+}
+
 /**
  * Modal shell aligned with workspace DialogContainer (layout, colors, motion).
  */
@@ -86,6 +115,7 @@ export function Modal({
     isOpen,
     onClose,
     title,
+    owner,
     children,
     size = "md",
     closeOnOverlayClick = true,
@@ -112,12 +142,8 @@ export function Modal({
         dismissWhenHidden: false,
     });
     useEffect(() => {
-        if (isOpen) {
-            doc.body.style.overflow = "hidden";
-        }
-        return () => {
-            doc.body.style.overflow = "unset";
-        };
+        if (!isOpen) return;
+        return lockBodyScroll(doc);
     }, [doc, isOpen]);
 
     if (!isOpen) return null;
@@ -144,11 +170,12 @@ export function Modal({
                 `absolute inset-0` backdrop leaves the top 40px of its sidebar - logo included -
                 undimmed. That strip is bare content on Windows, where the sidebar gets no macOS
                 drag spacer, so the seam lands mid-logo. Everywhere else the window's own titlebar
-                already fills the strip and paints above this at `z-[20000]`, so nothing changes
-                there and its window controls stay bright and clickable. The panel keeps centering
-                inside the layer, below the titlebar, so the titlebar never crosses it. */}
+                fills the strip and paints above this at `z-[20000]`; the `nl-modal-backdrop`
+                class makes it lay the same dim over itself (styles.css), controls still clickable.
+                The panel keeps centering inside the layer, below the titlebar, so the titlebar
+                never crosses it. */}
             <div
-                className="bg-black/60 backdrop-blur-sm animate-fade-in fixed inset-0"
+                className="nl-modal-backdrop bg-black/60 backdrop-blur-sm animate-fade-in fixed inset-0"
                 onPointerDown={() => {
                     overlayPressClosesRef.current = isTopFloatingLayer(panelRef.current);
                 }}
@@ -168,11 +195,20 @@ export function Modal({
                 data-help-topic={helpTopic}
             >
                 {/* Header */}
-                {(title || showCloseButton) && (
+                {(title || owner || showCloseButton) && (
                     <div className="group/help flex items-center justify-between gap-1 px-6 py-4 border-b border-edge">
                         {/* `flex-1` so the two trailing controls sit together on the right rather
                             than being spread apart by the close button's own `ml-auto`. */}
-                        {title && <h2 className="min-w-0 flex-1 text-lg font-semibold text-fg">{title}</h2>}
+                        {(title || owner) && (
+                            <h2 className="min-w-0 flex-1 text-base font-semibold text-fg">
+                                {title ? <bdi>{title}</bdi> : null}
+                                {owner ? (
+                                    <Badge data-dialog-owner="" className={cn("max-w-full align-middle", title && "ml-2")}>
+                                        <bdi className="truncate">{owner}</bdi>
+                                    </Badge>
+                                ) : null}
+                            </h2>
+                        )}
                         {helpTopic && <HelpTrigger topic={helpTopic} />}
                         {showCloseButton && (
                             <button
@@ -217,11 +253,14 @@ export function ConfirmModal({
     cancelText,
     variant = "danger",
     isLoading = false,
+    owner,
 }: {
     isOpen: boolean;
     onClose: () => void;
     onConfirm: () => void;
     title?: string;
+    /** See `ModalProps.owner`. */
+    owner?: string;
     message: string;
     confirmText?: string;
     cancelText?: string;
@@ -237,6 +276,7 @@ export function ConfirmModal({
             isOpen={isOpen}
             onClose={onClose}
             title={resolvedTitle}
+            owner={owner}
             size="sm"
             footer={
                 <div className="flex items-center gap-2">
@@ -256,6 +296,10 @@ export function ConfirmModal({
                         })}
                         onClick={onConfirm}
                         disabled={isLoading}
+                        // A confirmation that removes nothing starts on its button, so Return answers
+                        // it as a Mac dialog's default button does. A destructive one keeps the panel's
+                        // own focus, so Return pressed out of habit deletes nothing.
+                        data-autofocus={variant === "primary" ? "" : undefined}
                     >
                         {resolvedConfirmText}
                     </button>
@@ -276,10 +320,13 @@ export function AlertModal({
     title,
     message,
     confirmText,
+    owner,
 }: {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /** See `ModalProps.owner`. */
+    owner?: string;
     message: string;
     confirmText?: string;
 }) {
@@ -291,6 +338,7 @@ export function AlertModal({
             isOpen={isOpen}
             onClose={onClose}
             title={resolvedTitle}
+            owner={owner}
             size="sm"
             footer={
                 <button
@@ -307,53 +355,4 @@ export function AlertModal({
     );
 }
 
-/**
- * Modal header component for consistent styling
- */
-export function ModalHeader({
-    className = "",
-    children,
-}: {
-    className?: string;
-    children: React.ReactNode;
-}) {
-    return (
-        <div className={cn("flex items-center justify-between px-6 py-4 border-b border-edge", className)}>
-            {children}
-        </div>
-    );
-}
-
-/**
- * Modal body component
- */
-export function ModalBody({
-    className = "",
-    children,
-}: {
-    className?: string;
-    children: React.ReactNode;
-}) {
-    return (
-        <div className={cn("px-6 py-4 text-fg", className)}>
-            {children}
-        </div>
-    );
-}
-
-/**
- * Modal footer component
- */
-export function ModalFooter({
-    className = "",
-    children,
-}: {
-    className?: string;
-    children: React.ReactNode;
-}) {
-    return (
-        <div className={cn("flex items-center justify-end gap-2 px-6 py-4 border-t border-edge bg-surface-overlay", className)}>
-            {children}
-        </div>
-    );
-}
+export { ModalBody, ModalFooter, ModalHeader } from "./ModalParts";

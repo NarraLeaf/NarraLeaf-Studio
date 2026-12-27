@@ -17,6 +17,14 @@ export function isWindowsPlatform(): boolean {
     }
 }
 
+export function isLinuxPlatform(): boolean {
+    try {
+        return getPlatformInfo().system === PlatformSystem.linux;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * What this system calls the thing a folder is about to open in.
  *

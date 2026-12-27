@@ -36,6 +36,11 @@ function mapAlign(v: ContainerStackAlignItems): CSSProperties["alignItems"] {
     }
 }
 
+/** An alignment that gives way to the start edge when there is not room for it. */
+function safely(value: string | undefined): string | undefined {
+    return value === "center" || value === "flex-end" ? `safe ${value}` : value;
+}
+
 function mapJustify(v: ContainerStackJustifyContent): CSSProperties["justifyContent"] {
     switch (v) {
         case "start":
@@ -210,8 +215,11 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         marginLeft: Math.min(0, pl),
     };
 
+    // Keep the content box at least as large as the viewport so the author's alignment and packing
+    // have free space when the content is short. `height`/`width` stay auto, so overflowing content
+    // still grows the flex container and remains scrollable instead of being squeezed into it.
     const dirMin: CSSProperties =
-        innerDir === "column" ? { minWidth: "100%", minHeight: 0 } : { minHeight: "100%", minWidth: 0 };
+        innerDir === "column" ? { minWidth: "100%", minHeight: "100%" } : { minHeight: "100%", minWidth: 0 };
 
     // Children wrap against the main axis, and a column of children has no main size to wrap
     // against here: it is a block box in the viewport, so its block size follows its content and
@@ -221,12 +229,17 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
     const wrapMainSize: CSSProperties =
         p.stackWrap && innerDir === "column" ? { blockSize: "100%" } : {};
 
+    // `safe`: content longer than the viewport starts at its start. Centred or packed to the end it
+    // would run off the leading edge instead, where no scrolling reaches it.
+    const scrollJustify = safely(mapJustify(p.stackJustifyContent));
+    const scrollAlign = safely(mapAlign(p.stackAlignItems));
+
     const scrollFlex: CSSProperties = {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: "stretch",
-        justifyContent: "flex-start",
+        alignItems: scrollAlign,
+        justifyContent: scrollJustify,
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padPos,
         ...dirMin,
@@ -237,8 +250,8 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: "stretch",
-        justifyContent: "flex-start",
+        alignItems: scrollAlign,
+        justifyContent: scrollJustify,
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padNegMargins,
         ...dirMin,

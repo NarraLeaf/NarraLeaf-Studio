@@ -19,6 +19,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { ProjectNameConvention } from "@/lib/workspace/project/nameConvention";
 import type { PuppetBackendModuleSource } from "@/lib/ui-editor/runtime/game/puppetBackendHost";
 import type { Porject } from "@/lib/workspace/project/project";
+import { isPuppetBackendName } from "@shared/utils/puppetRuntimes";
 
 const BACKEND_ENTRY_FILE = "index.js";
 
@@ -50,7 +51,8 @@ export async function listProjectPuppetRuntimes(project: Porject): Promise<strin
         return [];
     }
     return listing.data.data
-        .filter(entry => entry.type === "directory")
+        // A folder whose name cannot be a backend's is not offered: nothing here would load it.
+        .filter(entry => entry.type === "directory" && isPuppetBackendName(entry.fileName))
         .map(entry => entry.fileName)
         .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
@@ -104,6 +106,11 @@ export async function readPuppetRuntimeInstallState(
  * re-read; hashing every lookup to close that would cost more than it buys.
  */
 export async function readPuppetRuntimeStamp(project: Porject, backend: string): Promise<string | null> {
+    // The name comes out of a document. One that is not a folder name names no runtime, and is
+    // not joined into a path to find that out: see `isPuppetBackendName`.
+    if (!isPuppetBackendName(backend)) {
+        return null;
+    }
     const entryPath = project.resolve(ProjectNameConvention.PuppetRuntimes, backend, BACKEND_ENTRY_FILE);
     const details = await appPrivilegedFacade.fs.details(entryPath);
     if (!details.success || !details.data.ok) {
@@ -123,6 +130,13 @@ export async function readPuppetRuntimeStamp(project: Porject, backend: string):
  * own directory.
  */
 export async function createPuppetBackendSource(project: Porject, backend: string): Promise<PuppetBackendModuleSource> {
+    // Before anything is asked of anybody: this is the one place a workspace-side module URL is
+    // minted, and the name in it comes out of a document somebody else may have written. A name
+    // that is not one folder under `runtimes/puppet/` names no runtime of this project, which is
+    // the unavailable every caller already draws as "not installed".
+    if (!isPuppetBackendName(backend)) {
+        throw new SurfacePuppetUnavailableError("backend-missing");
+    }
     // The renderer's half of stopping a distrusted project from running its own code, and the
     // reason this check is here rather than at the three call sites: this function is the only way
     // a workspace-side backend source comes into being, and one of those callers is an offscreen

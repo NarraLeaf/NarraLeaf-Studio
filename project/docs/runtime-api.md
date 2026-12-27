@@ -13,6 +13,8 @@ runtime entry 在所有游戏执行环境加载，且在游戏 boot（NLR 挂载
 
 它是游戏代码：没有 Studio services、没有 `app.privileged`。网络访问由 pack 网络策略统一管控。宿主提供 React host externals（`react`、`react-dom`、`react/jsx-runtime`、`react/jsx-dev-runtime`）供 widget 渲染器使用；`react-dom/client` 刻意不提供——插件不得在游戏内挂载自己的 React root。
 
+浏览器权限在这几个环境里是同一张表：只给全屏（`requestFullscreen`）、写剪贴板（`navigator.clipboard.writeText`）和指针锁定（`requestPointerLock`），其余一律拒绝，不询问玩家——摄像头、麦克风、定位、通知、屏幕捕获、读剪贴板、MIDI、USB、HID、串口、蓝牙、本机字体列表等，调用方收到的是浏览器自己的拒绝（多数是 `NotAllowedError`，通知是 `"denied"`）。播放声音和读手柄（`navigator.getGamepads`）不是权限，照常可用。项目脚本受同一张表约束。表在 `src/shared/utils/gamePermissions.ts`。Web 导出不受它管：那里由玩家的浏览器询问玩家。
+
 ## 入口约定
 
 ```ts
@@ -31,6 +33,8 @@ export default defineRuntimePlugin({
 - `setup` 抛错只影响当前插件：记录到宿主日志（Dev Mode console / runtime log），游戏照常启动。
 
 ## RuntimePluginApp
+
+以下展示核心注册接口；完整成员及其可用性以 `RuntimePluginGame` 类型为准。
 
 ```ts
 type RuntimePluginApp = {
@@ -288,6 +292,24 @@ for (const type of ["mark", "measure"]) {
 
 写入宿主日志，自动带 `[plugin:{id}]` 前缀。Dev Mode 输出到窗口 console；Preview/Production 经 runtime bridge 输出到游戏进程日志。
 
+### game.sidecar 状态诊断
+
+声明了 `contributes.sidecars` 的插件可以用 `app.game.sidecar.status(id)` 区分 sidecar 不可用的原因：
+
+```ts
+const state = app.game.sidecar?.status("acme.bridge");
+if (!state?.available) {
+    app.game.log("info", state?.reason ?? "sidecar unavailable");
+}
+```
+
+当前宿主会报告两类状态：
+
+- `sidecar is not shipped for this build` 表示当前平台的 pack 没有携带该 sidecar
+- sidecar 进程耗尽重试后，返回 sidecar 自己或宿主记录的失败原因
+
+网页、移动端和没有该 sidecar 的构建仍然通过 `app.game.sidecar` 缺失或 `available: false` 降级。插件不应把 sidecar 不可用视为游戏启动失败。
+
 ## 故事级逻辑的运行时模式
 
 故事级插件逻辑有两条运行时路径，两条都让故事等它跑完：
@@ -302,7 +324,7 @@ studio entry 的 palette 动作也可以只插入标准故事块（不写 `{acti
 
 ## 限制
 
-- 当前 API 面：`blueprintNodes` + `widgets` + `storyActions` + `data` + `config` + `log`，加上 manifest 声明后才出现的能力域（`store` / `events` / `state.*` / `saves.*` / `ui.overlay` / `assets` / `locale` / `menu` / `story.compile` / `diagnostics` / `process.memory`），以及不需要声明的性能时间线。transform 字段、transition 预设等扩展点等待核心先建立对应的预设系统（见设计文档决策记录）。
+- 当前 API 面：`blueprintNodes` + `widgets` + `inlineTextEffects` + `storyActions` + `data` + `config` + `log`，加上 manifest 声明后才出现的能力域（`store` / `events` / `state.*` / `saves.*` / `ui.overlay` / `assets` / `locale` / `menu` / `story.compile` / `diagnostics` / `process.memory` / `sidecar` / `navigation`），以及不需要声明的性能时间线。各能力的可用性见 `RuntimePluginGame`。transform 字段、transition 预设等扩展点等待核心先建立对应的预设系统（见设计文档决策记录）。
 - runtime entry 必须自包含（单文件 ESM），不能在运行时 import 插件包内其他文件；React 相关包与 `narraleaf-studio/runtime` 除外（host external）。
 - `react-dom/client` 不可用：插件不得在游戏内挂载自己的 React root。
 - 无 cleanup、无跨插件依赖排序。

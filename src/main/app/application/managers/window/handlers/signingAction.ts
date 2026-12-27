@@ -1,18 +1,23 @@
+import path from "path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
-import { safeStorage } from "electron";
+import { app as electronApp } from "electron";
 import { UserDataNamespace } from "@shared/types/constants";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import { type SigningInspectResult } from "@shared/types/signing";
 import { listAliases } from "../../../../../buildWorker/mobile/keystoreReader";
+import { generatePlayerPublisherKeyPem, playerKeyBackupFileName } from "../../../../../buildWorker/playerSigning";
 import { findMacSigningIdentities } from "../../build/macSigningIdentity";
 import {
     certificateContainer,
     credentialKindHasCertificate,
     inspectCertificateFile,
 } from "../../security/certificateInspect";
-import { SigningVault, type SecretSealer } from "../../security/signingVault";
+import { SigningVault } from "../../security/signingVault";
+import { machineVault } from "../../security/machineVault";
+import { windowProjectPath } from "../../../utils/windowProject";
 import { AppWindow } from "../appWindow";
+import { dialogTranslator, showSaveDialog } from "../fileDialog";
 import { IPCHandler } from "./IPCHandler";
 
 /**
@@ -26,26 +31,14 @@ import { IPCHandler } from "./IPCHandler";
  * on request from a window.
  */
 
-/** Electron's keyring, wrapped so the vault itself stays Electron-free and testable. */
-const electronSealer: SecretSealer = {
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encryptString: (plainText: string) => safeStorage.encryptString(plainText),
-    decryptString: (encrypted: Buffer) => safeStorage.decryptString(encrypted),
-};
-
-/**
- * The vault is machine-level, not per project, so one instance serves every
- * window. Keyed by root anyway: tests and a relocated user-data dir would
- * otherwise keep talking to the first one.
- */
-let cached: { root: string; vault: SigningVault } | null = null;
+/** Whether a file about to be written lands in `folder`, by the names given: it does not exist yet. */
+export function isInsideFolder(folder: string, file: string): boolean {
+    const relative = path.relative(path.resolve(folder), path.resolve(file));
+    return relative !== "" && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+}
 
 function vaultFor(window: AppWindow): SigningVault {
-    const root = window.app.storageManager.getNamespacePath(UserDataNamespace.Signing);
-    if (!cached || cached.root !== root) {
-        cached = { root, vault: new SigningVault({ root, sealer: electronSealer }) };
-    }
-    return cached.vault;
+    return machineVault(window.app.storageManager.getNamespacePath(UserDataNamespace.Signing));
 }
 
 export class SigningListHandler extends IPCHandler<IPCEventType.signingList> {
@@ -197,3 +190,55 @@ export class PluginBuildSecretAvailableHandler extends IPCHandler<IPCEventType.p
     }
 }
 
+
+/**
+ * Make a NarraLeaf Player publisher key.
+ *
+ * The backup comes first and is not optional: the key is written to a file the author picks, and
+ * that file is what the vault imports, exactly as if they had generated it themselves. A key that
+ * only ever lived in the vault would be lost with this machine, and players who installed a signed
+ * game would see a warning on every later update.
+ *
+ * Never overwrites: a name the author confirmed replacing could be the only copy of another key.
+ */
+export class SigningGeneratePlayerKeyHandler extends IPCHandler<IPCEventType.signingGeneratePlayerKey> {
+    readonly name = IPCEventType.signingGeneratePlayerKey;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        { label }: IPCEvents[IPCEventType.signingGeneratePlayerKey]["data"],
+    ): Promise<RequestStatus<IPCEvents[IPCEventType.signingGeneratePlayerKey]["response"]>> {
+        return this.tryUse(async () => {
+            const name = typeof label === "string" ? label.trim() : "";
+            if (!name) {
+                throw new Error("A signing credential needs a name");
+            }
+            const { t } = dialogTranslator(window);
+            const picked = await showSaveDialog(window, {
+                title: t("build.signing.generateKeyTitle"),
+                defaultPath: path.join(electronApp.getPath("documents"), playerKeyBackupFileName(name)),
+                filters: [{ name: "PEM", extensions: ["pem"] }],
+            });
+            if (picked.canceled || !picked.filePath) {
+                return { credential: null };
+            }
+            // A project folder is what gets shared, committed and packed up, and whoever holds this file
+            // can sign as the author.
+            const project = windowProjectPath(window);
+            if (project && isInsideFolder(project, picked.filePath)) {
+                throw new Error(t("build.signing.generateKeyInProject"));
+            }
+            try {
+                await fs.writeFile(picked.filePath, generatePlayerPublisherKeyPem(), { flag: "wx", mode: 0o600 });
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+                    throw new Error("That file already exists. Choose a new name so an existing key is never overwritten.");
+                }
+                throw error;
+            }
+            const credential = await vaultFor(window).import({ kind: "player-ed25519", label: name, keyFile: picked.filePath });
+            return { credential };
+        });
+    }
+}

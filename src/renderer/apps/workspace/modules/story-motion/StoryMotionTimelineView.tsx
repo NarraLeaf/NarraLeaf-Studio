@@ -3,7 +3,6 @@ import type {
     MouseEvent as ReactMouseEvent,
     PointerEvent as ReactPointerEvent,
     Ref,
-    WheelEvent as ReactWheelEvent,
 } from "react";
 import { Check, ChevronLeft, ChevronRight, ClipboardPaste, Copy, Diamond, Plus, Scissors, Trash2 } from "lucide-react";
 import type {
@@ -223,9 +222,13 @@ export function StoryMotionTimeline(props: {
         }
     }, [durationMs, playheadMs, revealTime]);
 
-    const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-        const container = event.currentTarget;
-        if (event.ctrlKey) {
+    const handleWheel = useCallback((event: WheelEvent) => {
+        const container = scrollRef.current;
+        if (!container) {
+            return;
+        }
+        // Cmd as well as Ctrl, as every other zoomable view here takes: a Mac mouse zooms with Cmd.
+        if (event.ctrlKey || event.metaKey) {
             event.preventDefault();
             zoomAround(Math.exp(-event.deltaY * 0.0015), event.clientX);
             return;
@@ -243,6 +246,19 @@ export function StoryMotionTimeline(props: {
         event.preventDefault();
         container.scrollLeft += delta;
     }, [zoomAround]);
+    // A native, non-passive listener: React's wheel handler is passive, so its preventDefault was
+    // ignored and the panel scrolled under a zoom.
+    const handleWheelRef = useRef(handleWheel);
+    handleWheelRef.current = handleWheel;
+    useEffect(() => {
+        const element = scrollRef.current;
+        if (!element) {
+            return;
+        }
+        const onWheel = (event: WheelEvent) => handleWheelRef.current(event);
+        element.addEventListener("wheel", onWheel, { passive: false });
+        return () => element.removeEventListener("wheel", onWheel);
+    }, []);
 
     // ---- pointer -------------------------------------------------------------
 
@@ -587,7 +603,6 @@ export function StoryMotionTimeline(props: {
         <div
             ref={scrollRef}
             className="relative h-full overflow-auto overscroll-contain"
-            onWheel={handleWheel}
         >
             <div className="relative flex min-h-full flex-col" style={{ width: TIMELINE_HEADER_WIDTH + laneWidth }}>
                 {/* The ruler row and the property column are `bg-surface-sunken`: they are sticky, so

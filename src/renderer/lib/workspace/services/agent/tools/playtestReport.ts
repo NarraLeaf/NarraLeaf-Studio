@@ -108,6 +108,8 @@ export function playtestHint(code: string | undefined): string | undefined {
             return "The game is still loading. Call the tool again in a few seconds.";
         case DevModeAgentErrorCode.noAnswer:
             return "The game is running but its window is not responding. Call playtest_stop, then playtest_start, and go on from there.";
+        case DevModeAgentErrorCode.authorSession:
+            return "Leave their game alone: ask the author to close it (or to hand it back with Continue, if they took it over from you), then call playtest_start. playtest_screenshot still shows what is on screen.";
         default:
             // A capture that ran out of time already says what to do; anything else is the game's
             // own refusal, which names its reason.

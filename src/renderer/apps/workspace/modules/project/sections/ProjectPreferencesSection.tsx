@@ -19,6 +19,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { FieldLabel, Select, Slider, type SelectOption } from "@/lib/components/elements";
 import {
     PLAYER_PREFERENCE_GROUPS,
@@ -108,7 +109,7 @@ function PreferenceRow({
 }) {
     const { t } = useTranslation();
     // `SettingRow` reads the freeze itself; the fields below sit in bare shells and need their own.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const title = t(`project.preferences.${spec.key}.title`);
     const description = t(`project.preferences.${spec.key}.description`);
 

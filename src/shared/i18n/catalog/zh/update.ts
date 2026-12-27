@@ -17,6 +17,9 @@ export const update = {
     },
     errors: {
         connection: "无法连接到下载服务器（{reason}）",
+        unsigned: "来自 {host} 的更新没有签名，未下载",
+        badSignature: "来自 {host} 的更新签名无效，未下载",
+        noVerificationKey: "此版本不含校验更新所需的密钥，未下载任何内容",
     },
     versions: "当前版本 {current}",
     readyHint: "退出 Studio 时也会自动安装",
@@ -35,7 +38,9 @@ export const update = {
         openDownloadPage: "打开下载页",
     },
     unsupported: {
-        macos: "Studio 目前无法在 macOS 上自行安装更新。请下载新版本并替换应用",
+        macos: "此版本的 Studio 无法自行安装更新。请下载新版本并替换应用一次，此后的更新将自动安装",
+        macosLocation: "Studio 无法在当前位置替换自身。请将 NarraLeaf Studio 移至“应用程序”文件夹后重新打开",
+        linuxAppImage: "只有从可写目录中的 AppImage 运行 Studio 时，才能自动安装更新，请将 AppImage 移到可写目录后重新打开，或从发布页下载新版本",
         development: "开发版本无法自行更新",
         platform: "此版本无法自行安装更新。请从发布页下载新版本",
     },

@@ -1,0 +1,109 @@
+name: 🐛 报告 Bug
+description: 报告 NarraLeaf Studio 中的问题
+title: "[Bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你花时间报告问题。提交前请先搜索[已有的 Issue](https://github.com/NarraLeaf/NarraLeaf-Studio/issues)
+
+        **安全漏洞请勿在此公开提交**，请改用[私密漏洞报告](https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new)
+  - type: input
+    id: version
+    attributes:
+      label: Studio 版本
+      description: 在「关于」窗口中查看
+      placeholder: "2.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - macOS（Apple 芯片）
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: 系统版本
+      placeholder: "macOS 26.1 / Windows 11 24H2"
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及的功能
+      multiple: true
+      options:
+        - 故事编辑器
+        - 界面编辑器与蓝图
+        - 角色与立绘
+        - 资产与媒体
+        - 音频与配音
+        - 本地化
+        - 开发模式试玩
+        - 构建与导出（桌面、Web、Android、iOS）
+        - 插件
+        - 团队项目与版本控制
+        - 项目向导与设置
+        - Agent（MCP）
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 发生了什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 出现频率
+      options:
+        - 每次都会
+        - 有时会
+        - 只出现过一次
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        设置 → 数据 → 缓存与日志 → Studio 的日志文件 → 打开文件夹。粘贴前请删去个人信息和未公开的作品内容
+      render: text
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图、录屏或示例项目
+      description: 能复现问题的最小项目可以打包成 zip 拖到这里
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认事项
+      options:
+        - label: 我已搜索过已有的 Issue
+          required: true
+        - label: 我已在最新版本上确认过
+        - label: 我愿意提交 PR 修复

@@ -157,6 +157,8 @@ export type DockerBarContext = {
     documentService: UIDocumentService;
     stateService?: UIEditorStateService;
     surfaceId?: string;
+    /** The size of a picture in the library; null while it is being read (see `imageAssetSize`). */
+    imageSize?: (assetId: string) => { width: number; height: number } | null;
 };
 
 /** Optional element entries for canvas / outline context menus. */
@@ -222,6 +224,11 @@ export type DefaultChildElementResult = {
  * - Docker bar items when selected
  * - Docker bar creation button appearance
  */
+export type UIWidgetDeclaration = Pick<UIWidgetModule,
+    | "type" | "extends" | "logicApi" | "acceptsChildren" | "partSlots" | "textSites"
+    | "displayName" | "icon" | "createDefaultElement" | "createDefaultChildElements" | "listEditorStates"
+>;
+
 export interface UIWidgetModule {
     /** Unique type identifier (e.g. "nl.container") */
     readonly type: string;

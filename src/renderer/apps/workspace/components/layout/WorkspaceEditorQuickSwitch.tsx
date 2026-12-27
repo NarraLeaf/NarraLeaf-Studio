@@ -254,7 +254,8 @@ export function WorkspaceEditorQuickSwitch() {
         icon: candidate.tab.icon,
         title: String(candidate.tab.title),
         modified: candidate.tab.modified,
-        trailing: showGroupId ? candidate.groupId : undefined,
+        // The group by its place, not its internal id ("main", "group-2").
+                    trailing: showGroupId ? t("workspace.shell.quickSwitch.group", { number: candidate.groupNumber }) : undefined,
     }));
 
     return (

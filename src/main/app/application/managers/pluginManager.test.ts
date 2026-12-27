@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginManager } from "./pluginManager";
+import { PluginPermissionManager } from "./pluginPermissionManager";
 
 vi.mock("@shared/utils/persistentState", () => {
     const stores = new Map<string, Record<string, any>>();
@@ -175,6 +176,32 @@ describe("PluginManager", () => {
         expect(plugin).toMatchObject({ status: "enabled", grantedManifestVersion: "1.1.0" });
     });
 
+    // The privileged gate keys grants by the running version, so an inherited grant has to be
+    // re-issued under the new one or the plugin shows as enabled and is refused every call.
+    it("lets an updated plugin use the capabilities its inherited grant covers", async () => {
+        const permissions = new PluginPermissionManager(tempDir);
+        const manager = new PluginManager(tempDir, permissions);
+        await manager.installFromDirectory(sourceDir);
+        const request = await manager.buildInstallRequest("acme.sample-plugin");
+        const grant = permissions.grantPermission(request, {
+            requestId: request.requestId,
+            approved: true,
+            persistence: "permanent",
+        });
+        await manager.approvePlugin("acme.sample-plugin", grant);
+        expect(permissions.isPluginCapabilityAllowed("acme.sample-plugin", "1.0.0", "bash.execute")).toBe(true);
+
+        await writePluginPackage(sourceDir, "1.1.0");
+        await manager.installFromDirectory(sourceDir);
+        expect(permissions.isPluginCapabilityAllowed("acme.sample-plugin", "1.1.0", "bash.execute")).toBe(true);
+
+        await writePluginPackage(path.join(tempDir, "plugins", "acme.sample-plugin"), "1.2.0");
+        const rescanned = new PluginManager(tempDir, permissions);
+        const [plugin] = await rescanned.listPlugins();
+        expect(plugin).toMatchObject({ status: "enabled", grantedManifestVersion: "1.2.0" });
+        expect(permissions.isPluginCapabilityAllowed("acme.sample-plugin", "1.2.0", "bash.execute")).toBe(true);
+    });
+
     it("requires authorization again when a new version widens permissions", async () => {
         const manager = new PluginManager(tempDir, permissionManager as any);
         await manager.installFromDirectory(sourceDir);
@@ -294,6 +321,35 @@ describe("PluginManager", () => {
             .resolves.toMatchObject({ enabled: true, status: "enabled" });
         await manager.refreshBuiltInPlugins();
         await expect(manager.listPlugins()).resolves.toMatchObject([{ pluginId: "narraleaf.gallery", enabled: true }]);
+    });
+
+    it("ships Sidekick enabled by default", async () => {
+        const builtInPluginsDir = path.join(tempDir, "dist", "builtin-plugins");
+        await writePluginPackage(path.join(builtInPluginsDir, "sidechat"), "1.0.0", { studio: "main.js" }, [], undefined, "narraleaf.sidechat");
+
+        const manager = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await expect(manager.listPlugins()).resolves.toMatchObject([{
+            pluginId: "narraleaf.sidechat",
+            builtIn: true,
+            enabled: true,
+            status: "enabled",
+        }]);
+    });
+
+    it("ships Text Effects switched off, and leaves it on for a profile that has it on", async () => {
+        const builtInPluginsDir = path.join(tempDir, "dist", "builtin-plugins");
+        const packageDir = path.join(builtInPluginsDir, "text-effects");
+        await writePluginPackage(packageDir, "1.0.0", { studio: "main.js" }, [], undefined, "narraleaf.text-effects");
+        const manager = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await expect(manager.listPlugins()).resolves.toMatchObject([{ enabled: false, status: "disabled" }]);
+
+        // The record an earlier Studio wrote, which had it on without asking: lines in this
+        // author's projects already shake, and an update of Studio must not still them.
+        await manager.setPluginEnabled("narraleaf.text-effects", true);
+        await writePluginPackage(packageDir, "1.0.1", { studio: "main.js" }, [], undefined, "narraleaf.text-effects");
+        const updated = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await updated.refreshBuiltInPlugins();
+        await expect(updated.listPlugins()).resolves.toMatchObject([{ enabled: true }]);
     });
 
     /**

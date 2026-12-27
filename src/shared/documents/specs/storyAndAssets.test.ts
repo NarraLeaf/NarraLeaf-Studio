@@ -376,13 +376,61 @@ describe("story spec: diff", () => {
         const result = diffStory(base, head);
         const children = result.changes[0].children!;
 
-        // One addition plus the order row - and emphatically not "every row after it changed",
-        // which is what a positional walk of the same edit produces.
-        expect(children.map(change => change.label.key)).toEqual([
-            "documentDiff.story.blockOrder",
-            "documentDiff.story.blockAdded",
-        ]);
-        expect(children[1].subject).toBe("zero");
+        // The addition alone - not "every row after it changed", which is what a positional walk of
+        // the same edit produces, and not "the rows were reordered", which nobody did.
+        expect(children.map(change => change.label.key)).toEqual(["documentDiff.story.blockAdded"]);
+        expect(children[0].subject).toBe("zero");
+    });
+
+    describe("the order of a scene's rows", () => {
+        const labels = (base: StoryScene, head: StoryScene): string[] =>
+            (diffStory(story(base), story(head)).changes[0]?.children ?? []).map(change => change.label.key);
+        const one = block("b1", "one");
+        const two = block("b2", "two");
+        const three = block("b3", "three");
+
+        it("does not change when a row is deleted", () => {
+            expect(labels(scene("s1", "Prologue", [one, two, three]), scene("s1", "Prologue", [one, three])))
+                .toEqual(["documentDiff.story.blockRemoved"]);
+        });
+
+        it("does not change when one row is deleted and another written", () => {
+            expect(labels(scene("s1", "Prologue", [one, two]), scene("s1", "Prologue", [one, three])).sort())
+                .toEqual(["documentDiff.story.blockAdded", "documentDiff.story.blockRemoved"]);
+        });
+
+        it("is still reported beside a deletion when the rows left were rearranged", () => {
+            expect(labels(scene("s1", "Prologue", [one, two, three]), scene("s1", "Prologue", [three, one])))
+                .toEqual(["documentDiff.story.blockOrder", "documentDiff.story.blockRemoved"]);
+        });
+
+        /** `group` holds rows as its children, which is the other ordered list a scene has. */
+        const grouped = (children: StoryBlock[], after: StoryBlock[] = []): StoryScene => ({
+            ...scene("s1", "Prologue", [
+                block("group", "a branch", {childrenIds: children.map(child => child.id)}),
+                ...children.map(child => ({...child, parentId: "group"})),
+                ...after,
+            ]),
+            rootBlockIds: ["group", ...after.map(row => row.id)],
+        });
+
+        it("holds inside a branch too", () => {
+            expect(labels(grouped([one, two]), grouped([one]))).toEqual(["documentDiff.story.blockRemoved"]);
+            expect(labels(grouped([one]), grouped([one, two]))).toEqual(["documentDiff.story.blockAdded"]);
+            expect(labels(grouped([one, two]), grouped([two, one]))).toEqual(["documentDiff.story.blockOrder"]);
+        });
+
+        it("says a row moved out of a branch once, as the row that moved", () => {
+            expect(labels(grouped([one, two]), grouped([one], [two]))).toEqual(["documentDiff.story.blockMoved"]);
+        });
+
+        it("still reports a list that lost a row its scene kept", () => {
+            // A document whose list and rows disagree. Nothing else in the comparison would say so.
+            expect(labels(
+                scene("s1", "Prologue", [one, two]),
+                {...scene("s1", "Prologue", [one, two]), rootBlockIds: ["b1"]},
+            )).toEqual(["documentDiff.story.blockOrder"]);
+        });
     });
 
     it("lists a scene's leaves in script order, not by id", () => {

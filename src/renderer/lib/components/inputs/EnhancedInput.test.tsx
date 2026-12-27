@@ -54,4 +54,12 @@ describe("EnhancedInput collapsed trigger", () => {
         expect(trigger.hasAttribute("aria-label")).toBe(false);
         expect(trigger.hasAttribute("aria-labelledby")).toBe(false);
     });
+
+    it("rounds what it shows to the precision without padding it with zeros", () => {
+        const { rerender } = render(<EnhancedInput type="number" value="1920" onChange={noop} precision={2} aria-label="Width" />);
+        const field = () => screen.getByLabelText("Width") as HTMLInputElement;
+        expect(field().value).toBe("1920");
+        rerender(<EnhancedInput type="number" value="12.3456" onChange={noop} precision={2} aria-label="Width" />);
+        expect(field().value).toBe("12.35");
+    });
 });

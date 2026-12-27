@@ -53,6 +53,27 @@ function sourceOf(revisions: FakeRevisions, overrides: Partial<RevisionDiffSourc
 }
 
 describe("diffing two revisions", () => {
+    it("leaves out a story library in which only the save times moved", async () => {
+        const library = (updatedAt: string, name = "Harbour"): Buffer => bytes({
+            schemaVersion: 2,
+            stories: [{ id: "one", name, documentPath: "editor/story/stories/one/storydoc.json", createdAt: "a", updatedAt }],
+        });
+        const kept = bytes({ a: 2 });
+        const { source } = sourceOf({
+            r1: { "editor/story/index.json": library("2026-12-21T00:00:00.000Z"), "editor/kept.json": bytes({ a: 1 }) },
+            r2: { "editor/story/index.json": library("2026-12-21T01:00:00.000Z"), "editor/kept.json": kept },
+            r3: { "editor/story/index.json": library("2026-12-21T01:00:00.000Z", "Lantern"), "editor/kept.json": kept },
+        });
+
+        const stamped = await diffRevisions(source, { from: "r1", to: "r2" });
+        expect(stamped.documents.map((entry) => entry.path)).toEqual(["editor/kept.json"]);
+        expect(stamped.pathCount).toBe(1);
+        expect(stamped.complete).toBe(true);
+
+        const renamed = await diffRevisions(source, { from: "r2", to: "r3" });
+        expect(renamed.documents.map((entry) => entry.path)).toEqual(["editor/story/index.json"]);
+    });
+
     it("tells an addition, a removal and an edit apart", async () => {
         const { source } = sourceOf({
             r1: { "editor/kept.json": bytes({ a: 1 }), "editor/gone.json": bytes({ a: 1 }) },

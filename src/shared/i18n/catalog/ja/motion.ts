@@ -2,6 +2,13 @@ import type { LocaleNamespace } from "../types";
 
 export const motion = {
     storyMotion: "ストーリーモーション",
+    previewKind: {
+        character: "キャラクター",
+        text: "テキスト",
+        layer: "レイヤー",
+        camera: "カメラ",
+        image: "画像",
+    },
     editMotion: "モーションを編集",
     clearMotion: "モーションを外す",
     fallbackLabel: "モーション",

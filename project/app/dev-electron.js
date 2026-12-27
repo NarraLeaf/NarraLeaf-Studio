@@ -20,6 +20,42 @@
  *   NLS_DEV_RELOAD_PORT=5599 node project/app/dev-electron.js --cdp --cdp-port=9377 --window-tag="jitter fix"
  */
 
+const { HIDDEN_DESKTOP_ENV_VAR, runHidden } = require('./hidden-desktop');
+
+/*
+ * `--window-tag=<label>` is this script's, not Electron's: it becomes `NLS_WINDOW_TAG`, which every
+ * process the app starts inherits, so the label lands in front of the title of each window this
+ * session opens - Studio's, Dev Mode's, the games a preview or a test launches. Taken here rather
+ * than set by hand because a shell that has to export a variable first is one more step to forget.
+ *
+ * A tag also means nobody is meant to use those windows, so on Windows the whole session moves to a
+ * desktop that is not on screen (see `hidden-desktop.js`) instead of opening over whatever the
+ * person at the machine is doing. `--show-windows` keeps a tagged session on theirs.
+ */
+const WINDOW_TAG_FLAG = '--window-tag=';
+const SHOW_WINDOWS_FLAG = '--show-windows';
+const windowTagArg = process.argv.slice(2).find((arg) => arg.startsWith(WINDOW_TAG_FLAG));
+if (windowTagArg) {
+    process.env.NLS_WINDOW_TAG = windowTagArg.slice(WINDOW_TAG_FLAG.length);
+}
+if (
+    process.platform === 'win32'
+    && process.env.NLS_WINDOW_TAG
+    && !process.env[HIDDEN_DESKTOP_ENV_VAR]
+    && !process.argv.includes(SHOW_WINDOWS_FLAG)
+) {
+    runHidden(process.execPath, [...process.execArgv, __filename, ...process.argv.slice(2)]).then(
+        (code) => process.exit(code),
+        (error) => {
+            console.error(`[dev] ${error.message}. Add ${SHOW_WINDOWS_FLAG} to run on this desktop.`);
+            process.exit(1);
+        },
+    );
+    return;
+}
+const forwardedElectronArgs = process.argv.slice(2)
+    .filter((arg) => !arg.startsWith(WINDOW_TAG_FLAG) && arg !== SHOW_WINDOWS_FLAG);
+
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -37,25 +73,15 @@ const { WebSocketServer } = require('ws');
 const { watchBuild } = require('../build/watch');
 const { postcssPlugin } = require('../build/postCss-plugin');
 const { thirdPartyNoticesPlugin } = require('../build/third-party-notices');
+const { rendererChunkOptions, chunkStylesheetPlugin } = require('../build/rendererChunks');
+const { leanLocalePlugin } = require('../build/rendererLocales');
+const { pluginFrameBundleOptions } = require('../build/pluginFrame');
 const {
     buildBuiltInPlugins,
     sourceRoot: builtInPluginsSourceRoot,
 } = require('../build/builtin-plugins');
 const { buildRuntime } = require('../build/build-runtime');
 const { mainProcessBundleOptions } = require('../build/main-bundles');
-
-/*
- * `--window-tag=<label>` is this script's, not Electron's: it becomes `NLS_WINDOW_TAG`, which every
- * process the app starts inherits, so the label lands in front of the title of each window this
- * session opens - Studio's, Dev Mode's, the games a preview or a test launches. Taken here rather
- * than set by hand because a shell that has to export a variable first is one more step to forget.
- */
-const WINDOW_TAG_FLAG = '--window-tag=';
-const windowTagArg = process.argv.slice(2).find((arg) => arg.startsWith(WINDOW_TAG_FLAG));
-if (windowTagArg) {
-    process.env.NLS_WINDOW_TAG = windowTagArg.slice(WINDOW_TAG_FLAG.length);
-}
-const forwardedElectronArgs = process.argv.slice(2).filter((arg) => !arg.startsWith(WINDOW_TAG_FLAG));
 
 const styleIn = path.join(rootDir, 'src', 'renderer', 'styles', 'styles.css');
 const styleOut = path.join(distWindows, 'styles.css');
@@ -126,7 +152,8 @@ function broadcastReload(target = 'all') {
     /** Restart electron process */
     let electronProcess = null;
     let appStarted = false; // whether Electron has been started at least once
-    let restartingElectron = false; // whether the next exit is one we asked for
+    let stoppingElectron = null; // the process whose exit was requested by a rebuild
+    let restartRequested = false;
     let initialMainBuilt = false;
     let initialStylesBuilt = false;
     let initialRenderersBuilt = false;
@@ -162,15 +189,15 @@ function broadcastReload(target = 'all') {
 
         // Debounce restarts by 300ms to avoid rapid successive restarts
         restartTimer = setTimeout(() => {
+            restartTimer = null;
+            restartRequested = true;
             if (electronProcess) {
+                if (stoppingElectron === electronProcess) return;
                 console.log('[dev] killing existing electron process...');
-                restartingElectron = true;
-                electronProcess.kill('SIGTERM');
-                // Give it a moment to fully shut down
-                setTimeout(() => {
-                    startElectron();
-                }, 100);
+                stoppingElectron = electronProcess;
+                stoppingElectron.kill('SIGTERM');
             } else {
+                restartRequested = false;
                 startElectron();
             }
         }, 300);
@@ -185,7 +212,7 @@ function broadcastReload(target = 'all') {
         // nothing there or — worse — attached to the default-port session owned by
         // another checkout and reloaded on its rebuilds. Forwarded args come last
         // so an explicit --dev-reload-port on the command line still wins.
-        electronProcess = spawn(electronBinary, [
+        const child = spawn(electronBinary, [
             mainEntry,
             '--dev',
             `--dev-reload-port=${DEV_RELOAD_PORT}`,
@@ -193,19 +220,38 @@ function broadcastReload(target = 'all') {
         ], {
             stdio: 'inherit',
         });
-        restartingElectron = false;
+        electronProcess = child;
 
         // Handle process events
-        electronProcess.on('error', (err) => {
+        child.on('error', (err) => {
             console.error('[dev] electron process error:', err);
+            // A failed spawn has no exit event. Release it so a later rebuild can retry.
+            if (electronProcess === child && child.pid === undefined) {
+                electronProcess = null;
+                if (stoppingElectron === child) {
+                    stoppingElectron = null;
+                    if (restartRequested && !restartTimer) {
+                        restartRequested = false;
+                        startElectron();
+                    }
+                }
+            }
         });
 
-        electronProcess.on('exit', (code, signal) => {
-            if (restartingElectron) {
+        child.on('exit', (code, signal) => {
+            if (electronProcess !== child) return;
+            electronProcess = null;
+            if (stoppingElectron === child) {
+                stoppingElectron = null;
                 console.log('[dev] electron process terminated by dev server');
+                // A new edit may still be within the debounce window. In that case its timer
+                // starts the replacement after the latest build instead.
+                if (restartRequested && !restartTimer) {
+                    restartRequested = false;
+                    startElectron();
+                }
                 return;
             }
-            electronProcess = null;
             if (code === 0) {
                 // Quitting Studio ends the session that launched it. Otherwise this process stays
                 // up holding DEV_RELOAD_PORT with no Electron behind it - the same state the
@@ -394,18 +440,21 @@ function broadcastReload(target = 'all') {
     // Build & watch renderer apps
     const apps = getRendererApps();
 
-    const buildRenderers = () => Promise.all(apps.map(async (appName) => {
+    // The script third-party plugin frames run (dist/plugin-frame). A frame fetches it afresh each
+    // time one is created, so a rebuild needs no reload of its own.
+    const buildPluginFrame = () => watchBuild(pluginFrameBundleOptions({ dev: true }), () => {
+        console.log('[plugin-frame] built.');
+    });
+
+    const buildRenderers = () => Promise.all([buildPluginFrame(), ...apps.map(async (appName) => {
         const entryFile = path.join(rootDir, 'src', 'renderer', 'apps', appName, 'index.tsx');
         const outDir = path.join(distWindows, appName);
         fs.mkdirSync(outDir, { recursive: true });
-        const outfile = path.join(outDir, 'index.js');
-
         const ctx = await watchBuild({
             entryPoints: [entryFile],
-            outfile,
+            ...rendererChunkOptions(outDir, appName),
             platform: 'browser',
             bundle: true,
-            format: 'iife',
             sourcemap: true,
             jsx: 'automatic',
             target: ['chrome114'],
@@ -425,7 +474,7 @@ function broadcastReload(target = 'all') {
                 '.woff': 'file',
                 '.woff2': 'file',
             },
-            plugins: [postcssPlugin(), thirdPartyNoticesPlugin()],
+            plugins: [leanLocalePlugin(appName), postcssPlugin(), thirdPartyNoticesPlugin(), chunkStylesheetPlugin(outDir, { cssPlugins: [postcssPlugin()] })],
         }, () => {
             // Only broadcast reloads after the app has started
             console.log(`[renderer:${appName}] rebuilt.`);
@@ -440,7 +489,7 @@ function broadcastReload(target = 'all') {
         // write html
         const html = await renderHtml(appName);
         fs.writeFileSync(path.join(outDir, 'index.html'), html, 'utf-8');
-    })).then(() => {
+    })]).then(() => {
         // Mark all renderers as built after HTML written
         initialRenderersBuilt = true;
         tryStartElectronOnce();
@@ -472,26 +521,43 @@ function broadcastReload(target = 'all') {
     ]);
 
     let builtInPluginRebuildTimer = null;
+    let builtInPluginBuildRunning = false;
+    let builtInPluginBuildQueued = false;
     const builtInPluginWatcher = chokidar.watch(builtInPluginsSourceRoot, {
         ignored: ignoreDotSegmentsBelow(builtInPluginsSourceRoot),
         ignoreInitial: true,
     });
 
+    async function rebuildBuiltInPluginsForDev() {
+        if (builtInPluginBuildRunning) {
+            builtInPluginBuildQueued = true;
+            return;
+        }
+        builtInPluginBuildRunning = true;
+        try {
+            const results = await buildBuiltInPlugins({ dev: true });
+            console.log(`[builtin-plugins] rebuilt (${results.length}).`);
+            if (appStarted) {
+                console.log('[builtin-plugins] broadcasting re-sync + workspace reload...');
+                broadcastReload('builtin-plugins');
+            }
+        } catch (error) {
+            console.error('[builtin-plugins] rebuild failed:', error);
+        } finally {
+            builtInPluginBuildRunning = false;
+            if (builtInPluginBuildQueued) {
+                builtInPluginBuildQueued = false;
+                void rebuildBuiltInPluginsForDev();
+            }
+        }
+    }
+
     builtInPluginWatcher.on('all', () => {
         if (builtInPluginRebuildTimer) {
             clearTimeout(builtInPluginRebuildTimer);
         }
-        builtInPluginRebuildTimer = setTimeout(async () => {
-            try {
-                const results = await buildBuiltInPlugins({ dev: true });
-                console.log(`[builtin-plugins] rebuilt (${results.length}).`);
-                if (appStarted) {
-                    console.log('[builtin-plugins] broadcasting re-sync + workspace reload...');
-                    broadcastReload('builtin-plugins');
-                }
-            } catch (error) {
-                console.error('[builtin-plugins] rebuild failed:', error);
-            }
+        builtInPluginRebuildTimer = setTimeout(() => {
+            void rebuildBuiltInPluginsForDev();
         }, 150);
     });
 

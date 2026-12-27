@@ -1,7 +1,7 @@
 import { transliterate } from "transliteration";
 import { translate } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
-import { FsRequestResult } from "@shared/types/os";
+import { FsRejectErrorCode, FsRequestResult } from "@shared/types/os";
 import { parseVcsRemoteUrl } from "@shared/types/vcs";
 import { getLocaleMeta, type LocaleCode } from "@shared/i18n";
 import { authorNameForAppId, isValidNewAppId, prefixAppIdWithAuthor, uniqueAppId } from "@shared/project/appIdSuggestion";
@@ -182,6 +182,12 @@ export class ValidationService {
             return { success: false, error: fallback };
         }
         if (!result.ok) {
+            // A folder typed into the box rather than picked has no access grant yet, and main's
+            // refusal is an English sentence with the path in it. The author's next move is the
+            // folder button beside the box, so that is what the message says.
+            if (result.error.code === FsRejectErrorCode.PERMISSION_DENIED) {
+                return { success: false, error: translate("wizard.validation.pickToGrantAccess") };
+            }
             return { success: false, error: result.error.message || fallback };
         }
         return { success: true, data: result.data };

@@ -4,6 +4,7 @@ import {
     BLUEPRINT_NODE_TYPE_DISPLAYABLE_ANIMATE_PROPERTY,
     BLUEPRINT_NODE_TYPE_ELEMENT_REF,
     BLUEPRINT_NODE_TYPE_FLOW_COMMENT,
+    BLUEPRINT_NODE_TYPE_GAME_START_STORY,
     BLUEPRINT_NODE_TYPE_GAME_SAVE_WRITE,
     BLUEPRINT_NODE_TYPE_LITERAL_BOOLEAN,
     BLUEPRINT_NODE_TYPE_SCENE_GET,
@@ -346,5 +347,31 @@ describe("BlueprintFlowNode", () => {
         } finally {
             widgetModuleRegistry.unregister("test.gauge");
         }
+    });
+
+    it("marks the Start Game story and scene pickers for the tutorial", () => {
+        registerCoreBlueprintNodes();
+        const catalog = resolveBlueprintNodeEditorCatalogEntry(BLUEPRINT_NODE_TYPE_GAME_START_STORY);
+        const markup = renderToStaticMarkup(
+            <BlueprintFlowNode
+                {...({
+                    selected: false,
+                    data: {
+                        catalog,
+                        nodeId: "start",
+                        params: {},
+                        dynamicSelectOptions: {
+                            stories: [{ value: "story-1", label: "Skeleton" }],
+                            storyScenes: [{ value: "scene-1", label: "Opening", meta: { storyId: "story-1" } }],
+                        },
+                        onPatchNodeParam: vi.fn(),
+                    },
+                } as any)}
+            />,
+        );
+
+        expect(markup).toContain('data-blueprint-node-type="blueprint.game.startStory"');
+        expect(markup).toContain('data-blueprint-param="storyId"');
+        expect(markup).toContain('data-blueprint-param="sceneId"');
     });
 });

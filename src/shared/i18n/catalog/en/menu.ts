@@ -5,6 +5,18 @@
  * language picker. `{name}` interpolates the application display name.
  */
 export const menu = {
+    windowTitle: {
+        launcher: "Launcher",
+        settings: "Settings",
+        workspace: "Workspace",
+        projectWizard: "Add Project",
+        devMode: "Dev Mode",
+        pluginPermission: "Plugin Permission",
+        projectTrust: "Project Trust",
+        serverSignIn: "Server Sign-in",
+        agentAccess: "Agent Access",
+        serverTrust: "Server Trust",
+    },
     app: {
         about: "About {name}",
         preferences: "Preferences…",
@@ -86,6 +98,7 @@ export const menu = {
     help: {
         title: "Help",
         welcome: "Open Welcome",
+        tutorial: "Tutorial",
         docs: "Documentation",
         feedback: "Send Feedback",
         exportLogs: "Export Logs…",

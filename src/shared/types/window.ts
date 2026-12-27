@@ -70,24 +70,6 @@ export type WindowProps = {
          * answer them.
          */
         commandLineRun?: CommandLineRunJob;
-        /**
-         * A live session this window should join as soon as its services are up.
-         *
-         * Set by the launcher, which is where every way into somebody else's room lives: joining
-         * one usually means getting the project first, and getting a project is the launcher's
-         * flow. **The launcher cannot join on this window's behalf** - membership in a room is
-         * recorded per instance, and a launcher window is a different instance from the workspace
-         * it opens - so it finds out which room is meant and hands the intent over here.
-         *
-         * Either the room's id, for one picked off a server's list, or the four digits, for one
-         * whose host read them out. They are not interchangeable: a room joined by passcode is
-         * not on any list and refuses its own id, which is the whole of what that rule buys.
-         *
-         * ⚠ **Taken up once.** The workspace clears it through `workspace.liveIntentTaken` before
-         * acting, because props outlive a reload - and a window that reloaded an hour after its
-         * author left the room would otherwise walk straight back into it.
-         */
-        joinLive?: { session: string } | { code: string };
     },
     [WindowAppType.ProjectWizard]: {
         /**
@@ -116,6 +98,8 @@ export type WindowProps = {
          * written to at all.
          */
         remoteUrl?: string;
+        /** What the project at {@link remoteUrl} is called, for the pages that name it. */
+        remoteTitle?: string;
         /**
          * The server a project made here is going on to, when it was started from one.
          *
@@ -135,6 +119,13 @@ export type WindowProps = {
             /** What that server calls itself, for the one line that names it. */
             server: string;
         };
+        /**
+         * The guided tour run this wizard belongs to, when it was opened by the tour.
+         *
+         * Carried on the window rather than read from global state alone so an ordinary wizard
+         * opened while a tour is active in another window does not accidentally join it.
+         */
+        tutorialRunId?: string;
     },
     [WindowAppType.DevMode]: {
         projectPath: string;

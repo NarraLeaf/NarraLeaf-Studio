@@ -12,7 +12,7 @@ import type { PortraitCrop } from "./types";
 /** Edge of the model's square input, in pixels. */
 export const HEAD_DETECT_INPUT_PX = 640;
 
-/** The score a box needs to count as a head: the model card's F1-optimal threshold. */
+/** The score a box needs to count as a head, calibrated on the shipped model's validation split. */
 export const HEAD_DETECT_THRESHOLD = 0.365;
 
 /** Room left around a head box when it becomes an avatar, as a factor of its longer side. */

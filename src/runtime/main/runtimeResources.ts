@@ -33,8 +33,12 @@ import { resolveRuntimeAssetPath } from "./runtimeProtocol";
  * re-requests the same assets on every scene change, and answering each of
  * those requests with a fresh store read stalls the main-process event loop;
  * repeat reads are served from this cache instead.
+ *
+ * Sealed base entries and patch entries share this single budget. Giving each
+ * layer its own cache let a patched build retain twice the budget while holding
+ * the same live asset set.
  */
-const STORE_READ_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+export const STORE_READ_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
 /**
  * Backend the runtime reads its packaged payload from. A packed app either keeps
@@ -55,6 +59,15 @@ export interface RuntimeResources {
      * assume one - a protected store derives the name from the id, while a loose pack looks it up.
      */
     resolveEntryName(pack: GameRuntimePackV1, assetId: string): string | null;
+    /**
+     * Whether this backend itself has the asset, as opposed to being able to say what it would be
+     * called.
+     *
+     * {@link resolveEntryName} on a protected store answers for any id at all, because the name is
+     * derived rather than looked up. That is right for reading and wrong for deciding what a layer
+     * may add to: a layer that only replaces files has to be held to files that exist.
+     */
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean;
     /**
      * Where a model bundle's entry file sits inside it, or null when the id names no bundle.
      *
@@ -103,15 +116,22 @@ export async function createRuntimeResources(
     options: RuntimeResourcesOptions = {},
 ): Promise<RuntimeResources> {
     const bundlePath = path.join(appDir, ASSET_ARCHIVE_FILENAME);
+    const readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
     const base: RuntimeResources = await fileExists(bundlePath)
         ? new SealedRuntimeResources(await openAssetArchive(
             path.join(appDir, ARCHIVE_READER_FILENAME),
             bundlePath,
-        ))
+        ), readCache)
         : new LooseRuntimeResources(appDir);
 
-    const layers = await openLayers(appDir, await readPackAddOns(base), options);
-    return layers.length > 0 ? new PatchedRuntimeResources(base, layers, options.log) : base;
+    const basePack = await readBasePack(base);
+    const layers = await openLayers(
+        appDir,
+        packAddOns(basePack),
+        options,
+        options.explainRefusedPatches?.(basePack) === true,
+    );
+    return layers.length > 0 ? new PatchedRuntimeResources(base, layers, options.log, readCache) : base;
 }
 
 /**
@@ -194,6 +214,12 @@ class LooseRuntimeResources implements RuntimeResources {
         return pack.assets.items[assetId]?.relativePath ?? null;
     }
 
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean {
+        // The manifest is the whole of what a loose pack has: an id it does not list has no name
+        // above either.
+        return Object.prototype.hasOwnProperty.call(pack.assets?.items ?? {}, assetId);
+    }
+
     async readModelBundleEntry(pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
         return pack.assets.items[assetId]?.bundleEntry ?? null;
     }
@@ -214,11 +240,13 @@ class LooseRuntimeResources implements RuntimeResources {
 }
 
 class SealedRuntimeResources implements RuntimeResources {
-    private readonly readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
     /** De-duplicates concurrent reads of the same entry while one is in flight. */
     private readonly pendingReads = new Map<string, Promise<Buffer>>();
 
-    constructor(private readonly reader: AssetArchiveReader) {}
+    constructor(
+        private readonly reader: AssetArchiveReader,
+        private readonly readCache: BoundedBufferCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES),
+    ) {}
 
     readPack(): Promise<Buffer> {
         return this.reader.read(GAME_RUNTIME_BUNDLE_PACK_ENTRY);
@@ -254,6 +282,13 @@ class SealedRuntimeResources implements RuntimeResources {
     resolveEntryName(_pack: GameRuntimePackV1, assetId: string): string | null {
         const id = String(assetId ?? "").trim();
         return id ? gameRuntimeBundleAssetEntry(id) : null;
+    }
+
+    holdsAsset(_pack: GameRuntimePackV1, assetId: string): boolean {
+        // Asked of the store, never of the pack: a shipped pack lists nothing, and the store answers
+        // "is this here" for a caller that already holds the id without disclosing anything else.
+        const id = String(assetId ?? "").trim();
+        return id ? this.reader.has(gameRuntimeBundleAssetEntry(id)) : false;
     }
 
     async readModelBundleEntry(_pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
@@ -342,8 +377,12 @@ export interface RuntimeResourcesOptions {
      * On for a build made to be inspected, where the author is the reader and the reason is the
      * whole point: a patch built for another project and a patch with a byte flipped are the same
      * line without it.
+     *
+     * Asked once, of the build's own pack as the base holds it - what kind of build this is is the
+     * pack's to say, and the pack has been read by the time a layer is opened. Null when the base
+     * pack will not read. Left out, nothing is explained.
      */
-    explainRefusedPatches?: boolean;
+    explainRefusedPatches?: (basePack: GameRuntimePackV1 | null) => boolean;
     /**
      * Tell the player about content this build refused because it needs a newer game, by file name.
      *
@@ -376,7 +415,9 @@ type OpenPatch = {
      *
      * What the game answers "is this DLC installed" by. It comes from inside the
      * file rather than from its name so that renaming the file cannot change the
-     * answer, and it is only ever set on a file whose edition matched this build.
+     * answer, and it is only ever set on a file whose edition matched this build
+     * and which proved its origin - a DLC is something the author shipped, and a
+     * file anybody could have made saying "I am that DLC" is not one.
      */
     dlcId?: string;
     /**
@@ -419,24 +460,38 @@ type PackContribution =
  *    puppet backends), come from proven patches only. Both are executed, so an
  *    unproven file allowed to supply either would be running its own code inside
  *    the game.
- *  - asset bytes come from any patch. An asset is addressed through the effective
- *    pack's own manifest, so an unproven patch can only answer for an asset this
- *    build already has - it cannot introduce one, and it cannot reach anything
- *    that is not an asset. That is the entire unproven tier, and it falls out of
- *    how assets are addressed rather than being a rule enforced beside it.
+ *  - asset bytes come from any patch, for an asset this build already has. "Already
+ *    has" means the base holds it or a proven layer carries it, and it is checked
+ *    rather than assumed: a protected store derives an entry's name from its id
+ *    and so has a name for every id there could be, which would otherwise let an
+ *    unproven file answer under ids the game never had. It cannot introduce an
+ *    asset, it cannot say where a model bundle's entry file is, and it cannot reach
+ *    anything that is not an asset. That is the entire unproven tier.
  */
 class PatchedRuntimeResources implements RuntimeResources {
-    private readonly readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
-
     /** The composed pack, built once: every caller reads the same one and building it parses the lot. */
     private composedPack: Promise<Buffer> | null = null;
 
-    /** @param patches lowest priority first. */
+    /**
+     * @param patches lowest priority first.
+     * @param readCache Shared with the sealed base when one exists, so patch and base entries
+     * compete for one bounded budget instead of holding a full budget each.
+     */
     constructor(
         private readonly base: RuntimeResources,
         private readonly patches: OpenPatch[],
         private readonly log?: (level: "info" | "warning", message: string) => void,
+        private readonly readCache: BoundedBufferCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES),
     ) {}
+
+    /**
+     * Whether the build has an asset of its own under this id: in the base, or in a layer that
+     * proved its origin. What an unproven layer is allowed to answer for.
+     */
+    private buildHolds(pack: GameRuntimePackV1, assetId: string, name: string): boolean {
+        return this.base.holdsAsset(pack, assetId)
+            || this.patches.some(patch => patch.proven && patch.reader.has(name));
+    }
 
     /** The last patch that carries `name`, or null. */
     private resolve(name: string, provenOnly: boolean): { patch: OpenPatch; index: number } | null {
@@ -546,7 +601,7 @@ class PatchedRuntimeResources implements RuntimeResources {
         // the id, and duplicating that here would be a second wording of it.
         const name = this.base.resolveEntryName(pack, assetId);
         if (name) {
-            const found = this.resolve(name, false);
+            const found = this.resolve(name, !this.buildHolds(pack, assetId, name));
             if (found) {
                 return this.read(found, name);
             }
@@ -558,7 +613,7 @@ class PatchedRuntimeResources implements RuntimeResources {
         const name = this.base.resolveEntryName(pack, assetId);
         // A patched asset has no file to stream from, even on a build whose own
         // assets are loose - so the caller has to come back through readAsset.
-        if (name && this.resolve(name, false)) {
+        if (name && this.resolve(name, !this.buildHolds(pack, assetId, name))) {
             return null;
         }
         return this.base.getAssetFilePath(pack, assetId);
@@ -568,12 +623,20 @@ class PatchedRuntimeResources implements RuntimeResources {
         return this.base.resolveEntryName(pack, assetId);
     }
 
+    holdsAsset(pack: GameRuntimePackV1, assetId: string): boolean {
+        const name = this.base.resolveEntryName(pack, assetId);
+        return name ? this.buildHolds(pack, assetId, name) : false;
+    }
+
     async readModelBundleEntry(pack: GameRuntimePackV1, assetId: string): Promise<string | null> {
         // A patch that moves a bundle's entry file has to be able to say so, and it says it the same
         // way it says anything else: by carrying that entry name. Only a protected base keeps this
         // in the payload, so a loose one still answers from its manifest below.
+        //
+        // Proven layers only. The record is not asset bytes - it is a statement about the bundle's
+        // layout - and a layer that can only replace files that exist never has a reason to make it.
         const name = this.base.resolveEntryName(pack, `${assetId}/`);
-        const found = name ? this.resolve(name, false) : null;
+        const found = name ? this.resolve(name, true) : null;
         if (found) {
             try {
                 const raw = await this.read(found, name!);
@@ -638,13 +701,20 @@ type LayerDescriptor = {
      *
      * `id` is what a running game answers "is this DLC installed" by. Stated inside
      * the file rather than read off its name, because the name is the player's to
-     * edit and the answer must not be.
+     * edit and the answer must not be. For the same reason it only counts on a
+     * layer that proved its origin: the inside of an unproven file is the player's
+     * to edit too.
      */
     dlc?: {
         id: string;
         /** The variant this DLC belongs to. A build that is a different one refuses it. */
         attachTo: string;
     };
+    /**
+     * The variant an ordinary patch was exported for. A patch made before exports recorded it
+     * states nothing and applies as it always did. Read only from a layer that proved its origin.
+     */
+    attachTo?: string;
 };
 
 /**
@@ -687,6 +757,23 @@ async function readPackContribution(
     return { kind: "none" };
 }
 
+/** How much of a layer's own name reaches a log line. */
+const LAYER_LABEL_MAX_LENGTH = 80;
+
+/**
+ * A layer's name for itself, or its file's name, made fit to sit inside one line of a log.
+ *
+ * Both are text somebody else chose - the descriptor of a file that proved nothing is whatever its
+ * author typed, and a file name may hold a line break on two of the three platforms. The log is
+ * what a player sends an author when something is wrong, one entry per line; a name carrying a line
+ * break and a second, well-formed entry would put a patch in that report that was never there.
+ */
+function layerLabelText(value: string): string {
+    // Control characters, and the two separators that end a line without being one.
+    const flat = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+    return flat.length > LAYER_LABEL_MAX_LENGTH ? `${flat.slice(0, LAYER_LABEL_MAX_LENGTH)}...` : flat;
+}
+
 async function readLayerDescriptor(reader: AssetOverlayReader): Promise<LayerDescriptor> {
     if (!reader.has(OVERLAY_DESCRIPTOR_ENTRY)) {
         return {};
@@ -704,8 +791,13 @@ async function readLayerDescriptor(reader: AssetOverlayReader): Promise<LayerDes
         // otherwise become a DLC with no id, which nothing could report as installed.
         const dlcId = dlc && typeof dlc.id === "string" ? dlc.id.trim() : "";
         return {
-            ...(typeof record.name === "string" ? { name: record.name } : {}),
+            ...(typeof record.name === "string" && layerLabelText(record.name)
+                ? { name: layerLabelText(record.name) }
+                : {}),
             ...(typeof record.order === "number" && Number.isFinite(record.order) ? { order: record.order } : {}),
+            ...(typeof record.attachTo === "string" && record.attachTo.trim()
+                ? { attachTo: record.attachTo.trim() }
+                : {}),
             ...(dlcId
                 ? {
                     dlc: {
@@ -794,6 +886,7 @@ async function openLayers(
     appDir: string,
     build: PackAddOns,
     options: RuntimeResourcesOptions,
+    explainRefused: boolean,
 ): Promise<OpenPatch[]> {
     // The game's own folder first, the player's data directory second, so a file a
     // player keeps across reinstalls wins over one that shipped beside the
@@ -807,15 +900,18 @@ async function openLayers(
     }
 
     const found: { file: string; kind: LayerKind }[] = [];
-    // Windows resolves `DLC` and `dlc` to one directory, so probing both spellings
-    // there finds every file twice. The same layer would then be applied twice, and
-    // the second application would look like a change nobody shipped.
+    // Both DLC directory spellings can name the same files on a case-insensitive
+    // volume. File identity also preserves distinct files on a case-sensitive one.
     const seen = new Set<string>();
     for (const kind of layerKinds()) {
         for (const root of roots) {
             for (const directory of kind.directories) {
                 for (const file of await listLayerFiles(path.join(root, directory), kind.matches)) {
-                    const key = file.toLowerCase();
+                    const stats = await fs.stat(file).catch(() => null);
+                    const absolute = path.resolve(file);
+                    const key = stats?.ino
+                        ? `${stats.dev}:${stats.ino}`
+                        : process.platform === "win32" ? absolute.toLowerCase() : absolute;
                     if (seen.has(key)) {
                         continue;
                     }
@@ -842,9 +938,10 @@ async function openLayers(
     /** Files this build refused outright, by name, for the host to put in front of the player. */
     const refusedAsTooNew: string[] = [];
     for (const [at, entry] of found.entries()) {
-        const label = path.basename(entry.file);
+        const label = layerLabelText(path.basename(entry.file));
+        let reader: AssetOverlayReader | undefined;
         try {
-            const reader = await openAssetOverlay(binaryPath, entry.file, {
+            reader = await openAssetOverlay(binaryPath, entry.file, {
                 ...(build.verificationKey ? { verificationKey: build.verificationKey } : {}),
             });
             const descriptor = await readLayerDescriptor(reader);
@@ -863,7 +960,10 @@ async function openLayers(
                 await reader.close().catch(() => undefined);
                 continue;
             }
-            if (descriptor.dlc && !dlcAttachesToBuild(descriptor.dlc.attachTo, build.appTagId)) {
+            const edition = descriptor.dlc
+                ? descriptor.dlc.attachTo
+                : reader.proven ? descriptor.attachTo : undefined;
+            if (edition !== undefined && !dlcAttachesToBuild(edition, build.appTagId)) {
                 // Identity alone cannot catch this: two variants that override no
                 // identifier are sealed under the same material, so the file opened.
                 options.log?.(
@@ -879,16 +979,22 @@ async function openLayers(
                     reader,
                     proven: reader.proven,
                     packContribution: contribution,
-                    ...(descriptor.dlc ? { dlcId: descriptor.dlc.id } : {}),
+                    // Installed is something only the author's own file gets to say. An unproven
+                    // file that names a DLC still applies - as what it is, a file that replaces
+                    // bytes - and the game goes on answering "not installed" for that DLC.
+                    ...(descriptor.dlc && reader.proven ? { dlcId: descriptor.dlc.id } : {}),
                 },
                 rank: entry.kind.rank,
                 order: descriptor.order ?? 0,
                 at,
             });
         } catch (error) {
+            if (reader) {
+                await reader.close().catch(() => undefined);
+            }
             // The reason is the reader's own wording about how a layer is bound to its build, so a
             // shipped game states the file and stops there.
-            const reason = options.explainRefusedPatches
+            const reason = explainRefused
                 ? ` - ${error instanceof Error ? error.message : String(error)}`
                 : "";
             options.log?.("warning", `${entry.kind.noun} not applied: ${label}${reason}`);
@@ -925,20 +1031,24 @@ type PackAddOns = {
     appTagId?: string;
 };
 
+/** The build's own pack as the base holds it, or null when it will not read as one. */
+async function readBasePack(base: RuntimeResources): Promise<GameRuntimePackV1 | null> {
+    try {
+        return parseJson(await base.readPack()) as GameRuntimePackV1 | null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * What this build accepts, read from the base pack rather than passed in: it is a
  * fact about the artifact, and the artifact is what is in front of us.
  */
-async function readPackAddOns(base: RuntimeResources): Promise<PackAddOns> {
-    try {
-        const pack = JSON.parse((await base.readPack()).toString("utf-8")) as GameRuntimePackV1;
-        return {
-            ...(pack.addOns?.verificationKey ? { verificationKey: pack.addOns.verificationKey } : {}),
-            ...(pack.addOns?.appTagId ? { appTagId: pack.addOns.appTagId } : {}),
-        };
-    } catch {
-        return {};
-    }
+function packAddOns(pack: GameRuntimePackV1 | null): PackAddOns {
+    return {
+        ...(pack?.addOns?.verificationKey ? { verificationKey: pack.addOns.verificationKey } : {}),
+        ...(pack?.addOns?.appTagId ? { appTagId: pack.addOns.appTagId } : {}),
+    };
 }
 
 /** Parse JSON that came out of a file, as an object or not at all. */

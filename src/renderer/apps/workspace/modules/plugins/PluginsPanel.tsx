@@ -16,6 +16,8 @@ import type { PluginListItem } from "@shared/types/plugins";
 import type { PluginRegistryEntry } from "@shared/types/pluginRegistry";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
 import { useWorkspace } from "../../context";
+import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import { useWorkspaceFrozen } from "../../hooks/useWorkspaceFrozen";
 import { escapeLeavesSubPage } from "../project/ProjectPanel";
 import { SearchBox } from "../assets/components/SearchBox";
@@ -190,11 +192,22 @@ export function PluginsPanel({ panelId, payload }: PanelComponentProps<PluginsPa
         });
     }, [catalog, context, t]);
 
-    const uninstall = useCallback((pluginId: string) => {
+    const uninstall = useCallback(async (pluginId: string) => {
+        // Asked first: the menu item and the details button both took the plugin away on one click.
+        const ui = context?.services.get<UIService>(Services.UI);
+        const manifest = installedById.get(pluginId)?.manifest;
+        if (ui) {
+            const confirmed = await ui.showDestructiveConfirm(
+                t("plugins.uninstallConfirm", { name: manifest ? pluginDisplayName(manifest, locale) : pluginId }),
+                t("plugins.uninstallDetail"),
+                t("plugins.uninstall"),
+            );
+            if (!confirmed) return;
+        }
         catalog.uninstall(pluginId);
         // Leave the page open only if the plugin still exists as a store entry to install again.
         setDetailId(current => (current && registry?.some(entry => entry.id === current) ? current : null));
-    }, [catalog, registry]);
+    }, [catalog, context, installedById, locale, registry, t]);
 
     const openRowMenu = useCallback((event: React.MouseEvent, plugin: PluginListItem) => {
         event.preventDefault();

@@ -38,6 +38,33 @@ const TRACKS: ProjectAudioTrack[] = [
     AMBIENCE,
 ];
 
+describe("a clip that has finished", () => {
+    it.each(["ended", "stop"])("is let go of when its token reports %s", async event => {
+        const listeners = new Map<string, () => void>();
+        const token = {
+            setVolume: vi.fn(),
+            stop: vi.fn(),
+            isPlaying: () => true,
+            once: (name: string, callback: () => void) => listeners.set(name, callback),
+        };
+        const transport = createSoundTransport({
+            getLiveGame: () => ({ playSound: async () => token }) as unknown as LiveGame,
+            resolveAssetUrl: () => "asset://click",
+            createSound: input => input,
+            log: () => undefined,
+        });
+        const handle = (await transport.play({ assetId: "click" }))!;
+        expect(transport.isPlaying(handle)).toBe(true);
+
+        listeners.get(event)!();
+
+        expect(transport.isPlaying(handle)).toBe(false);
+        // Nothing this transport still holds: stopping everything does not reach it.
+        await transport.stop(null, 0);
+        expect(token.stop).not.toHaveBeenCalled();
+    });
+});
+
 describe("resolveSoundPlayback", () => {
     it("takes the bus and the loop policy from the track when nothing is wired", () => {
         expect(resolveSoundPlayback({ assetId: "a1", audioTrackId: "bgm" }, TRACKS)).toEqual({
@@ -199,6 +226,50 @@ describe("createSoundTransport between sessions", () => {
 
         expect(await transport.play({ assetId: "a1", audioTrackId: "bgm" })).toBeNull();
         expect(logged).toEqual(["Play Sound: no audio in this environment; the clip was skipped."]);
+    });
+});
+
+describe("createSoundTransport pending playback", () => {
+    it("does not start a clip whose transport was disposed while its asset was resolving", async () => {
+        let resolveUrl = (_url: string) => undefined as void;
+        const url = new Promise<string>(resolve => { resolveUrl = resolve; });
+        const playSound = vi.fn(async () => ({ stop: vi.fn() }));
+        const transport = createSoundTransport({
+            getLiveGame: () => ({ playSound }) as unknown as LiveGame,
+            resolveAssetUrl: () => url,
+            createSound: input => input,
+            log: () => undefined,
+        });
+
+        const pending = transport.play({ assetId: "a1" });
+        await Promise.resolve();
+        transport.dispose();
+        resolveUrl("blob:clip");
+
+        expect(await pending).toBeNull();
+        expect(playSound).not.toHaveBeenCalled();
+    });
+
+    it("stops a clip that finishes starting after Stop All", async () => {
+        let finish = (_token: { stop: () => void }) => undefined as void;
+        let started = () => undefined as void;
+        const waiting = new Promise<{ stop: () => void }>(resolve => { finish = resolve; });
+        const startedPlaying = new Promise<void>(resolve => { started = resolve; });
+        const stop = vi.fn();
+        const transport = createSoundTransport({
+            getLiveGame: () => ({ playSound: () => { started(); return waiting; } }) as unknown as LiveGame,
+            resolveAssetUrl: () => "blob:clip",
+            createSound: input => input,
+            log: () => undefined,
+        });
+
+        const pending = transport.play({ assetId: "a1" });
+        await startedPlaying;
+        await transport.stop(null, 0);
+        finish({ stop });
+
+        expect(await pending).toBeNull();
+        expect(stop).toHaveBeenCalledOnce();
     });
 });
 

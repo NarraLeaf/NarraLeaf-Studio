@@ -200,7 +200,7 @@ describe("indexUITextWriters", () => {
         expect(indexUITextWriters(null).size).toBe(0);
     });
 
-    it("finds the shipped skeleton's writers: thirteen elements, twenty-nine writes", () => {
+    it("finds the shipped skeleton's writers: sixteen elements, thirty-two writes", () => {
         // The counts the interface text survey measured on all three skeletons. A scan that misses a
         // shape the template uses drops below them.
         const root = path.resolve(__dirname, "../../../../resources/templates/skeleton");
@@ -213,8 +213,8 @@ describe("indexUITextWriters", () => {
                 ...(uidoc.components ?? []).flatMap(component => Object.keys(component.elements)),
             ]);
             expect([...index.keys()].every(id => elementIds.has(id))).toBe(true);
-            expect(index.size).toBe(13);
-            expect([...index.values()].reduce((sum, writers) => sum + writers.length, 0)).toBe(29);
+            expect(index.size).toBe(16);
+            expect([...index.values()].reduce((sum, writers) => sum + writers.length, 0)).toBe(32);
         }
     });
 });

@@ -24,6 +24,16 @@ export interface InputDialogOptions {
     validation?: (value: string) => string | null; // Returns error message or null if valid
     maxLength?: number;
     type?: "text" | "password" | "email" | "number";
+    /**
+     * Select the name without its extension when the dialog opens ("hall" in "hall.png"), as a file
+     * manager's rename does, so typing a new name does not take the extension with the old one.
+     */
+    selectBaseName?: boolean;
+    /**
+     * An empty answer is an answer: OK on an empty box resolves to `""` rather than to `null`, which
+     * is what Cancel resolves to. For an optional value ("name this snapshot, or don't").
+     */
+    allowEmpty?: boolean;
     assetType?: AssetType; // For context-aware dialogs
     customButtons?: Array<{
         label: string;
@@ -61,6 +71,7 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
         validation,
         maxLength,
         type = "text",
+        selectBaseName = false,
     } = options;
 
     const [value, setValue] = useState(initialValue);
@@ -101,8 +112,8 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
         }
 
         const trimmed = value.trim();
-        onSubmit(trimmed || null);
-    }, [validateValue, value, onSubmit]);
+        onSubmit(trimmed || (options.allowEmpty ? "" : null));
+    }, [validateValue, value, onSubmit, options.allowEmpty]);
 
     useEffect(() => {
         registerHandlers({
@@ -151,6 +162,17 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
                 placeholder={placeholder}
                 fullWidth
                 autoFocus
+                // The current text arrives selected, so typing replaces it - a rename starts by
+                // typing the new name, not by clearing the old one first.
+                onFocus={(event: React.FocusEvent<HTMLInputElement>) => {
+                    const input = event.currentTarget;
+                    const dot = input.value.lastIndexOf(".");
+                    if (selectBaseName && dot > 0 && /^[A-Za-z0-9]{1,8}$/.test(input.value.slice(dot + 1))) {
+                        input.setSelectionRange(0, dot);
+                    } else {
+                        input.select();
+                    }
+                }}
                 maxLength={maxLength}
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
@@ -316,23 +338,25 @@ export class InputDialog {
      */
     async showRenameDialog(currentName: string, itemType: string = 'item'): Promise<string | null> {
         const noun = nounFor(itemType);
+        // An unchanged name comes back as a cancel, so no caller renames something to its own name.
+        const keepUnchanged = (value: string | null) => (value != null && value.trim() === currentName ? null : value);
         return this.show({
             title: translate("dialogs.rename.title", { type: noun }),
             description: translate("dialogs.rename.prompt", { type: noun }),
             placeholder: translate("dialogs.rename.placeholder"),
             initialValue: currentName,
+            selectBaseName: true,
             required: true,
             maxLength: 100,
             validation: (value) => {
                 if (!value.trim()) {
                     return translate("dialogs.rename.empty", { type: noun });
                 }
-                if (value.trim() === currentName) {
-                    return translate("dialogs.rename.sameName");
-                }
+                // An unchanged name is not an error: Enter on it simply closes the dialog, and the
+                // caller writes nothing when the name it gets back is the one it had.
                 return null;
             }
-        });
+        }).then(keepUnchanged);
     }
 
     /**

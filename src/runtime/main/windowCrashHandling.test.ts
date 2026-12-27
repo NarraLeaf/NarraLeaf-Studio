@@ -427,8 +427,8 @@ describe("a page whose scripts never run", () => {
     });
 
     it("says so in every language the shell speaks", () => {
-        const said = [["en"], ["zh"], ["ja"]].map(tags => resolveShellText(tags).pageDidNotStart);
-        expect(new Set(said).size).toBe(3);
+        const said = [["en"], ["zh"], ["zh-Hant"], ["ja"]].map(tags => resolveShellText(tags).pageDidNotStart);
+        expect(new Set(said).size).toBe(4);
         for (const sentence of said) {
             expect(sentence.trim().length).toBeGreaterThan(0);
         }

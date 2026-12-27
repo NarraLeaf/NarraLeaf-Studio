@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BlurDissolve, Control, Darkness, DevTools, Exposure, Pause, Push, Reveal, ThroughColor, Transition } from "narraleaf-react";
+import { BlurDissolve, Control, Darkness, DevTools, Dissolve, Exposure, Pause, Push, Reveal, ThroughColor, Transition } from "narraleaf-react";
 import { setActiveBrandPalette } from "@shared/brand/brandRegistry";
 import { BUILTIN_BRAND_COLORS } from "@shared/types/brand";
 import type { CharacterAppearanceSummary, DevModeCharacterSummary } from "@shared/types/devMode";
@@ -964,6 +964,86 @@ describe("compileStudioStoryToNlr", () => {
             expect(event.config.expression?.image).toBeTruthy();
             // The token contributes no glyphs: the plain projection is just the surrounding text.
             expect(plainText(words)).toBe("AB");
+            // No fade asked for: the swap is the instant one it always was.
+            expect(event.config.expression?.transition).toBeUndefined();
+        });
+
+        it("compiles an expression's fade into a Dissolve of that length", async () => {
+            const enter: StoryBlock = {
+                id: "enter",
+                kind: "action",
+                parentId: null,
+                childrenIds: [],
+                payload: { action: "character", operation: "enter", characterId: "char-alice" },
+            };
+            const compiled = await compileStudioStoryToNlr({
+                document: baseDocument(
+                    { enter, ...eventDialogue({ event: { expression: { characterId: "char-alice", pose: "pose-angry", fadeMs: 200 } } }) },
+                    ["enter", "say"],
+                ),
+                sceneId: "scene-1",
+                characters: [alice],
+                resolveAssetUrl: async assetId => `nlr://${assetId}`,
+            });
+
+            expect(compiled.diagnostics).toEqual([]);
+            const event = sayWords(compiled).filter(word => word.isTextEvent?.())[0].text as any;
+            expect(event.config.expression?.appearance).toBe("nlr://asset-angry");
+            const transition = event.config.expression?.transition;
+            expect(transition).toBeInstanceOf(Dissolve);
+            expect(transition.duration).toBe(200);
+        });
+
+        it("gives a change with no fade of its own the one set before it in the scene", async () => {
+            const enter: StoryBlock = {
+                id: "enter",
+                kind: "action",
+                parentId: null,
+                childrenIds: [],
+                payload: { action: "character", operation: "enter", characterId: "char-alice" },
+            };
+            const line = (id: string, fadeMs?: number): StoryBlock => ({
+                id,
+                kind: "nodeAction",
+                parentId: null,
+                childrenIds: [],
+                payload: {
+                    action: "dialogue",
+                    characterId: "char-alice",
+                    text: {
+                        textId: `text-${id}`,
+                        value: "AB",
+                        role: "dialogue",
+                        rich: [
+                            { text: "A" },
+                            { event: { expression: { characterId: "char-alice", pose: "pose-angry", ...(fadeMs === undefined ? {} : { fadeMs }) } } },
+                            { text: "B" },
+                        ],
+                    },
+                },
+            });
+            const order = ["one", "two", "three", "four"];
+            const compiled = await compileStudioStoryToNlr({
+                document: baseDocument(
+                    { enter, one: line("one", 200), two: line("two"), three: line("three", 0), four: line("four") },
+                    ["enter", ...order],
+                ),
+                sceneId: "scene-1",
+                characters: [alice],
+                resolveAssetUrl: async assetId => `nlr://${assetId}`,
+            });
+
+            expect(compiled.diagnostics).toEqual([]);
+            const fadeOf = (blockId: string) => {
+                const binding = compiled.actionIdBindings.find(entry => entry.blockId === blockId);
+                const content = (binding!.action as any).contentNode?.getContent?.();
+                const sentence = Array.isArray(content) ? content.find((item: any) => item?.text) : content;
+                const token = (sentence.text as any[]).find(word => word.isTextEvent?.());
+                return token.text.config.expression?.transition?.duration ?? 0;
+            };
+            // 200 is set on the first line and carried by the second; 0 on the third turns it off for
+            // the fourth as well, and leaves the first two as they were.
+            expect(order.map(fadeOf)).toEqual([200, 200, 0, 0]);
         });
 
         it("compiles a sound-only event into a TextEvent carrying the SE", async () => {
@@ -5124,6 +5204,29 @@ describe("diagnostics carry their origin row", () => {
         expect(compiled.diagnostics[0]?.message).not.toContain("6f1b9d0e");
     });
 
+    it("says a row no list in the scene contains is never compiled", async () => {
+        // A parent that no longer lists its child leaves the child in the scene's rows with nothing
+        // pointing at it. The compile walks the tree from the roots, so the row and everything under
+        // it is left out without a word - the one loss an author cannot see.
+        const orphan = narrationBlock("orphan", "text-orphan", "lost");
+        orphan.parentId = "say";
+        const compiled = await compileStudioStoryToNlr({
+            document: baseDocument({
+                say: narrationBlock("say", "text-say", "kept"),
+                orphan,
+            }, ["say"]),
+            sceneId: "scene-1",
+        });
+
+        expect(compiled.diagnostics).toEqual([
+            {
+                level: "warning",
+                blockId: "orphan",
+                message: "This row is in neither the scene's root list nor any row's child list, so it is never compiled. Add it back to the scene or delete it.",
+            },
+        ]);
+    });
+
     it("compiles an unparseable command to nothing, and says nothing about it", async () => {
         const compiled = await compileStudioStoryToNlr({
             document: baseDocument({
@@ -5607,6 +5710,29 @@ describe("stage object references", () => {
             expect(compiled.diagnostics.filter(diagnostic => diagnostic.level === "error")).toEqual([]);
             expect(compiledRows(compiled)).toContain("motion");
             expect(compiled.sceneElements?.["scene-1"].puppets.size).toBe(1);
+        });
+
+        /** The pre-posed stand-in is replaced by the box, not shown beside it. */
+        it("leaves no image behind for the puppet a row-precise launch restores", async () => {
+            const blocks = {
+                enter: characterRow("enter", "enter", "char-doll"),
+                motion: characterRow("motion", "setMotion", "char-doll"),
+            };
+            const document = baseDocument(blocks, Object.keys(blocks));
+            const compiled = await compileStudioStoryToNlr({
+                document,
+                sceneId: "scene-1",
+                characters: [DOLL],
+                resolveAssetUrl,
+                launch: {
+                    targetBlockId: "motion",
+                    snapshot: computeStoryStageSnapshot({ document, sceneId: "scene-1", targetBlockId: "motion" }),
+                },
+            });
+
+            const launchIds = compiled.elementIdBindings.filter(id => id.startsWith("nl:launch:"));
+            expect(launchIds.filter(id => id.includes(":puppet:"))).toHaveLength(1);
+            expect(launchIds.filter(id => id.includes(":image:"))).toEqual([]);
         });
 
         /**

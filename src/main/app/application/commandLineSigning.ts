@@ -89,7 +89,7 @@ export type CommandLineSigningResult =
     | { ok: false; reason: string };
 
 /** Every platform that can hold a credential, in a fixed order so two runs report the same first fault. */
-const PLATFORMS: readonly SigningPlatform[] = ["windows", "macos", "linux", "android", "ios"];
+const PLATFORMS: readonly SigningPlatform[] = ["windows", "macos", "linux", "android", "ios", "player"];
 
 /**
  * Turn a parsed `--build-signing` document into the credentials a build can sign with, or say what
@@ -180,7 +180,11 @@ async function readCredential(input: {
     // where the credential came from anywhere it is printed.
     const material: Record<string, unknown> = { id: `command-line:${platform}`, kind };
 
-    for (const field of SIGNING_CREDENTIAL_METADATA_FIELDS[kind]) {
+    // A Player key's public half is read from the key file by the packager, which has to load the
+    // key to sign anyway; asking a build agent to transcribe it here would only add a way to get it
+    // wrong. The vault records it for the UI, which has no such file open.
+    const metadataFields = kind === "player-ed25519" ? [] : SIGNING_CREDENTIAL_METADATA_FIELDS[kind];
+    for (const field of metadataFields) {
         const value = fields[field];
         if (isBlank(value)) {
             if (SIGNING_OPTIONAL_FIELDS.has(field)) {

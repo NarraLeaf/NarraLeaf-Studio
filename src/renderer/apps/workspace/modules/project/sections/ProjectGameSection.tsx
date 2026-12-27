@@ -9,6 +9,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     AUTO_SAVE_INTERVAL_SECONDS_MAX,
     AUTO_SAVE_INTERVAL_SECONDS_MIN,
@@ -26,7 +27,7 @@ import type { ProjectSectionProps } from "./types";
 export function ProjectGameSection({ projectService, uiService, config, onConfigChange }: ProjectSectionProps) {
     const { t } = useTranslation();
     // SettingRow reads the freeze itself; the two number fields sit in bare shells and need their own.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(() => normalizeAutoSaveConfiguration(config.app?.autoSave), [config.app?.autoSave]);
     const { value: autoSave, commit } = useConfigSlice<AutoSaveConfiguration>({
         stored,

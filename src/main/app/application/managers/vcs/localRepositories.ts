@@ -3,6 +3,7 @@ import path from "path";
 
 import { isVcsRemoteConfigured, parseVcsRemoteUrl } from "@shared/types/vcs";
 import type { VcsLocalRepository } from "@shared/types/vcs";
+import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 
 /**
  * Which repository a project on this disk is a copy of, read without opening it.
@@ -105,4 +106,22 @@ export function readLocalRepository(project: { path: string; name: string }): Vc
         ...(repositoryId === undefined ? {} : { repositoryId }),
         ...(remoteOrigin === undefined ? {} : { remoteOrigin }),
     };
+}
+
+/**
+ * A project folder picked by hand, read the same lock-free way as a remembered one.
+ *
+ * Undefined when the folder holds no readable project config: an ordinary directory is not a
+ * project, and the caller falls back to its existing open path rather than treating it as a Team
+ * project. The name comes from the project config so the launcher's gate names it the same way a
+ * recent row does.
+ */
+export async function readProjectFolder(projectPath: string): Promise<VcsLocalRepository | undefined> {
+    const config = await readProjectConfigFromDir(projectPath).catch(() => null);
+    if (!config) return undefined;
+    const configuredName = typeof config.name === "string" ? config.name.trim() : "";
+    return readLocalRepository({
+        path: projectPath,
+        name: configuredName || path.basename(projectPath),
+    });
 }

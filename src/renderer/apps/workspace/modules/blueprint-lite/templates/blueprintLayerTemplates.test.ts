@@ -318,6 +318,7 @@ describe("blueprint layer templates", () => {
             // rest of the interface.
             expect({ id: template.id, en: template.text.en.description.endsWith(".") }).toEqual({ id: template.id, en: true });
             expect({ id: template.id, zh: /[。.]$/.test(template.text.zh.description) }).toEqual({ id: template.id, zh: false });
+            expect({ id: template.id, "zh-Hant": /[。.]$/.test(template.text["zh-Hant"].description) }).toEqual({ id: template.id, "zh-Hant": false });
             expect({ id: template.id, ja: /[。.]$/.test(template.text.ja.description) }).toEqual({ id: template.id, ja: false });
         }
     });

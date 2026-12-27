@@ -3,9 +3,16 @@ import type { LocaleNamespace } from "../types";
 /** `devMode` 日本語。開発モードのウィンドウとオーバーレイ。実行面、セッションの状態、実況デバッグの道具。 */
 export const devMode = {
     title: "開発モード",
+    agentHeldCapsule: "{client} が開発モードを使用中",
+    agentHeldFallbackClient: "エージェント",
+    agentHeldReadOnly: "現在は閲覧のみ",
+    agentTakeOver: "引き継ぐ",
+    agentTakenOverCapsule: "開発モードを引き継ぎました",
+    agentTakenOverPaused: "{client} は一時停止中",
+    agentHandBack: "再開",
     dismiss: "閉じる",
     surfaceUnavailable: "サーフェスが使えない",
-    waitingPayload: "開発モードのペイロードを待っている…",
+    waitingPayload: "ゲームを読み込んでいる…",
     surfaceNotFound: "サーフェスが見つからない：{surfaceId}",
     // 英語カタログを参照。行を Studio で開く 3 か所が同じラベルと同じ 1 文を使う。
     openInStudio: "Studio で開く",
@@ -53,6 +60,8 @@ export const devMode = {
         closeMenu: "プレビューのデバッグ道具のメニューを閉じる",
         panelsAria: "インターフェースのパネル",
         locateRow: "この行を Studio で開く",
+        // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
+        playtestFeedback: "テストプレイのフィードバックを送る",
         skipToNextChoice: "次の選択肢まで飛ばす",
         skipToNextChoiceBusy: "飛ばしている…",
         // このウィンドウのゲームからデバッグボタンを外す。戻す手段はこのキーだけなので、
@@ -78,6 +87,8 @@ export const devMode = {
         noStory: "ストーリーが動いていない",
         noVariables: "宣言された変数がない",
         noRows: "このシーンに行がない",
+        jumpFailed: "その行へ移動できませんでした。ゲームは元の位置のままです",
+        openRowFailed: "Studio でその行を開けませんでした。ワークスペースが開いているか確認してください",
         // 実行の文脈。動いているシーン、再生位置が入っている入れ物、並列の各枝。
         // いずれも見出しで、すぐ後ろに答えが続く。
         contextScene: "シーン",
@@ -134,11 +145,12 @@ export const devMode = {
         noSaves: "セーブがない",
         load: "セーブを読み込む",
         delete: "セーブを削除",
+        deleteArmed: "もう一度クリックすると削除する",
         selectSlot: "中身を見るにはセーブを選ぶ",
         unreadable: "このセーブは読めなかった",
         contents: "中身",
         noStory: "ストーリーが動いていないので、名前空間の名前が分からない",
-        savedScope: "変数",
+        savedScope: "セーブ変数",
         unclaimed: "引き取り手のないキー",
         visited: "訪問済み",
         visitedScenes: "シーン",
@@ -152,7 +164,7 @@ export const devMode = {
         gameUnchanged: "走っているゲームは変わっていない",
         gameRestored: "走っているゲームは元に戻した",
         gameLost: "走っているゲームを元に戻せなかった",
-        persistent: "永続",
+        persistent: "永続変数",
         noPersistent: "宣言された永続変数がない",
         otherKeys: "その他のキー",
     },

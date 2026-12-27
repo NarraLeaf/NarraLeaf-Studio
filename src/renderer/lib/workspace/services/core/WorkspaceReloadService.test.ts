@@ -63,7 +63,9 @@ type Harness = {
         localizationReload: ReturnType<typeof vi.fn>;
         voiceReload: ReturnType<typeof vi.fn>;
         dictionaryLoad: ReturnType<typeof vi.fn>;
+        storyCommentsLoad: ReturnType<typeof vi.fn>;
         transformPresetsLoad: ReturnType<typeof vi.fn>;
+        storyCommandsLoad: ReturnType<typeof vi.fn>;
         historyClearAll: ReturnType<typeof vi.fn>;
         showSticky: ReturnType<typeof vi.fn>;
     };
@@ -94,7 +96,9 @@ async function createHarness(seed?: string): Promise<Harness> {
         localizationReload: vi.fn(async () => undefined),
         voiceReload: vi.fn(async () => undefined),
         dictionaryLoad: vi.fn(async () => []),
+        storyCommentsLoad: vi.fn(async () => undefined),
         transformPresetsLoad: vi.fn(async () => []),
+        storyCommandsLoad: vi.fn(async () => undefined),
         historyClearAll: vi.fn(),
         showSticky: vi.fn(() => "toast-1"),
     };
@@ -139,7 +143,9 @@ async function createHarness(seed?: string): Promise<Harness> {
         [Services.Localization]: { reloadFromDisk: stubs.localizationReload },
         [Services.Voice]: { reloadFromDisk: stubs.voiceReload },
         [Services.Dictionary]: { load: stubs.dictionaryLoad },
+        [Services.StoryComments]: { load: stubs.storyCommentsLoad },
         [Services.TransformPreset]: { load: stubs.transformPresetsLoad },
+        [Services.StoryCustomCommands]: { load: stubs.storyCommandsLoad },
         [Services.History]: { clearAll: stubs.historyClearAll },
         [Services.VariableRegistry]: variables,
         [Services.SaveStatus]: saveStatus,
@@ -269,7 +275,7 @@ describe("WorkspaceReloadService", () => {
         expect(result.reloaded).toEqual([
             "project", "assets", "characters", "story",
             "uiDocument", "uiGraph", "variables", "audioTracks", "appTags", "localization", "voice",
-            "transformPresets", "dictionary",
+            "transformPresets", "storyCommands", "dictionary", "storyComments",
         ]);
         expect(harness.stubs.assetsReload).toHaveBeenCalledTimes(1);
         expect(harness.stubs.voiceReload).toHaveBeenCalledTimes(1);

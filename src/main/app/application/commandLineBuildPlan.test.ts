@@ -105,6 +105,14 @@ describe("planCommandLineBuild", () => {
         ]);
     });
 
+    it("builds a Player package in its only format on any host", () => {
+        const result = plan({ platform: "player" }, "linux");
+
+        expect(result.ok && result.plan.request.targets).toEqual([
+            { platform: "player", formats: ["nlgame"] },
+        ]);
+    });
+
     it("refuses a format this host cannot produce, and says what it can", () => {
         const result = plan({ platform: "macos", format: "dmg" });
 

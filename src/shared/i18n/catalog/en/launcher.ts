@@ -4,7 +4,7 @@ export const launcher = {
         projects: "Projects",
         // Between Projects and Plugins because it answers the other half of the same
         // question: Projects is what this machine has, Servers is what it could have.
-        servers: "Team",
+        servers: "NarraLeaf Team",
         plugins: "Plugins",
         learning: "Learning",
         settings: "Settings",
@@ -51,6 +51,16 @@ export const launcher = {
             message: "{name} will no longer appear in this list. Nothing on disk is deleted.",
             confirm: "Remove",
         },
+        removeProject: "Remove Project",
+        removeProjectConfirm: {
+            title: "Delete project",
+            message: "The project folder of {name} will be moved to the {trash}, where it can be restored.",
+            confirm: "Delete",
+        },
+        trashMac: "Bin",
+        trashOther: "Recycle Bin",
+        errorProjectOpen: "Close the window that has this project open first.",
+        errorRemoveProject: "Could not delete the project.",
         moreActions: "More actions",
         moreActionsNamed: "More actions for {name}",
         removeNamedFromRecent: "Remove {name} from recent projects",
@@ -66,6 +76,51 @@ export const launcher = {
             remove: "Remove from list",
             errorNotAProject: "That folder is not a NarraLeaf project.",
         },
+        // A project that points at a Team server. Once this machine is disconnected from that
+        // server the project no longer opens: the local copy can be deleted or turned into a
+        // personal project, because server settings are changed from outside a project.
+        team: {
+            label: "Team project",
+            on: "Team project on {server}",
+            signedOut: "Not signed in to {server}",
+            listFailed: "Couldn't read team projects: {reason}",
+            gate: {
+                title: "Not signed in to {server}",
+                message: "This project is kept on a server. Without signing in, it opens with changes saved on this machine only",
+                note: "Converting to a personal project keeps all content and version history, and stops syncing with the server",
+                openAnyway: "Open without signing in",
+                signIn: "Sign in",
+                detach: "Convert to personal project",
+            },
+            detachConfirm: {
+                title: "Convert to personal project",
+                message: "{name} will stop syncing with {server}. Its content and version history stay on this machine.",
+                confirm: "Convert",
+            },
+            errorDetach: "Could not convert the project.",
+            uncloned: "Not cloned yet on {server}",
+            notCloned: "Not cloned",
+            details: "Details",
+            detailsTitle: "Project details",
+            newOn: "New team project on {server}",
+            upload: {
+                action: "Upload to {server}…",
+                title: "Upload to {server}",
+                message: "{name} becomes a team project on {server}. Its content and version history are uploaded, and the folder on this machine stays in use",
+                note: "Members are added in the web console after the upload",
+                confirm: "Upload",
+                busy: "Uploading…",
+                failed: "The project could not be uploaded",
+                taken: "This server already has a project with the same app ID",
+            },
+            clone: {
+                action: "Clone",
+                hint: "Clone {name}",
+                title: "Clone team project",
+                message: "{name} isn't on this machine yet. Clone it from {server}? You'll choose where the copy goes next.",
+                confirm: "Clone",
+            },
+        },
     },
     // The Servers tab. It lists what exists on the servers this installation is signed in to;
     // what is already on this disk is the Projects tab's answer and is not repeated here.
@@ -74,28 +129,51 @@ export const launcher = {
         // and in the empty state. It is a tooltip and a label, never a visible word.
         manage: "Add a server",
         empty: {
-            title: "No servers",
-            description: "Projects on a server appear here.",
+            title: "NarraLeaf Team",
+            description: "Several people can edit one project at the same time through a Team server. The server is run by the team, and its address and accounts come from its administrator",
             action: "Add a server",
+            guide: "Set up a server",
         },
         // Which server is being read, when there is more than one to read.
         choose: "Select a server.",
+        switch: "Switch server",
         newProject: "New Project",
         loading: "Reading the project list",
         noProjects: "This server holds no projects.",
+        linkNotFound: "{server} has no such project, or this account cannot see it",
+        linkEmpty: "{name} has no content on the server yet",
         // The two views of one server, named on the tab strip that switches between them.
         // The roster's own name is `people.title`, which is the same word in both places.
         tabs: {
             projects: "Projects",
+            todos: "My to-dos",
+            active: "Active projects",
         },
         // One act, and it is on the project's own page rather than on its row. "Get" rather
         // than "Clone" - the wizard behind it asks where the copy lands.
         open: "Open",
-        get: "Get",
+        get: "Clone",
         // Said on the row of a project this machine already holds, as a word beside the
         // description rather than as a mark of its own. It is the question the tab exists to
         // answer, so it stays where the list can be scanned for it.
         here: "On this machine",
+        todos: {
+            loading: "Loading to-dos",
+            problem: "Couldn't load to-dos",
+            empty: "No to-dos",
+            noProject: "No project",
+            cloneHint: "Clone {name}",
+            due: "Due {date}",
+            status: {
+                open: "Open",
+                doing: "In progress",
+            },
+        },
+        active: {
+            empty: "No activity in the last 7 days",
+            online: "{names} working on it",
+            notHere: "Not cloned",
+        },
         // Said of a project the server has read and found nothing in. Only ever from a count
         // that is there and is zero - a server that has not read the repository says nothing
         // about it, and nothing is what this reads back.
@@ -139,9 +217,6 @@ export const launcher = {
             createdBy: "Created by",
             created: "Created",
             lastVersion: "Last version",
-            // Only drawn where the server read the project file, so every one of these is
-            // a number it gave rather than one this end worked out.
-            title: "Title",
             stage: "Stage",
             scenes: "Scenes",
             assets: "Assets",
@@ -164,46 +239,6 @@ export const launcher = {
             // answered for. Not "none": what is unknown here is the list, not its length.
             versionsUnavailable: "This project's versions are not available.",
             olderVersions: "Older versions are not shown.",
-        },
-        // Taking a project off a server's list, for the one a failed publish left behind.
-        //
-        // **The message is the reason this is a dialog at all.** "Remove" beside a project
-        // name reads as deleting the project, and the route behind it does not do that - it
-        // drops the entry the server lists and leaves what the repository holds where it is.
-        // So the limit is written out rather than implied, in the sentence that names both
-        // the project and the list it is coming off.
-        // What people have said about one project, over the session this Studio holds
-        // with the server. Only reached on a deployment that serves conversations.
-        // Somebody else's live session, and every way into one. They are here rather than in
-        // the editor because joining usually begins with fetching the project, and that needs a
-        // window with no project open - which is this one.
-        live: {
-            title: "Live sessions",
-            untitled: "Untitled session",
-            hostedBy: "Hosted by {name}",
-            members: "{count} in the session",
-            join: "Join",
-            // A room that is joined by asking does not let anybody in when this is pressed: it
-            // puts a question in front of its host. "Join" would be promising something else.
-            ask: "Ask to join",
-            passcodePrompt: "Have a passcode?",
-            // One sentence for a passcode that is wrong and for one nobody is using, because the
-            // server answers both with one - see the join rules.
-            noSuchCode: "No live session has that passcode.",
-            unreachable: "That session is on a project this server did not list.",
-        },
-        discussion: {
-            title: "Discussion",
-            empty: "No notes on this project.",
-            placeholder: "Write a note",
-            add: "Add",
-            resolve: "Resolve",
-            reopen: "Reopen",
-            resolved: "Resolved",
-            failed: "The note was not sent.",
-            // The list could not be read at all. Never the empty state, which says nobody
-            // has written anything.
-            unavailable: "This project's discussion is not available.",
         },
         forget: {
             action: "Remove from this server",

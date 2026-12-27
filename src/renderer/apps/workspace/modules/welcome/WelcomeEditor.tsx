@@ -11,6 +11,7 @@ import { StoryService } from "@/lib/workspace/services/story/StoryService";
 import { createStorySceneEditorTab } from "../story/scene-editor/openStorySceneEditorTab";
 import { openHelpTab } from "../help/openHelpTab";
 import { createSurfaceEditorTab } from "../ui-editor/UISurfacesPanel";
+import { showUiSurfaceEditorTab } from "../ui-editor/openUiSurfaceEditorTab";
 import { useStarterTitlePage } from "../ui-editor/panel/templates/useStarterTitlePage";
 import { useWorkspace } from "../../context";
 import { useFreezeGuard } from "../../components/ui/freezeGuard";
@@ -58,6 +59,8 @@ export function WelcomeEditor({ tabId, payload }: EditorComponentProps) {
         const storyId = storyService.getDefaultStoryId() ?? storyService.listStories()[0]?.id;
         if (!storyId) {
             uiService.getStore().setPanelVisibility(STORY_PANEL_ID, true);
+            // Said, so the click does not look ignored: a scene needs a story, made in that panel.
+            uiService.showNotification(t("welcome.needStoryFirst"), "info");
             return;
         }
         const name = await inputDialog.show({
@@ -77,7 +80,7 @@ export function WelcomeEditor({ tabId, payload }: EditorComponentProps) {
         const surface = await starterTitlePage.add();
         if (surface && uiService) {
             uiService.getStore().setPanelVisibility(UI_PANEL_ID, true);
-            uiService.editor.open(createSurfaceEditorTab(surface));
+            showUiSurfaceEditorTab(createSurfaceEditorTab(surface), tab => uiService.editor.open(tab));
         }
     }, [starterTitlePage, uiService]);
 
@@ -141,7 +144,7 @@ export function WelcomeEditor({ tabId, payload }: EditorComponentProps) {
                 </div>
 
                 <div className="mt-8">
-                    <div className="text-2xs text-fg-subtle">{t(helpSectionKey("start"))}</div>
+                    <h2 className="m-0 text-sm font-semibold text-fg">{t(helpSectionKey("start"))}</h2>
                     <div className="mt-1">
                         {FIRST_TOPICS.map(topicId => (
                             <button

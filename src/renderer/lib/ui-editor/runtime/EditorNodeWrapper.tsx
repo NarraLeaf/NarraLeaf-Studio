@@ -10,7 +10,7 @@ import React, {
 } from "react";
 import type { CSSProperties, FocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent, PointerEvent, WheelEvent } from "react";
 import { MotionConfigContext } from "motion/react";
-import type { UIElement, UILayout } from "@shared/types/ui-editor/document";
+import type { UIDocument, UIElement, UILayout } from "@shared/types/ui-editor/document";
 import type { UIListItemScope } from "@shared/types/ui-editor/list";
 import { normalizeUIElementNavigation, uiElementHasFocusLook } from "@shared/types/ui-editor/navigation";
 import { isOperableWidgetType } from "@shared/types/ui-editor/inputAction";
@@ -68,6 +68,10 @@ import {
     resolveImageDisplayableOpacityKeys,
 } from "@/lib/ui-editor/runtime/appearance/AppearanceResolver";
 import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
+import {
+    resolveAutoLayoutNodeSizing,
+    type AutoLayoutParentContext,
+} from "@/lib/ui-editor/layout/autoLayout";
 
 export type EditorNodeLayoutMode = "absolute" | "flow";
 
@@ -87,6 +91,10 @@ type EditorNodeWrapperProps = {
     isComponentRoot?: boolean;
     /** Flow children are laid out by a flex parent (`nl.container` stack/scroll or `nl.list`); skip absolute x/y. */
     layoutMode?: EditorNodeLayoutMode;
+    /** The document that owns this element, needed to resolve auto layout sizing modes. */
+    document?: UIDocument;
+    /** Direct auto layout parent context when this element sits in a container stack/scroll. */
+    autoLayoutParent?: AutoLayoutParentContext | null;
     styleOverrides?: CSSProperties;
     hasRuntimeOpacityOverride?: boolean;
     hostAdapter?: UIHostAdapter;
@@ -218,6 +226,8 @@ export function EditorNodeWrapper({
     isRoot = false,
     isComponentRoot = false,
     layoutMode = "absolute",
+    document = undefined,
+    autoLayoutParent = null,
     styleOverrides,
     hasRuntimeOpacityOverride = false,
     hostAdapter,
@@ -794,6 +804,13 @@ export function EditorNodeWrapper({
         const offsetX = Math.min(0, width);
         const offsetY = Math.min(0, height);
         const isFlow = !isRoot && layoutMode === "flow";
+        const autoLayoutSizing = resolveAutoLayoutNodeSizing({
+            document: document ?? null,
+            element,
+            isRoot,
+            isFlow,
+            parentContext: autoLayoutParent,
+        });
         const style: CSSProperties = {
             position: isRoot ? "relative" : isFlow ? "relative" : "absolute",
             // The state's offset rides here rather than on the transform: a drag previews itself by
@@ -816,6 +833,9 @@ export function EditorNodeWrapper({
             // Flow items live inside flex stack parents: keep authored size but never wider than the
             // parent's inner box (large padding shrinks that box; fixed px width used to overflow).
             ...(isFlow ? { minWidth: 0, maxWidth: "100%" } : {}),
+            // Auto layout sizing comes after the fixed defaults so Fill/Hug can override width, height
+            // and flex participation, and before styleOverrides so explicit styles still win.
+            ...autoLayoutSizing,
             // Each widget must own its stacking context so internal z-index values
             // (e.g. container free-layout chrome z:0 / children z:1) do not leak
             // into the parent context and break sibling paint & hit-test order.
@@ -832,6 +852,9 @@ export function EditorNodeWrapper({
         isComponentRoot,
         isRoot,
         layoutMode,
+        document,
+        autoLayoutParent,
+        element,
         motionControlsOpacity,
         placedEnteredOffsets.x,
         placedEnteredOffsets.y,

@@ -100,9 +100,11 @@ export type InsertSlot = {
     /**
      * The row under `replaceBlockId` is a committed command row opened as its line ("edit as text",
      * see `storyRowLineEdit`), not a draft. The commit then keeps that row's block when the line still
-     * builds the same kind of row (`rewritesRowInPlace`), so it stays the row it was.
+     * builds the same kind of row (`rewritesRowInPlace`), so it stays the row it was. `line` is what
+     * the row printed: committed as it is, it changes nothing, and otherwise it is what the edit is
+     * measured against (`rewriteRowFromLine`).
      */
-    rewritesRow?: true;
+    rewritesRow?: { line: string };
     /**
      * The slot only offers what can be done to ONE character — set when the action trigger was typed
      * into the empty dialogue row a speaker's Enter had just opened (see `startCharacterActionSlot`).
@@ -113,6 +115,12 @@ export type InsertSlot = {
      * which is what lets Escape hand it back instead of leaving them a row they never finished.
      */
     characterScope?: { characterId: string; name: string };
+    /**
+     * A `#` typed into an empty dialogue row: the author changing who speaks this line. Like a
+     * character-scoped slot it stands in place of that row (`replaceBlockId`), so Escape or
+     * backspacing the `#` away gives the line back rather than leaving a row nobody finished.
+     */
+    speakerSwitch?: true;
 };
 
 /**
@@ -249,3 +257,6 @@ export type StoryClipboardPayload = {
      */
     blueprints?: Record<string, Blueprint>;
 };
+
+/** Open a branch row's condition editor from the keyboard; `detail.blockId` names the branch. */
+export const STORY_EDIT_BRANCH_CONDITION_EVENT = "nl-story-edit-branch-condition";

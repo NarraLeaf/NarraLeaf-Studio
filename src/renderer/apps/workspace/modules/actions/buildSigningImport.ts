@@ -118,6 +118,11 @@ const IMPORT_FIELDS: Record<SigningCredentialKind, SigningImportField[]> = {
         { type: "text", name: "keyId", labelKey: "build.signing.field.keyId" },
         { type: "text", name: "gpgPath", labelKey: "build.signing.field.gpgPath", optional: true },
     ],
+    // An existing key file. Generating a new one is its own button on the form, because it writes
+    // the backup the author keeps before anything reaches the vault.
+    "player-ed25519": [
+        { type: "file", name: "keyFile", labelKey: "build.signing.field.playerKey", extensions: ["pem"] },
+    ],
 };
 
 export function importFieldsFor(kind: SigningCredentialKind): SigningImportField[] {
@@ -221,6 +226,8 @@ export function buildSigningImport(kind: SigningCredentialKind, draft: SigningIm
                 keyId: read("keyId"),
                 ...(read("gpgPath") ? { gpgPath: read("gpgPath") } : {}),
             };
+        case "player-ed25519":
+            return { kind, label, keyFile: read("keyFile") };
     }
 }
 

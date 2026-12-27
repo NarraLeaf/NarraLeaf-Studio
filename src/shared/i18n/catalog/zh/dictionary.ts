@@ -8,11 +8,13 @@ import type { LocaleNamespace } from "../types";
  */
 export const dictionary = {
     search: "搜索词条",
+    termTaken: "已有词条「{term}」",
     add: "添加词条",
     newTerm: "新词条",
     empty: "尚无词条",
     noMatches: "无匹配词条",
     remove: "删除词条",
+    removeConfirm: "删除词条「{term}」",
     addSelection: "将“{term}”加入词典",
     field: {
         term: "词条",

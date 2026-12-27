@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 2,
+  "id": "narraleaf.sidechat",
+  "name": "Sidekick",
+  "version": "1.2.1",
+  "description": "An AI agent that works on the open project from a side panel inside Studio, using a model provider the author connects.",
+  "localized": {
+    "zh": {
+      "name": "侧栏助手",
+      "description": "在 Studio 的侧边面板里，用作者自己连接的模型提供商，让 AI Agent 修改当前打开的项目"
+    },
+    "ja": {
+      "name": "サイドキック",
+      "description": "Studio のサイドパネルで、作者が接続したモデルプロバイダーを使い、AI エージェントが開いているプロジェクトを編集する"
+    },
+    "zh-Hant": {
+      "name": "側邊欄助手",
+      "description": "在 Studio 的側邊面板裡，用作者自己連線的模型供應商，讓 AI Agent 修改目前開啟的專案"
+    }
+  },
+  "publisher": "NarraLeaf Studio",
+  "icon": "icon.png",
+  "entries": {
+    "studio": "main.js"
+  },
+  "contributes": {},
+  "permissions": [
+    { "kind": "api", "capability": "network.request" },
+    { "kind": "api", "capability": "secrets.use" },
+    { "kind": "api", "capability": "agentTools.call" },
+    { "kind": "api", "capability": "storage.use" }
+  ]
+}

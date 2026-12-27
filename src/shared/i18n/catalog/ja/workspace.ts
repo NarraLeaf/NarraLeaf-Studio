@@ -73,7 +73,7 @@ export const workspace = {
             localeMismatchDetail: "ファイルが何と宣言していても、翻訳は選んだ言語に読み込まれる",
         },
         table: {
-            storyLabel: "原文",
+            storyLabel: "内容",
             sourceUi: "画面のテキスト",
             sourceKeys: "翻訳キー",
             modeTranslate: "翻訳",
@@ -126,6 +126,7 @@ export const workspace = {
             clearStyleShort: "装飾なし",
             runTagHint: "‹n› のタグは対応する語に付け直す。文字装飾・間・立ち絵の切り替えを運ぶ",
             emptyStory: "このストーリーにはまだ翻訳できる行がない",
+            loadFailed: "このストーリーを読み込めず、翻訳する行を表示できない",
             emptyFilter: "この絞り込みに一致するものがない",
             noStories: "先にストーリーを作る。その行がここに翻訳対象として並ぶ",
             statusUntranslated: "未翻訳",
@@ -148,12 +149,9 @@ export const workspace = {
                     other: "対応する行のない翻訳 {count} 件を削除するか",
                 },
                 deleteDetail: "元に戻せない。行を有効に戻すか復元した場合は翻訳し直す",
+                changed: "ストーリーか翻訳が変わった。対応する行のない翻訳を確認してから削除する",
                 unknown: "読み込めないストーリーがあるため、対応する行のない翻訳は表示しない",
             },
-        },
-        live: {
-            entryClaimed: "{name} がこの行を翻訳している",
-            keyClaimed: "{name} がこの文字列を編集している",
         },
     },
     voice: {
@@ -221,6 +219,8 @@ export const workspace = {
             auditionFilterApproved: "承認済み",
             auditionFilterPending: "未処理",
             filterSpeakerAll: "すべての話者",
+            selectAllSpeakers: "すべて選択",
+            deselectAllSpeakers: "すべて解除",
             speakerFilterLabel: "話者",
             searchPlaceholder: "セリフを検索",
             narrationSpeaker: "地の文",
@@ -365,6 +365,9 @@ export const workspace = {
             // データ喪失の警告の中の括弧つきの複数形は、書きかけの穴埋めに読める。
             detailOne: "ファイルを 1 つ読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
             detailMany: "{count} 個のファイルを読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
+            // {operation} は下の `operations` の文で、「そのとき何をしていたか」として読む
+            detailOneNamed: "{operation}ときに失敗し、「{file}」を読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
+            detailManyNamed: "{operation}ときに失敗し、「{file}」など {count} 個のファイルを読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
             enter: "復旧モードで開く",
         },
         // 各キーは、何がおかしかったかではなく、ワークスペースが何をしていたかを言う。
@@ -416,11 +419,50 @@ export const workspace = {
             agentEdit: "エージェントの編集",
             agentPluginEdit: "エージェント: {tool}",
             importPsd: "PSD の読み込み",
+            addPoses: "ポーズの一括追加",
             importAudio: "音声の読み込み",
+        },
+        team: {
+            undoRefused: "元に戻せません",
+            redoRefused: "やり直せません",
+            changed: "この操作の後に関連する内容が変更されています。続けるとその変更が上書きされます",
+            gone: "この操作で変更した内容は削除されています",
+            pending: "この操作はサーバーの確認待ちです。しばらくしてからもう一度お試しください",
+            syncing: "プロジェクトをサーバーと同期中です。しばらくしてからもう一度お試しください",
+            unavailable: "この操作には元に戻すための記録がありません",
+            offline: "この操作はオフライン中に記録されたため、変更したファイルをサーバー経由で戻せません",
         },
     },
     // An AI agent connected over Studio's MCP endpoint: its status bar cell and the cell's menu.
     agent: {
+        editorLock: {
+            title: {
+                story: "{client} がストーリーを編集中",
+                interface: "{client} がインターフェースを編集中",
+            },
+            detail: {
+                readOnly: "現在は閲覧のみ",
+                readWrite: "読み書きに切り替えました",
+            },
+            action: {
+                readWrite: "読み書きにする",
+                readOnly: "閲覧のみに戻す",
+            },
+            fallbackClient: "エージェント",
+            reason: {
+                story: "エージェントがストーリーを編集中のため、閲覧のみです。エディター上部の通知で読み書きに切り替えられます",
+                interface: "エージェントがインターフェースを編集中のため、閲覧のみです。エディター上部の通知で読み書きに切り替えられます",
+            },
+        },
+        devMode: {
+            status: "エージェント使用中",
+            tooltip: "開発モードのウィンドウを表示（閲覧のみ）",
+            confirmTitle: "エージェントが開発モードを使用中です",
+            confirmStopDetail: "停止するとエージェントのテストプレイが中断されます",
+            confirmLaunchDetail: "今実行するとエージェントのテストプレイが中断され、開発モードはあなたに戻ります",
+            confirmStop: "停止",
+            confirmLaunch: "実行",
+        },
         status: {
             editing: "エージェントが編集中：{name}",
             working: "エージェントが作業中",
@@ -428,6 +470,7 @@ export const workspace = {
             edited: "エージェントが編集した：{name}",
             unknownClient: "外部エージェント",
             paused: "エージェントは一時停止中",
+            pausedTakeover: "エージェント一時停止中：開発モードを引き継ぎました",
         },
         menu: {
             pause: "エージェントを一時停止",
@@ -503,6 +546,114 @@ export const workspace = {
                 detail: "接続中のエージェントがプロジェクトを変更し、確認なしで任意のフォルダーのファイルを読み取れるようになる（Studio 自身のフォルダー、ホームフォルダー全体、ドライブのルートを除く）。エージェントメニューか「設定 ▸ エージェント連携」でオフにできる",
                 allow: "フルアクセスを許可する",
             },
+            // 自分のエージェントを動かすプラグインも同じウィンドウで尋ねる。プラグインが動くワークスペースにこの質問は描かせない
+            pluginToolCall: {
+                title: "この変更を許可する？",
+                message: "{client} がこの変更を求めている",
+                detail: "許可するとすぐにプロジェクトへ書き込まれる。ほとんどの変更は取り消せる",
+                allowOnce: "一度だけ許可",
+                allowSession: "このセッションでは常に許可",
+                deny: "拒否",
+                allow: "許可",
+                correct: "指摘して続ける",
+                correctionPlaceholder: "問題点と修正方法を入力",
+                sendCorrection: "指摘を送信",
+                back: "戻る",
+                change: "書き込まれる内容（送信されたまま表示）",
+                changeLines: {
+                    other: "{count} 行",
+                },
+            },
+            argument: {
+                name: "名前",
+                dir: "フォルダ",
+                template: "テンプレート",
+                leaveOut: "含めない内容",
+                language: "言語",
+                languages: "言語",
+                removeLanguages: "削除する言語",
+                width: "幅",
+                height: "高さ",
+                appId: "アプリ ID",
+                playerDefaults: "プレイヤーの既定値",
+                project: "プロジェクト",
+                paths: "ファイル",
+                type: "種類",
+                names: "名前",
+                folder: "フォルダ",
+                asset: "アセット",
+                assets: "アセット",
+                color: "色",
+                caption: "キャプション",
+                id: "変更する既存の項目",
+                nicknames: "別名",
+                group: "グループ",
+                nameColor: "名前の色",
+                poses: "ポーズ",
+                defaultPose: "既定のポーズ",
+                defaultAvatar: "既定のアバター",
+                avatars: "アバター",
+                avatarAxes: "アバターが従う差分軸",
+                confirmSwitch: "立ち絵の種類を変更",
+                entranceTransform: "登場の既定値",
+                behaviours: "キャラクターの動作",
+                character: "キャラクター",
+                axes: "差分軸",
+                layers: "レイヤー",
+                dryRun: "確認のみ",
+                prefix: "名前の接頭辞",
+                psd: "PSD ファイル",
+                blendModes: "描画モード",
+                order: "順序",
+                defaults: "既定値",
+                overwrite: "既存の切り抜きを置き換える",
+                valueType: "値の型",
+                scope: "有効範囲",
+                defaultValue: "既定値",
+                description: "説明",
+                variable: "変数",
+                source: "内容",
+                baseRevision: "元になるリビジョン",
+                story: "ストーリー",
+                chapter: "チャプター",
+                after: "この後に置く",
+                scene: "シーン",
+                surface: "画面",
+                page: "画面",
+                ops: "編集",
+                replace: "既存の画面を置き換える",
+                colors: "色",
+                fonts: "フォント",
+                blueprint: "ブループリント",
+                entries: "翻訳",
+                links: "ボイスの割り当て",
+                assetFolder: "アセットのフォルダ",
+                assetQuery: "アセット名に含む文字",
+                relink: "既存の割り当てを置き換える",
+                status: "状態",
+                namingPattern: "ファイル名の形式",
+                voiceChoices: "選択肢にボイスを付ける",
+                target: "対象プラットフォーム",
+                output: "出力フォルダ",
+            },
+            pluginNetwork: {
+                title: "このアドレスへのリクエストを許可する？",
+                message: "{client} がこのアドレスへのリクエストを求めている",
+                detail: "会話、プロジェクトから読み取った内容、ツールの結果がこのアドレスに送られる。認証情報が指定されている場合はリクエストに付いて送られる",
+                allow: "許可",
+                deny: "拒否",
+            },
+            pluginFullAccess: {
+                title: "{client} に確認なしでプロジェクトを変更させる？",
+                detail: "{client} は開いているプロジェクトの内容を作成・変更・削除でき、変更ごとの確認は出ない。ほとんどの変更は取り消せる。ステータスバーから一時停止できる",
+                allow: "確認なしで許可",
+                deny: "拒否",
+            },
+            pluginSecret: {
+                title: "{client} に認証情報が必要",
+                detail: "値は、この端末だけに保存され、プラグインには表示されない",
+                save: "保存",
+            },
         },
         log: {
             pluginTool: "プラグイン {plugin} のツール",
@@ -539,13 +690,14 @@ export const workspace = {
                 writes_disabled: "変更は許可されていない",
                 paused: "一時停止中",
                 frozen: "プロジェクトは凍結中",
-                live_session: "ライブセッション中",
+                live_session: "チームプロジェクト",
                 stale_revision: "読み取り後に変更あり",
                 check_failed: "チェック不合格",
                 not_found: "見つからない",
                 path_not_allowed: "許可されていないフォルダー",
                 untrusted: "信頼されていないプロジェクト",
                 unavailable: "実行できない",
+                declined: "未実行",
                 internal: "内部エラー",
             },
         },
@@ -626,6 +778,8 @@ export const workspace = {
             playtest_hover: "プレイ中にポインターを重ねる",
             playtest_key: "プレイ中にキーを押す",
             playtest_stop: "プレイを終了",
+            editor_lock: "エディターを閲覧のみにする",
+            editor_unlock: "エディターの閲覧のみを解除",
             playtest_variables: "ゲームの変数を読む",
             console_read: "コンソールを読む",
             build: "ゲームをビルド",
@@ -640,17 +794,130 @@ export const workspace = {
      * サーバーに関する語はレールと同じキーを共有しているため、ここにはこのパネル固有のものだけを置く。
      */
     team: {
+        docs: {
+            refused: "サーバーがこの編集を受け付けませんでした",
+            refusedWithdrawn: "サーバーがこの編集を受け付けなかったため、エディターから取り消しました",
+            refusedReasons: {
+                nothingThere: "変更対象がサーバー上に存在しないか、変更による差分がありません",
+                conflict: "他のメンバーが先に変更しました",
+                rejected: "サーバー上の現在の内容には適用できません",
+                role: "このプロジェクトでの権限では変更できません",
+                assetHeld: "{name} が {until} までこのアセットをロックしています",
+                unreachable: "サーバーに接続できませんでした",
+            },
+            areaRefused: "この部分は編集できる範囲の外です",
+            syncingRefused: "サーバーと同期中のため、編集を一時停止しています",
+            syncingRefusedDetail: "この編集は反映されていません。同期が完了してからもう一度行ってください",
+            areaRefusedDetail: "編集できる範囲：{areas}",
+            areaNames: {
+                story: "ストーリー",
+                characters: "キャラクター",
+                assets: "アセット",
+                ui: "UI",
+                localization: "ローカライズ",
+                config: "ゲーム設定",
+            },
+            areaSeparator: "、",
+            restored: "全メンバーに「{name}」を復元しました",
+            diverged: "このウィンドウはサーバーと食い違ったため、最後に保存されたバージョンからやり直します",
+            filesOwed: "一部のファイルを Team サーバーからダウンロードできませんでした。Studio が自動で再試行します",
+            kernelMismatch: "この Studio と Team サーバーの編集カーネルが異なります（Studio {ours}、サーバー {theirs}）。両方を更新するまで編集はこの端末に残ります。",
+            localKeptCommit: "チームのバージョンを取り込む前の手元の作業",
+            localKept: "チームのバージョンを取り込む前に、手元の作業をこのプロジェクトのローカル履歴に保存しました。",
+            localKeepFailed: "手元の作業を先に保存できなかったため、チームのバージョンは取り込んでいません。オフラインで作業中です。",
+            unshared: "{path} はチームと同期されていません",
+            unsharedMany: "{count} 個のファイルがチームと同期されていません",
+            unsharedLine: "{path}：{reason}",
+            unsharedMore: "ほか {count} 個",
+            unsharedReasons: {
+                shortName: "「{name}」は Windows の短いファイル名と同じ形式です。名前を変更すると同期されます。",
+                deviceName: "「{name}」は Windows が予約しているデバイス名です。名前を変更すると同期されます。",
+                trailing: "「{name}」の末尾がピリオドまたはスペースです。名前を変更すると同期されます。",
+                characters: "「{name}」にコロン、バックスラッシュ、または制御文字が含まれています。名前を変更すると同期されます。",
+                reserved: "このパスは Windows と macOS でプロジェクトの予約済みパスと同じものとして扱われます。ファイルまたはフォルダーの名前を変更すると同期されます。",
+                name: "このパスはすべてのシステムで同じファイルを指すとは限りません。名前を変更すると同期されます。",
+                respelled: "このファイルと {sharedAs} は Windows と macOS で同じファイルとして扱われます。どちらかの名前を変更すると両方が同期されます。",
+                taken: "プロジェクトには、このパスを使用している別のファイルまたはフォルダーがあります。ファイルまたはフォルダーの名前を変更すると同期されます。",
+            },
+            history: "履歴",
+            historyHint: "全員の編集はその場でサーバーに保存されます。プロジェクトが落ち着くと自動でバージョンが保存されます。戻ってこられる地点を残したいときは手動で保存してください。",
+            saveVersion: "バージョンを保存",
+            versionLabel: "このバージョンの名前（任意）",
+            saved: "バージョンを保存しました",
+            savedNamed: "バージョン「{name}」を保存しました",
+            nothingToSave: "前のバージョンから変更がないため、保存していません",
+            restore: "復元",
+            restoreConfirm: "このバージョンを全員に対して復元しますか？新しいバージョンになるので、同じ方法で元に戻せます。",
+            restoreFailed: "このバージョンを復元できませんでした",
+            noVersions: "まだバージョンがありません",
+            online: "リアルタイム共同編集中",
+            offline: "オフライン：編集はこの端末に保存され、再接続後に送信されます",
+            syncing: "同期中",
+            readOnly: "このプロジェクトでは閲覧のみの役割です",
+            conflictsTitle: "一部の編集を適用できませんでした",
+            conflictsHint: "オフライン中に同じ内容がサーバーでも変更されました。プロジェクトにはサーバーの内容が表示されています",
+            conflictsWaiting: {
+                other: "オフラインの変更 {count} 件が適用されていません",
+            },
+            conflictsOpen: "確認",
+            conflictItem: "プロジェクト項目",
+            conflictMine: "自分の内容",
+            conflictTheirs: "プロジェクトの現在の内容",
+            conflictTheirsBy: "プロジェクトの現在の内容（{name}）",
+            conflictTheirsGone: "削除済み",
+            conflictChanged: "変更",
+            conflictRemoved: "削除",
+            conflictSceneAdded: "シーンを追加",
+            conflictSceneRemoved: "シーンを削除",
+            conflictSceneRenamed: "シーン名を変更",
+            conflictSceneMoved: "シーンを移動",
+            conflictStartingScene: "開始シーンを変更",
+            conflictSnapshots: "シーンスナップショットを変更",
+            conflictLayers: "シーンレイヤーを変更",
+            conflictRowsAdded: "行を追加",
+            conflictRowsChanged: "行を変更",
+            conflictRowsRemoved: "行を削除",
+            conflictRowsMoved: "行を移動",
+            dismiss: "閉じる",
+            savedBy: "{name} が保存",
+            automatic: "自動保存",
+            restoredVersion: "以前のバージョンに復元",
+            importedVersion: "プロジェクトパッケージ「{name}」から読み込み",
+            preview: "表示",
+            previewing: "保存済みのバージョンを表示中。ここでの変更は保存されません",
+            backToPresent: "現在に戻る",
+            compare: "現在と比較",
+            versionUnreadable: "サーバーからこのバージョンを読み込めませんでした",
+            comparing: "このバージョン以降の変更",
+            noDifferences: "このバージョン以降の変更はありません",
+            documentAdded: "このバージョン以降に作成",
+            documentRemoved: "このバージョン以降に削除",
+            loadMore: "さらに読み込む",
+            override: "自分の内容を使う",
+            keepTheirs: "自分の変更を破棄",
+            keepTheirsConfirm: "一覧の変更を破棄しますか？",
+            keepTheirsDetail: "プロジェクトにはサーバーの内容が残ります。破棄した変更は元に戻せません",
+            close: "閉じる",
+            conflictFile: "{path}：チームもこのファイルを変更しました。いまはサーバー上の版が開いています",
+            detachedHint: "これはチームプロジェクトの個人用コピーです。再接続すると、その後の変更がチームプロジェクトに送られます。チームも変更した箇所は一覧で選べます。",
+            reconnect: "チームプロジェクトに再接続",
+            reconnecting: "再接続しています。「サーバーのサインイン」ウィンドウが表示された場合は、選択すると続行します",
+            reconnectSignedOut: "再接続できませんでした：このサーバーにサインインしていません",
+            reconnectUnused: "再接続できませんでした：このプロジェクトではサーバーのサインインを使わない設定です",
+            reconnectUnreachable: "再接続できませんでした：サーバーが応答しません",
+            reconnectFailed: "再接続できませんでした。サーバーへの接続を確認してから、もう一度お試しください",
+        },
         // 製品名。作者がこの名前に出会う場所なので省略しない。パネル内の他の行はサーバーをサーバーと呼ぶ。
         title: "NarraLeaf Team",
         command: {
             open: "NarraLeaf Team を開く",
         },
         destination: "サーバー",
-        projectOnServer: "プロジェクト名：{name}",
         noAccountHere: "この端末はこのサーバーのアカウントを持っていない",
         signInUnused: "このプロジェクトはこのサーバーのサインインを使っていない",
+        signInUnusedHint: "このプロジェクトは {server} のサインインをまだ使っていません。変更はこのマシンだけに保存されます",
         useSignIn: "{name} のサインインを使う…",
-        signOutHint: "サインアウトするのはこのプロジェクトだけで、このサインインを使うほかのプロジェクトには影響しない",
+        serverLocked: "サーバーの変更、サインアウト、個人プロジェクトへの変換は、このプロジェクトを閉じてから行う",
         // 設定を開く。サーバーの追加とサインアウトはそこで行う。
         manage: "サーバーを管理…",
         // サーバーに尋ねた結果。対処できることがあるときだけ表示する。問題のない
@@ -661,143 +928,106 @@ export const workspace = {
         // ワークスペースが自分で確認するようになった時点で「未確認」は事実でなくなった。
         connected: "接続済み",
         unreachable: "このサーバーは応答していない",
+        // 応答はあるが、この端末のサインインを受け付けない（トークンの期限切れか失効）。
+        signedOut: "このサーバーへのサインインは期限切れ",
         // 誰がいて何が開いているかの見出し。
         presence: "コラボレーション",
         hereAlone: "この端末のみ",
         hereMany: "{count} 台",
-        // このパネルで唯一、意図して行う操作。ほかはウィンドウを開いた結果として起きる。
-        liveOpen: "ライブセッションを開始",
-        liveUntitled: "ライブセッション",
-        liveMembers: "{count} 人",
-        liveLeave: "退出",
-        liveEnd: "終了",
-        // 開始・参加できない理由。ワークスペースが持つ凍結は同時に一つなので、
-        // それぞれ先に抜ける必要のある状態を示す。
-        liveBlockedRevision: "バージョンの表示を終了するとライブセッションを開始・参加できる",
-        liveBlockedManual: "ワークスペースの凍結を解除するとライブセッションを開始・参加できる",
-        liveBlockedMerge: "マージを完了するとライブセッションを開始・参加できる",
-        liveBlockedRecovery: "リカバリモードではライブセッションを利用できない",
-        liveBlockedSession: "このワークスペースはすでにライブセッションに参加している",
-        liveBlockedTakenOver: "このプロジェクトは現在、別の NarraLeaf Studio で開かれている",
-        // ルームの中でこのウィンドウがどちら側か。参加していないときに人数を出す位置に置く。
-        liveHost: "ホスト",
-        liveGuest: "ゲスト",
-        liveEntering: "参加中",
-        // まだ答えていないホストの前で待っている状態。「参加中」とは別の語にする。この端末では
-        // まだ何も起きておらず、誰かが通知を見るまで何も起きないから。
-        liveAsking: "許可を待っている",
-        liveLeaving: "退出中",
-        // 参加は済み、到着前にルームで起きたことを適用しているところ。
-        liveCatchingUp: "セッションに追いついているところ",
-        // 開始・参加の前に満たしておく必要のあること。一つずつ名指しする。
-        liveNoStory: "ストーリーを追加するとライブセッションを開始できる",
-        liveNoServer: "プロジェクトをサーバーに接続するとライブセッションを開始・参加できる",
-        liveNoInstance: "そのサーバーはこの端末にまだ応答していない",
-        liveNoRepository: "このプロジェクトにバージョン履歴がない",
-        liveNoRevision: "バージョンを記録するとライブセッションを開始できる",
-        liveCloneRequired: "そのセッションは {project} のもの。参加するにはそのプロジェクトを開く",
-        // 開始のときにしか起きない。参加はルームのバージョンをそのまま取り込むため、
-        // 「届かない内容」というものが無くなった。
-        liveVersionMismatch: "このプロジェクトとサーバーの双方に、相手が持たないバージョンがある",
-        // 分岐のときと同じく、一行目を長くせず二行目として示す。
-        liveVersionMismatchNext: "サーバーからバージョンを取得して差分を処理し、もう一度試す",
-        liveRoomGone: "そのセッションはもう開いていない",
-        liveRoomGoneNext: "自分で開始するか、ホストが開き直すのを待つ",
-        // 合言葉が違うときと、その合言葉を誰も使っていないときは同じ一文。サーバーの答えが
-        // 同じだから——区別すれば、当てずっぽうが「どのルームがあるか」の地図になる。
-        liveNoSuchCode: "その合言葉のライブセッションはない",
-        liveJoinRefused: "ホストは入れてくれなかった",
-        // 拒否ではない。要求はサーバーに残っていて、この端末が待つのをやめただけ。
-        liveJoinUnanswered: "応答がなかった",
-        liveJoinUnansweredNext: "相手が戻ったら、ランチャーの Team 画面からもう一度求める",
-        liveRoomStoryUnknown: "そのセッションはどのストーリーのものか示していない。ホストに Studio の更新を頼む",
-        liveStoryNotHere: "そのセッションのストーリーはこのプロジェクトにない",
-        liveStoryNotHereNext: "ホストにそのストーリーをサーバーへ送ってもらい、もう一度試す",
-        liveRefused: "そのサーバーはセッションを拒否した",
-        liveRefusedNext: "サーバーが応答するようになってからもう一度試す",
-        liveFailed: "ライブセッションを開始できなかった",
-        liveFailedNext: "もう一度試す",
-        liveNoInstanceNext: "そのサーバーとの接続を確認して、もう一度試す",
-        liveNoRepositoryNext: "このプロジェクトでバージョン管理を有効にして、もう一度試す",
-        liveMergeConflictsNext: "マージを終えてから、もう一度試す",
-        // 作者が選んだのではない終わり方が二つ。自分で退出したときは何も言わない。
-        // 後半も言う。参加したときにルームの文書がこのツリーに上書きされ、いまそれが書き戻された
-        // ところで、それは作者がこれから画面で目にすることそのものだから。
-        liveEndedHostLeft: "ホストが退出してセッションは終了し、この端末は自分の作業に戻した",
-        // 一人につきルームごとに一度だけ。この端末が入ったときに既にいた人については言わない。
-        // それはルームそのものであって、ルームで起きたことではない。
-        liveJoined: "{name} がセッションに参加した",
-        // ホスト向け。二つの答えは通知そのものに載せる。相手を待たせたまま画面を探させるのは、
-        // これが避けようとしている中断そのものだから。
-        liveAsked: "{name} がセッションへの参加を求めている",
-        // タイトルバーのコントロール、点の隣。名前ではなく人数を出す。名前は一押しで見えるし、
-        // 三人のうち一人の名前を出すのは、先頭の人で列全体を語ることになる。
-        liveWaitingToJoin: "{count} 人が参加を待っている",
-        // ダイアログの中の同じ二つの答えの見出し。タイトルバーの印が指しているのはここ。
-        // 数を書けば、印がすでに言ったことをもう一度言うことになる。
-        liveWaitingLabel: "許可を待っている",
-        liveAdmit: "入れる",
-        liveTurnAway: "今はしない",
-        // 三つのコントロールはそれぞれ両方を言う。見つけられるかどうかと、誰が入るかを人が決めるかどうか。
-        liveRuleOpen: "サーバー上の誰でも",
-        liveRuleOpenDetail: "全員に一覧され、断りなく参加できる",
-        liveRuleRequest: "誰でも、ただし承認が要る",
-        liveRuleRequestDetail: "全員に一覧され、求めてきた人ごとに答える",
-        liveRuleCode: "合言葉のみ",
-        liveRuleCodeDetail: "一覧に出ない。四桁を知っている人は断りなく参加できる",
-        // 数字の隣に書く。書かなければ作者は試して知るしかない。
-        liveCodeFixed: "合言葉はセッションに一つ。変えるには、これを終えて新しく始める。",
-        liveCodeLabel: "合言葉",
-        // 別れの挨拶ではなく、この端末の内容に起きたこととして書く。セッションが無く
-        // なっただけでなく、この端末にあるものは他の人が見ているものではない。
-        liveEndedDiverged: "この端末の内容がセッションと一致しなくなり、セッションから退出した",
-        liveEndedDivergedNext: "参加し直す前にサーバーから取得する",
-        // タイトルバーのコラボレーション用コントロールと、その先のダイアログ。Team サーバーを
-        // 指しているプロジェクトでは、いまルームを開けないものも含めて常に描く。条件が
-        // そろってから現れるコントロールでは何が足りないかを調べられないため、
-        // 操作不可にしたうえで、どの答えを待っているかを示す。
-        livePresence: "ライブセッション",
-        liveConnecting: "そのサーバーに接続中",
-        liveUnsupported: "そのサーバーはライブセッションに対応していない",
-        liveNobody: "このプロジェクトに進行中のライブセッションはない",
-        liveRoomOpen: "{name} がライブセッションを開いている",
-        // 取り消せない二つの操作が何をするか、押す前に示す。どちらも数秒かかり、
-        // 取り消せず、プロジェクトを凍結する。
-        liveStartWhat: "開始すると、チェックポイントを記録してサーバーに送り、セッションが運ぶドキュメント以外のこのプロジェクト全体を凍結する",
-        // 他人のルームを知らせるところでは、入り口の場所も言う。参加はたいてい先にプロジェクトを
-        // 手に入れることから始まるので、入り口はすべてランチャーにある。
-        liveJoinFromLauncher: "ランチャーの Team 画面から参加する",
-        // セッションが対象とする文書。参加前は選択、参加後は値。
-        liveStory: "ストーリー",
-        liveHostedBy: "ホスト {name}",
-        // ルームにいる相手をアカウントで示す。ホストは区別する。そのウィンドウの退出は
-        // 意味が違い、全員にとってルームが終わる。
-        liveMembersLabel: "セッションの参加者",
-        liveThisMachine: "この端末",
-        // 参加時に未コミットだった内容の記録先。名前の分からないチェックポイントは
-        // 戻れないチェックポイントなので、バージョンパネルで探させず、ここで示す。
-        liveCheckpoint: "チェックポイント",
-        liveCheckpointAt: "参加前の未コミットの内容は {version} に記録されている",
-        liveCheckpointNone: "参加時に未コミットの内容はなかった",
-        // ゲスト自身の往復。ゼロでないときだけ描く。ホストが答えるまで文書はゲストの手元で
-        // 動かないため、これがないとエディタが止まった状態と区別できない。
-        livePendingOne: "1 件の変更がホストの応答を待っている",
-        livePendingMany: "{count} 件の変更がホストの応答を待っている",
-        // セッションが何を取り上げるかを一度にまとめて示す。コントロールごとに気付かせない。
-        liveFrozenWhat: "セッション中はストーリー・キャスト・翻訳と音声・アセットライブラリ全体（ファイルそのものを含む）、そしてプロジェクト自身の表（辞書・オーディオトラック・アセットセット・変数・翻訳キー・ビルドバリアント・DLC・パレット）が保存される。このプロジェクトの他の内容は最新の状態のまま読み取り専用になる",
-        liveUnavailableHere: "ライブセッション中は使用できない",
-        // 他の人が書いている行を一箇所にまとめる。行ごとに印を探さずに読める。
-        liveClaimsLabel: "編集中の行",
-        liveClaimOne: "{name} が 1 行を書いている",
-        liveClaimMany: "{name} が {count} 行を書いている",
+        todos: {
+            title: "自分の ToDo",
+            failed: "ToDo を更新できませんでした",
+        },
+        editing: {
+            here: "{name} が編集中",
+        },
+        assetLock: {
+            theirs: "{name} が {until} までこのアセットをロックしています。その間は読み取り専用です",
+            mine: "{until} までこのアセットをロックしています。その間、ほかのメンバーは編集できません",
+            release: "ロック解除",
+        },
+        requests: {
+            assignLanguage: "メンバーに割り当て…",
+            assignTranslation: "翻訳を割り当て：{language}",
+            assignVoice: "ボイスを割り当て：{language}",
+            story: "ストーリー",
+            assignee: "メンバー",
+            askAsset: "アセットを依頼",
+            nobodyYet: "未割り当て",
+            assign: "割り当て",
+            translateTitle: "「{story}」を翻訳 → {locale}",
+            voiceTitle: "「{story}」のボイス（{locale}）",
+            assetPlaceholder: "必要なアセット（例：Ada の泣き差分）",
+            sendAsset: "送信",
+            sent: "送信しました。Web コンソールの ToDo で確認できます",
+            failed: "送信できませんでした。接続とプロジェクトの権限を確認してください",
+        },
+        buildUpload: {
+            upload: "Teamにアップロード",
+            retry: "再試行",
+            tip: "このビルドを Team サーバーにアップロードし、メンバーがダウンロードできるようにします",
+            sending: "アップロード中 {percent}%",
+            done: "アップロード済み",
+            failed: "アップロードに失敗しました：{reason}",
+        },
+        playtest: {
+            title: "テストプレイのフィードバック",
+            atRow: "再生中の行のコメントとして追加されます",
+            noRow: "再生中の行がないため、Web コンソールのコメント一覧に表示されます",
+            placeholder: "問題の内容（Ctrl/⌘+Enter で送信）",
+            unavailable: "このプロジェクトの Team サーバーは画像とコメントに対応していません",
+            cancel: "キャンセル",
+            send: "送信",
+            sending: "送信中…",
+            failed: "フィードバックを送信できませんでした",
+        },
+        assetRequest: {
+            title: "「{name}」をアセットの依頼に関連付ける",
+            detail: "選んだ依頼は完了になります",
+            none: "関連付けない",
+            failed: "依頼を更新できませんでした",
+        },
+        roleNotice: {
+            reviewer: "このアカウントはレビュー担当です。閲覧、コメント、ToDo の受け取りができ、編集はできません",
+            viewer: "このアカウントは読み取り専用です",
+            areas: "このアカウントが編集できる範囲：{areas}",
+            dismiss: "了解",
+        },
+        latency: {
+            value: "{ms} ms",
+            title: "サーバーまでの往復遅延：直近 5 回の中央値 {median} ms、直近 {last} ms",
+            reconnecting: "再接続中",
+        },
+        account: {
+            history: "バージョン履歴",
+            add: "アカウントを追加",
+            manage: "Team を管理",
+            online: "オンライン {count}",
+            onlineEmpty: "オンラインのメンバーはいません",
+            offline: "Team サーバーに未接続",
+            // サーバーがこの端末のトークンを拒否した：期限切れか、サーバー側でサインインが終了した。
+            // 待っても戻らない。もう一度サインインするしかない。
+            signedOut: "サインインの有効期限が切れました。もう一度サインインしてください",
+        },
+        notifications: {
+            label: "チーム",
+            empty: "通知はない",
+            markAllRead: "すべて既読にする",
+            mention: "{who} がコメントであなたに言及した",
+            reply: "{who} があなたの参加しているスレッドに返信した",
+            assigned: "{who} があなたに ToDo を割り当てた",
+            "review-requested": "{who} からレビューを依頼されました",
+            "review-answered": "{who} がレビュー依頼に回答しました",
+            "access-requested": "{who} が権限を申請しました",
+            "access-decided": "{who} があなたの権限申請に回答しました",
+            watch: "{who} があなたのウォッチ中の内容を更新しました",
+            picture: "（画像）",
+            openFailed: "ブラウザーでページを開けませんでした",
+        },
+        projectUnavailableHere: "チームプロジェクトでは使用できない",
         // バージョンレールの凍結ストリップにある、セッションからの出口。抜けるモードの名前で、
         // かつこのウィンドウにとっての意味で呼ぶ。
-        liveFrozenTitle: "ライブセッション中",
-        liveLeaveSession: "ライブセッションを退出",
-        liveEndSession: "ライブセッションを終了",
-        // ホストが他の人のいるルームを出るとどうなるか。後継はいない。数えられる唯一の写しは
-        // ホストが持っているので、ほかの全員は自分の作業に戻る。
-        liveEndSessionForEveryone: "全員のセッションを終了",
+        projectFrozenTitle: "チームプロジェクト：変更はチームサーバー経由で同期される",
         // プロジェクトに付いているが、プロジェクトの中にはないデータ。そのうち
         // 現在のものではないバージョンに対して書かれた件数。
         attached: "付随データ {count} 件",
@@ -875,6 +1105,9 @@ export const workspace = {
         editorTabsLabel: "エディタのタブ",
         // 検索できるコマンドパレット（Cmd/Ctrl+Shift+P）。すべての操作、メニューのコマンド、
         // 説明のあるショートカットを 1 つの一覧にし、打つそばから絞り込む。
+        quickSwitch: {
+            group: "エディターグループ {number}",
+        },
         commandPalette: {
             title: "コマンドパレット",
             placeholder: "コマンドを入力…",
@@ -904,9 +1137,10 @@ export const workspace = {
                 closeOtherGroups: "ほかのエディタの組を閉じる",
             },
         },
-        // 通知センター（操作バーのベル。すべてのトーストを一定数まで残す）。
+        // ワークスペース通知（右ドックのパネルとステータスバーの項目。すべてのトーストを一定数まで残す）。
         notifications: {
             title: "通知",
+            workspace: "ワークスペース",
             clearAll: "消去",
             empty: "まだ何もない",
             queued: {
@@ -1097,7 +1331,9 @@ export const workspace = {
             // ライブセッションは自分が持つドキュメントだけを保存してほかを拒否するため、
             // 上のタイトルは作者が実際に入力しているファイルについては偽になる。
             frozenTitleSession: "このファイルは保存されない",
+            frozenTitleTeam: "変更は保存されません",
             frozenDetailSession: "ライブセッション中。保存されるのはセッションが持つドキュメントだけで、ほかを変更するにはセッションから抜ける",
+            frozenDetailTeam: "このアカウントはこのプロジェクトで読み取り専用です",
             // マージには「解除」が無い。マージが終わるまで作業ツリーは両側を抱えるので、
             // それを名指しすることだけが役に立つ。
             frozenDetailMerge: "マージが終わっていない。バージョンのパネルで終わらせると保存が再開する",
@@ -1117,15 +1353,19 @@ export const workspace = {
                 assetSets: "アセットセット",
                 brand: "ブランドの配色",
                 dictionary: "プロジェクト辞書",
+                storyComments: "ストーリーのコメント",
                 transformPresets: "変換プリセット",
+                storyCommands: "カスタムコマンド",
                 saveSchema: "セーブ項目",
                 characters: "キャラクター",
                 project: "プロジェクトの設定",
                 assets: "アセットのライブラリ",
                 // Studio 自身の状態で、作者のプロジェクトではない。「保存できなかった」の通知で使う。
                 projectIcon: "プロジェクトのアイコン",
+                playerTile: "Player のタイル画像",
                 panelLayout: "パネルのレイアウト",
                 recentColors: "最近使った色",
+                teamDocs: "チームプロジェクトの同期位置",
                 pluginData: "プラグインのデータ",
                 // ドキュメントの保存先ではない。作者が編集中の行で、その文字はまだドキュメントに
                 // 渡っていない。
@@ -1222,6 +1462,9 @@ export const workspace = {
             // 読まされる必要はない。隠さず無効にしてあるのは、まさにここに出す先を残すため。
             unavailable: "プロジェクトが凍結している間は使えない。凍結を解除すると使える",
             unavailableLive: "リアルタイムセッション中は使えない。セッションから退出すると使える",
+            unavailableRevision: "履歴の閲覧中は使えない。履歴の閲覧をやめると使える",
+            unavailableTeam: "このアカウントはこのプロジェクトで読み取り専用です",
+            unavailableArea: "このアカウントが編集できる範囲の外です",
         },
         distrust: {
             unavailable: "このプロジェクトを信頼するまで使えない。ステータスバーの「未信頼」から信頼できる",
@@ -1327,6 +1570,8 @@ export const workspace = {
             // 命令ではなく問いで、「任意」と書いてある。実際そのとおりで、メッセージが空でも
             // 正当なリビジョンになり、メッセージの無いものは上の一覧で自分の名を名乗る。
             commitPlaceholder: "何が変わったか（任意）",
+            openThreadsInChanges: "この変更に含まれるストーリーに未解決のコメントが {count} 件あります。",
+            openThreadsShow: "表示",
             commitMessage: "バージョンのメッセージ",
             authorLabel: "バージョンに記録される作成者",
             authorPlaceholder: "作成者名",
@@ -1399,7 +1644,7 @@ export const workspace = {
                 checkpointRestore: "復元前のチェックポイント",
                 checkpointLiveSession: "ライブセッション前のチェックポイント",
                 liveSessionMatched: "ライブセッションのバージョンに合わせました",
-                restored: "{version} に戻しました",
+                restored: "{version} を復元しました",
             },
             // バージョン管理は必須ではない。macOS Intel と Windows ARM64 向けのネイティブの実装が
             // 無いので、この 2 つは別のことを言う。作者が手を打てるのは一方だけだから。
@@ -1415,7 +1660,6 @@ export const workspace = {
                 // サーバーにつながっていないプロジェクト。誰かがそうしない限り、どのプロジェクトもこれ。
                 // 1 行と 1 つのボタン。つなぐのは既定ではなく判断だから。
                 none: "サーバーにつながっていない",
-                connect: "サーバーにつなぐ",
                 // すでにサーバーを持つプロジェクトを、別のサーバーへ向け直す。「つなぐ」ではなく
                 // 「変更」。三点リーダーは、その場で実行せず別の場所を開くコントロールの印。
                 change: "サーバーを変更…",
@@ -1423,34 +1667,10 @@ export const workspace = {
                 // その手前にあるのは毎日押すもの。
                 more: "その他の操作",
                 picker: {
-                    title: "サーバーに接続",
-                    // サーバーを選んだ時点で訊く。このプロジェクトがそこで何になるかは、
-                    // そこに何があるかで決まる。
-                    reading: "このサーバーの内容を読んでいる",
-                    // このプロジェクトはすでにそのサーバーにある。判定はリポジトリ id で、
-                    // 両端で名前が変わっても残る唯一の身元。決めることはないので名前は提示するだけ。
-                    already: "このサーバーはすでにこのプロジェクトを {name} として持っている。",
-                    nameLabel: "サーバー上での名前",
-                    namePlaceholder: "my-game",
-                    nameHint: "英数字とピリオド・ハイフン・アンダースコア。",
-                    // どちらもサーバーの拒否を先に言うもの。片方は状態コードだけが返り、
-                    // もう片方は画面が閉じて発行が半分終わったあとに出る。
-                    nameInvalid: "サーバー上での名前に使えるのは英数字とピリオド・ハイフン・アンダースコア。",
-                    nameTaken: "このサーバーには同じ名前のプロジェクトがある。",
-                    // サーバーがこのプロジェクトを一度も見ていないときにボタンがすること。
-                    // 登録し、接続し、この端末の全バージョンを送る。
-                    createAndSend: "作成して送信",
-                    empty: "サーバーはまだ追加されていない",
                     // 一覧の最後の行。三点リーダーは別の場所を開くコントロールの既存の書き方で、
                     // これは設定を開いてこのダイアログを閉じる。
                     add: "サーバーを追加…",
-                    unknownServer: "このプロジェクトは {host} を使っているが、この端末にはまだ追加されていない",
                 },
-                // 入力欄は 1 つだけ。バックエンドは渡された URL の **オリジン** だけを保ち、
-                // リポジトリは自身の id で見分けるので、ほかに打つものが本当に無い。
-                save: "つなぐ",
-                cancel: "キャンセル",
-                disconnect: "切断",
                 // サーバーに届くまで最大 2 秒かかるので、自動では行わない。パネルは「未確認」で開き、
                 // これがその確認を頼む。
                 check: "サーバーを確認",
@@ -1487,26 +1707,6 @@ export const workspace = {
                 sync: "サーバーから取得",
                 syncing: "サーバーからバージョンを取得している…",
                 syncedNothing: "すでに最新",
-                publish: {
-                    publishing: "このプロジェクトをサーバーに置いている…",
-                    noToken: "このインストールはそのサーバーにプロジェクトの登録を依頼できない。トークンを使ってサーバーを追加し直すこと。",
-                    refused: "そのサーバーはここでサインインしているアカウントを拒否したため、プロジェクトは登録されなかった。",
-                    unreachable: "そのサーバーは応答しなかったため、プロジェクトは登録されなかった。",
-                    wrongRepository: "そのサーバーは別のプロジェクトを登録したため、何も送られなかった。",
-                    // その名前は別のプロジェクトが使っている。直せる道は名前を変えることだけなので、
-                    // それをそのまま書く。
-                    nameTaken: "そのサーバーには同じ名前の別のプロジェクトが既にある。別の名前を選ぶこと。",
-                    // 同じリポジトリが、以前に公開したときの名前でそのサーバーにある。運用者が
-                    // 「リポジトリ一つに名前は一つ」と決めた場合。作者が次にするのはその
-                    // プロジェクトへ接続することなので、名前を出す。
-                    alreadyPublished: "このプロジェクトはそのサーバーでは既に {name} という名前で、そのサーバーは一つのプロジェクトに一つの名前しか認めない。",
-                    unknown: "そのサーバーはプロジェクトを登録しなかった。",
-                    declined: "このプロジェクトはこのサーバーのサインインを使っていないため、プロジェクトは登録されなかった。",
-                    // 拒否ではない。このプロジェクトは以前そのサーバーに置かれていて（複製した
-                    // プロジェクトフォルダは同じリポジトリを持ち歩く）、そのときの名前で登録されている。
-                    // 作者が入力した名前とアドレスの名前が違うので、黙って済ませない。
-                    connectedAs: "このプロジェクトはそのサーバーでは既に {name} という名前で、その名前で接続した。この端末の版を上に置くには「送信」を使う。",
-                },
                 signIn: {
                     // プロジェクトを、この端末にアカウントの無いサーバーへ向けたときに出る。
                     required: "このサーバーへプロジェクトを接続するにはアカウントが要る。",
@@ -1559,6 +1759,7 @@ export const workspace = {
             recording: "新しいショートカットを押す…",
             reset: "既定に戻す",
             resetAll: "すべて既定に戻す",
+            resetAllConfirm: "{count} 件のカスタムショートカットを戻す",
             customized: "変更済み",
             conflict: "{name} にも割り当て済み",
             empty: "一致するショートカットがない",
@@ -1615,7 +1816,8 @@ export const workspace = {
                     selectAll: "すべて選択",
                     delete: "選択を削除",
                     rename: "名前を変更",
-                    escape: "メニューを閉じる／編集を抜ける",
+                    autoLayout: "オートレイアウトを追加",
+                    escape: "メニューを閉じる／編集を抜ける／親を選択",
                     alignLeft: "左揃え",
                     alignHorizontalCenter: "左右中央",
                     alignRight: "右揃え",
@@ -1633,6 +1835,21 @@ export const workspace = {
                     nudgeUpLarge: "上へ 10 px 移動",
                     nudgeDownLarge: "下へ 10 px 移動",
                     snapToGrid: "グリッドに吸着",
+                    bringForward: "前面へ",
+                    sendBackward: "背面へ",
+                    bringToFront: "最前面へ",
+                    sendToBack: "最背面へ",
+                    zoomIn: "拡大",
+                    zoomOut: "縮小",
+                    zoomActual: "100% に拡大縮小",
+                    zoomFit: "編集領域に合わせる",
+                    zoomSelection: "選択範囲に拡大縮小",
+                    toolSelect: "選択ツール",
+                    toolHand: "手のひらツール",
+                    selectChildren: "子を選択またはテキストを編集",
+                    selectParent: "親を選択",
+                    selectNextSibling: "次のレイヤーを選択",
+                    selectPreviousSibling: "前のレイヤーを選択",
                 },
                 blueprint: {
                     undo: "元に戻す",
@@ -1640,6 +1857,10 @@ export const workspace = {
                     copy: "ノードをコピー",
                     cut: "ノードを切り取り",
                     paste: "ノードを貼り付け",
+                    copyAsText: "ノードをテキストとしてコピー",
+                    duplicate: "選んだノードを複製",
+                    selectAll: "レイヤーのノードをすべて選択",
+                    deselect: "ノードの選択を解除",
                 },
                 // 検索パネル：置換を、それが変えたすべてのシーンで元に戻す・やり直す。
                 search: {
@@ -1705,6 +1926,8 @@ export const workspace = {
                 dragImageAsset: "画像アセットをキャンバスへドラッグ",
                 doubleClickOutlineItem: "アウトラインの要素をダブルクリック",
                 dragOutlineItem: "アウトラインの要素をドラッグ",
+                hoverElement: "レイヤーにホバー",
+                dragOutsideCorner: "角または辺の中点の外側をドラッグ",
                 clickNode: "ノードをクリック",
                 rightClickCanvas: "キャンバスを右クリック",
                 dragPinToCanvas: "ピンからキャンバスの空白へドラッグ",
@@ -1751,9 +1974,17 @@ export const workspace = {
                 uiEditor: {
                     selectInside: "コンテナ内の要素を選択",
                     editText: "テキストをその場で編集",
-                    discardText: "編集中のテキストを破棄",
+                    discardText: "テキストの編集を終了",
                     crop: "画像をトリミング",
                     suspendSnap: "スマートスナップを一時停止",
+                    selectDeepest: "最も深い要素を選択",
+                    selectLayer: "ポインター下のレイヤーを選択",
+                    dragCopy: "コピーをドラッグ",
+                    moveOnOneAxis: "1 軸に沿って移動",
+                    keepProportions: "縦横比を保ってサイズ変更",
+                    measureDistance: "レイヤーまでの距離を測る",
+                    rotate: "回転",
+                    rotateInSteps: "15° 刻みで回転",
                     dropImage: "画像要素を追加",
                     reorder: "順序を変更または別の要素へ移動",
                 },
@@ -1801,10 +2032,14 @@ export const workspace = {
             // タイトルバーの検索ピルのラベル（押すとパレットが検索モードで開く）。
             titleBarPlaceholder: "{name} 内を検索",
             building: "検索の索引を作っている…",
+            indexFailed: "検索の索引を作れなかった。結果が欠けている可能性がある",
             // 何も打つ前に出る。
             idle: "シーン、キャラクター、ストーリーの文、画面のテキスト、アセット、ブループリントを検索する",
             empty: "結果なし",
             more: "ほか {count} 件",
+            moreRefine: "ほか {count} 件は表示していない。検索を絞り込むと表示される",
+            replaceAllConfirm: "一致した {count} 件をすべて置き換えるか",
+            replaceAllConfirmDetail: "プロジェクト内の一致するテキストがすべて変わる。元に戻せる",
             // 絞り込みの条件。シーン内の検索バーと共通で、同じ問いが同じ意味になる。
             caseSensitive: "大文字小文字を区別",
             wholeWord: "単語全体に一致",
@@ -1871,6 +2106,17 @@ export const workspace = {
                 detail: "このウィンドウで開くと「{current}」は閉じる。未保存の変更は自動で保存される",
                 thisWindow: "このウィンドウで開く",
                 newWindow: "新規ウィンドウで開く",
+            },
+            // ランチャーが入口で止める最近のプロジェクト。ワークスペースには選択肢がないので、
+            // 行に理由を示し、対処はランチャーで行う
+            unavailable: {
+                folderMissing: "プロジェクトフォルダーは削除または移動された",
+                notAProject: "このフォルダーは NarraLeaf プロジェクトではなくなった",
+                signedOut: "{server} との接続を解除済み",
+                refused: "このプロジェクトを開けない",
+                detailFolderMissing: "プロジェクトフォルダーは削除または移動された。ランチャーで場所を指定し直すか、一覧から削除できる",
+                detailNotAProject: "このフォルダーは NarraLeaf プロジェクトではなくなった。ランチャーで場所を指定し直すか、一覧から削除できる",
+                detailSignedOut: "このマシンはプロジェクトの Team サーバーとの接続を解除済み。ランチャーで個人プロジェクトに変換するか削除できる",
             },
         },
         // `workspace.confirmBeforeClose` が有効なとき、ワークスペースを閉じる前に出るアプリ内の確認。

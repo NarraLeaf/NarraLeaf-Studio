@@ -29,20 +29,26 @@
  * The sixth is {@link TeamTransferHandler}, and it is here because a file is the one thing
  * a call cannot carry - see the note on `IPCEventType.teamTransfer`. It is also the only
  * one of the six that reads a path, so it has a second thing to check: a path it is given
- * must be inside the asset content store of the project this window has open - narrower than
- * the boundary every other file the window touches is held to, because the path is worked out
- * from what another machine said.
+ * must be inside the asset content store of the project this window has open, or be the
+ * transfer's own file in the folder a window carries whole files through - narrower than the
+ * boundary every other file the window touches is held to, because the path is worked out from
+ * what another machine said.
  */
+import { constants as fsConstants } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
 
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEvents, IPCEventType, RequestStatus } from "@shared/types/ipcEvents";
-import type { TeamCallOutcome, TeamConnection, TeamSubscribeOutcome } from "@shared/types/team";
+import type { TeamCallOutcome, TeamConnection, TeamStudioConfigOutcome, TeamSubscribeOutcome } from "@shared/types/team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
 import { WindowAppType } from "@shared/types/window";
 
+import type { TrustedBuildOutput } from "../../build/trustedBuildOutput";
+import { fileIsInAssetContent, fileIsOwnScratch, partial } from "../../team/transferBoundary";
 import { requireTeamReach, TeamReachRefusedError } from "../../team/teamWindowReach";
+import type { OpenBuildFile } from "../../team/uploadRequest";
 import { AppWindow } from "../appWindow";
 import { IPCHandler } from "./IPCHandler";
 
@@ -160,14 +166,16 @@ export class TeamUnsubscribeHandler extends IPCHandler<IPCEventType.teamUnsubscr
  * ⚠ **The path is checked here rather than trusted.** Every other file this window reaches
  * goes through a grant that holds it to the project it has open; this one does not, because
  * the reading and the writing happen in the main process. So a boundary is applied by hand,
- * and it is narrower than the project: a source or a destination outside the project's asset
- * content store is refused, and a window with no project - a launcher, a wizard - has no
- * store to be inside and is refused everything.
+ * and it is narrower than the project: a source or a destination that is neither in the project's
+ * asset content store nor the transfer's own scratch file is refused, and a window with no
+ * project - a launcher, a wizard - has neither and is refused everything.
  *
  * ⚠ **The store, not the project.** The destination of a collect is worked out from a message
  * another Studio sent, so "inside the project" let a peer put a file anywhere in it - over a
- * script, a puppet runtime the editor imports, or the repository's own config. Team only ever
- * moves asset payloads, and those live under `assets/content` and nowhere else.
+ * script, a puppet runtime the editor imports, or the repository's own config. An asset's payload
+ * lives under `assets/content`. Any other file that travels whole goes through a copy in the
+ * project's own state folder, named by the transfer alone, and the renderer puts it where it
+ * belongs through the writes it is always held to - see {@link fileIsOwnScratch}.
  *
  * And the server is held to the rule every other Team request is: bytes go to or come from a
  * server for a project that uses the sign-in held there. `status` names no server - it reads what
@@ -191,16 +199,22 @@ export class TeamTransferHandler extends IPCHandler<IPCEventType.teamTransfer> {
                 requireTeamReach(window, request.remoteOrigin, { op: "transfer" });
             }
             const named = fileNamedBy(request);
-            if (named !== null && !(await withinAssetContent(window, named))) {
+            if (
+                named !== null
+                && !(await withinAssetContent(window, named, request.action === "collect"))
+                && !(await isOwnScratch(window, request))
+            ) {
                 return {
                     ok: false,
                     problem: {
                         kind: "unavailable",
-                        detail: "that file is not an asset of the project this window has open",
+                        detail: "that file is not one this window may move for the project it has open",
                     },
                 } satisfies TeamTransferOutcome;
             }
-            return window.app.getTeamManager().transfer(request);
+            // With the project it was allowed for: the transfer asks again each time it goes back
+            // to the file, which is long after this answer. See `transferBoundary.ts`.
+            return window.app.getTeamManager().transfer(request, projectPathOf(window));
         });
     }
 }
@@ -217,57 +231,233 @@ export function fileNamedBy(request: TeamTransferRequest): string | null {
 }
 
 /**
- * Whether a path names a file below a project's asset content store (`assets/content`).
+ * Whether a file is in the asset content store of the project this window has open.
  *
- * ⚠ **Resolved on both sides before comparing, and compared at a separator.** `…/lantern-house`
- * must not read as inside `…/lantern`, and `…/content/../../scripts` must not read as inside the
- * store either - this is the only check standing between a window and a file the main process
- * would otherwise happily read or write on its behalf.
- *
- * ⚠ **And compared again through the links on disk.** A project is a folder somebody else may
- * have made, and a link inside it - the store itself, a shard directory, or the file - would take
- * the read or the write wherever it points while the path still spells the store. So the part of
- * each path that exists is resolved to where it really is before the second comparison; the part
- * that does not exist yet is created fresh by the transfer and cannot be a link.
- *
- * The store itself is not a file in it. Undefined for a window with no project: a launcher has no
- * store to be inside, so nothing is.
+ * For one that is `arriving`, the name its bytes are written under until all of them are there
+ * ({@link partial}) is held to the store as well. That name sits beside the destination, so it
+ * spells the store whenever the destination does - and a link left under it would take every byte
+ * that comes down, appended wherever it points, before anything compared a digest.
  */
-export async function fileIsInAssetContent(projectPath: string | undefined, file: string): Promise<boolean> {
-    if (projectPath === undefined || projectPath === "") {
-        return false;
-    }
-    const store = path.resolve(projectPath, "assets", "content");
-    if (!isStrictlyBelow(store, path.resolve(file))) {
-        return false;
-    }
-    const [realStore, realFile] = await Promise.all([realpathOfExisting(store), realpathOfExisting(file)]);
-    return isStrictlyBelow(realStore, realFile);
+async function withinAssetContent(window: AppWindow, file: string, arriving: boolean): Promise<boolean> {
+    const projectPath = projectPathOf(window);
+    return (await fileIsInAssetContent(projectPath, file))
+        && (!arriving || (await fileIsInAssetContent(projectPath, partial(file))));
 }
+
+async function isOwnScratch(window: AppWindow, request: TeamTransferRequest): Promise<boolean> {
+    return fileIsOwnScratch(projectPathOf(window), request);
+}
+
+/** The project a window has open, or undefined for one with none. */
+function projectPathOf(window: AppWindow): string | undefined {
+    return (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
+}
+
+// Where they were before `transferBoundary.ts`, for what reads them from here.
+export { fileIsInAssetContent, fileIsOwnScratch };
 
 function isStrictlyBelow(directory: string, file: string): boolean {
     return file.startsWith(directory.endsWith(path.sep) ? directory : directory + path.sep);
 }
 
-/** A path with its longest existing prefix replaced by where that prefix really is. */
-async function realpathOfExisting(target: string): Promise<string> {
-    let existing = path.resolve(target);
-    const rest: string[] = [];
-    for (;;) {
-        try {
-            return path.join(await fs.realpath(existing), ...rest);
-        } catch {
-            const parent = path.dirname(existing);
-            if (parent === existing) {
-                return path.resolve(target);
-            }
-            rest.unshift(path.basename(existing));
-            existing = parent;
-        }
+/**
+ * One account's avatar, as a `data:` URL.
+ *
+ * Asked of the same reach as a call: a workspace for the server its project uses the sign-in at,
+ * the launcher as the account. The path is the profile's `avatarUrl` and is held to the shape
+ * avatars are served under before anything is fetched - see `avatarRequest.ts`.
+ */
+export class TeamAvatarHandler extends IPCHandler<IPCEventType.teamAvatar> {
+    readonly name = IPCEventType.teamAvatar;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        { remoteOrigin, path: avatarPath }: IPCEvents[IPCEventType.teamAvatar]["data"],
+    ): Promise<RequestStatus<{ dataUrl: string | null }>> {
+        return this.tryUse(async () => {
+            requireTeamReach(window, remoteOrigin, { op: "avatar" });
+            return { dataUrl: await window.app.getTeamManager().avatar(remoteOrigin, avatarPath) };
+        });
     }
 }
 
-async function withinAssetContent(window: AppWindow, file: string): Promise<boolean> {
-    const props = window.getProps() as { projectPath?: string } | undefined;
-    return fileIsInAssetContent(props?.projectPath, file);
+/**
+ * Back the author's Studio settings up to a server, or read them back.
+ *
+ * Asked of Settings and the launcher only - the preferences are the author's, not a project's, so a
+ * workspace is not given this whatever its project answered. The main process carries the document
+ * and never reads it: the renderer composed it and checks what comes back.
+ */
+export class TeamStudioConfigHandler extends IPCHandler<IPCEventType.teamStudioConfig> {
+    readonly name = IPCEventType.teamStudioConfig;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        request: IPCEvents[IPCEventType.teamStudioConfig]["data"],
+    ): Promise<RequestStatus<TeamStudioConfigOutcome>> {
+        return this.tryUse(async () => {
+            requireTeamReach(window, request.remoteOrigin, { op: "studioConfig" });
+            if (request.action === "upload" && typeof request.content !== "string") {
+                throw new Error("a settings backup carries its document as text");
+            }
+            return await window.app.getTeamManager().studioConfig(request);
+        });
+    }
+}
+
+/**
+ * The file to read for an artifact a window named, or null when the project's last build produced
+ * no such file.
+ *
+ * ⚠ **The only paths a window may have read off its disk and sent.** `output` is the main process's
+ * own record of the last build it ran for the project (`GameBuildManager.lastBuildOutput`) - never
+ * the report beside the project, which the project's window can rewrite and a file arriving from a
+ * server can replace. A path is sent only when all of these hold:
+ *
+ *   - it is one of the artifacts that record lists, resolved on both sides;
+ *   - where it really is, links followed, lies inside where the recorded output folder really is -
+ *     an output folder may sit inside the project, and a link planted at an artifact's name would
+ *     otherwise send whatever it points at;
+ *   - it is a regular file now. A folder (an unpacked app) is not sent: a server keeps one file per
+ *     build.
+ *
+ * What comes back is the resolved location. ⚠ It is a name, and a name is good only for the moment
+ * it was looked at: nothing is read by it. {@link openLastBuildArtifact} is what reads.
+ */
+export async function lastBuildArtifactFile(
+    output: TrustedBuildOutput | null,
+    file: string,
+): Promise<string | null> {
+    if (output === null || !output.outputDir || output.artifacts.length === 0) return null;
+    if (typeof file !== "string" || file === "") return null;
+    const wanted = path.resolve(file);
+    if (!output.artifacts.some((each) => path.resolve(each) === wanted)) return null;
+    try {
+        const [realOutput, realFile] = await Promise.all([fs.realpath(output.outputDir), fs.realpath(wanted)]);
+        if (!isStrictlyBelow(realOutput, realFile)) return null;
+        return (await fs.stat(realFile)).isFile() ? realFile : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * For reading and nothing else. Where the platform has them: a link at the name is not followed,
+ * and something that is not a file - a pipe put there to be waited on - does not hold the open up.
+ */
+const OPEN_ARTIFACT = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+
+/**
+ * An artifact a window named, opened once and held, or null when it is not a file the project's
+ * last build produced.
+ *
+ * ⚠ **Opened once, and everything after goes by the handle.** The output folder may sit inside the
+ * project, where the project's own window can write, so the file at an artifact's name can be
+ * exchanged for a link between any two looks at that name. Checking the name and then reading the
+ * name would send whatever the link pointed at. So the name is checked, the file is opened, and
+ * then - with the file held, where nothing done to the name can change what is held - it is proved
+ * to be the one that was checked:
+ *
+ *   - what is held is a regular file;
+ *   - the name still answers {@link lastBuildArtifactFile} with the same location;
+ *   - the file at that location, the link itself rather than what it leads to, is the held one:
+ *     same device, same file number. Compared as whole numbers, because a file number on Windows
+ *     does not fit the kind JavaScript rounds.
+ *
+ * Any of them failing closes the file and answers null. The caller reads through the handle, never
+ * through the name again, and closes it.
+ */
+export async function openLastBuildArtifact(
+    output: TrustedBuildOutput | null,
+    file: string,
+): Promise<OpenBuildFile | null> {
+    const checked = await lastBuildArtifactFile(output, file);
+    if (checked === null) return null;
+    let handle: FileHandle;
+    try {
+        handle = await fs.open(checked, OPEN_ARTIFACT);
+    } catch {
+        return null;
+    }
+    try {
+        const held = await handle.stat({ bigint: true });
+        if (held.isFile() && (await lastBuildArtifactFile(output, file)) === checked) {
+            const named = await fs.lstat(checked, { bigint: true });
+            if (named.isFile() && named.dev === held.dev && named.ino === held.ino) {
+                return { handle, fileName: path.basename(checked) };
+            }
+        }
+    } catch {
+        // Whatever could not be read could not be proved either: refused below.
+    }
+    await handle.close().catch(() => undefined);
+    return null;
+}
+
+/**
+ * Put one artifact of the project's last build on its server, as a playable build.
+ *
+ * Reached like a transfer - a workspace for a project that uses the sign-in at that server - and the
+ * file is held to {@link openLastBuildArtifact} before a byte is read: opened here, once, and read
+ * through that handle. How far it has got goes back to the window that asked, a few times a second.
+ */
+export class TeamUploadBuildHandler extends IPCHandler<IPCEventType.teamUploadBuild> {
+    readonly name = IPCEventType.teamUploadBuild;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        data: IPCEvents[IPCEventType.teamUploadBuild]["data"],
+    ): Promise<RequestStatus<IPCEvents[IPCEventType.teamUploadBuild]["response"]>> {
+        return this.tryUse(async () => {
+            requireTeamReach(window, data.remoteOrigin, { op: "upload" });
+            const projectPath = (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
+            if (projectPath === undefined || projectPath === "") throw new Error("This window has no project.");
+            const output = await window.app.getGameBuildManager().lastBuildOutput(projectPath);
+            const artifact = await openLastBuildArtifact(output, data.artifact);
+            if (artifact === null) {
+                throw new Error("Only a file the project's last build produced can be uploaded.");
+            }
+            try {
+                const outcome = await window.app.getTeamManager().uploadBuild(
+                    data.remoteOrigin,
+                    data.projectId,
+                    artifact,
+                    {
+                        name: data.name,
+                        ...(data.note === undefined ? {} : { note: data.note }),
+                        ...(data.platform === undefined ? {} : { platform: data.platform }),
+                        ...(data.revision === undefined ? {} : { revision: data.revision }),
+                        ...(data.latest === undefined ? {} : { latest: data.latest }),
+                    },
+                    (sent, total) => window.sendIpcEvent(IPCEventType.teamUploadProgress, { artifact: data.artifact, sent, total }),
+                );
+                if (!outcome.ok) throw new Error(outcome.message);
+                return { build: outcome.value };
+            } finally {
+                // Opened here, so closed here, whatever the upload came to.
+                await artifact.handle.close().catch(() => undefined);
+            }
+        });
+    }
+}
+
+/** Put one picture beside the project's comments. Reached like a transfer; the picture is checked by its type and size. */
+export class TeamUploadAttachmentHandler extends IPCHandler<IPCEventType.teamUploadAttachment> {
+    readonly name = IPCEventType.teamUploadAttachment;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        data: IPCEvents[IPCEventType.teamUploadAttachment]["data"],
+    ): Promise<RequestStatus<IPCEvents[IPCEventType.teamUploadAttachment]["response"]>> {
+        return this.tryUse(async () => {
+            requireTeamReach(window, data.remoteOrigin, { op: "upload" });
+            const outcome = await window.app.getTeamManager().uploadAttachment(data.remoteOrigin, data.projectId, data.dataUrl);
+            if (!outcome.ok) throw new Error(outcome.message);
+            return outcome.value;
+        });
+    }
 }

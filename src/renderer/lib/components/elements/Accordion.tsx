@@ -120,26 +120,27 @@ export function Accordion({
     // Keyboard navigation (scoped to this accordion only; never steal keys from other panels or editable fields)
     useEffect(() => {
         if (!isActive || !containerRef.current) return;
+        const view = containerRef.current.ownerDocument.defaultView;
 
         const handleKeyDown = (e: KeyboardEvent) => {
             const root = containerRef.current;
             if (!root) return;
 
-            const raw = e.target;
-            const el =
-                raw instanceof Element ? raw : raw instanceof Node ? (raw.parentElement as Element | null) : null;
+            const raw = e.target as Node | null;
+            const el = raw?.nodeType === 1 ? raw as Element : raw?.parentElement ?? null;
             if (!el || !root.contains(el)) return;
 
             // Nested accordion: let the innermost accordion instance handle the event
             const nearestRoot = el.closest("[data-accordion-root]");
             if (nearestRoot !== root) return;
 
-            if (el.closest("input, textarea, select, [contenteditable='true']")) return;
+            if (!el.closest("[data-accordion-trigger]")) return;
 
-            const items = root.querySelectorAll("[data-accordion-item]");
-            if (!items || items.length === 0) return;
+            const items = Array.from(root.querySelectorAll("[data-accordion-item]"))
+                .filter(item => item.closest("[data-accordion-root]") === root);
+            if (items.length === 0) return;
 
-            const itemIds = Array.from(items).map(item => item.getAttribute("data-accordion-item")!);
+            const itemIds = items.map(item => item.getAttribute("data-accordion-item")!);
             const currentIndex = focusedItemId ? itemIds.indexOf(focusedItemId) : -1;
 
             switch (e.key) {
@@ -167,8 +168,8 @@ export function Accordion({
             }
         };
 
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
+        view?.addEventListener("keydown", handleKeyDown);
+        return () => view?.removeEventListener("keydown", handleKeyDown);
     }, [isActive, focusedItemId, openItems, multiple]);
 
     return (
@@ -211,6 +212,14 @@ export interface AccordionItemProps {
     icon?: ReactNode;
     /** Additional actions/content to show after the title */
     actions?: ReactNode;
+    /**
+     * Whether the actions wait for the pointer to reach the header (the default) or are always drawn.
+     *
+     * Hover suits a command that is a shortcut for something the row also does another way. A
+     * section whose actions are its only way in - the asset library's Import - must stay visible,
+     * or the author never learns the command is there.
+     */
+    actionsAlwaysVisible?: boolean;
     /** Disable this item */
     disabled?: boolean;
     /** Whether this item can receive focus */
@@ -243,6 +252,7 @@ export function AccordionItem({
     children,
     icon,
     actions,
+    actionsAlwaysVisible = false,
     disabled = false,
     focusable = true,
     className = "",
@@ -398,7 +408,11 @@ export function AccordionItem({
                     )}
                 >
                     <button
+                        data-accordion-trigger=""
                         onClick={handleClick}
+                        onFocus={() => {
+                            if (focusable) setFocusedItem(id);
+                        }}
                         onMouseEnter={handleMouseEnter}
                         disabled={disabled}
                         className={cn(
@@ -430,12 +444,18 @@ export function AccordionItem({
                         {icon && <span className="w-4 h-4 flex-shrink-0">{icon}</span>}
 
                         {/* Title */}
-                        <span className="flex-1 text-sm text-fg-muted">{title}</span>
+                        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{title}</span>
                     </button>
 
                     {/* Actions */}
                     {actions && (
-                        <div className="flex items-center gap-1 pr-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200" onClick={(e) => e.stopPropagation()}>
+                        <div
+                            className={cn(
+                                "flex items-center gap-1 pr-3",
+                                !actionsAlwaysVisible && "opacity-0 group-hover:opacity-100 transition-opacity duration-200",
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                        >
                             {actions}
                         </div>
                     )}

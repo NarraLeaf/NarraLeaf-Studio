@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createGestureDeadzone, GESTURE_DEADZONE_PX } from "./gestureDeadzone";
 import type {
     OnDrag,
     OnDragEnd,
@@ -454,6 +455,14 @@ export function useImageCropMoveableHandlers(config: ImageCropHandlersConfig) {
             }
             event.preventDefault();
             event.stopPropagation();
+            // A press that wobbles a pixel or two is a click, not a drag: without this, a click on
+            // the picture rewrote its fill from cover to crop and left an undo step behind.
+            if (
+                lastDragRef.current === null &&
+                Math.hypot(event.clientX - dragState.startClientX, event.clientY - dragState.startClientY) < GESTURE_DEADZONE_PX
+            ) {
+                return;
+            }
             const delta = clientDeltaToContainerDelta(
                 runtime.container,
                 event.clientX - dragState.startClientX,
@@ -488,15 +497,18 @@ export function useImageCropMoveableHandlers(config: ImageCropHandlersConfig) {
             endNativeDrag(event, false);
         };
 
-        window.addEventListener("pointermove", handlePointerMove, true);
-        window.addEventListener("pointerup", handlePointerUp, true);
-        window.addEventListener("pointercancel", handlePointerCancel, true);
+        // The window the crop is drawn in: a detached editor's canvas is a second document, and the
+        // pointer that keeps dragging over there never reaches this realm's bare `window`.
+        const view = container?.ownerDocument.defaultView ?? window;
+        view.addEventListener("pointermove", handlePointerMove, true);
+        view.addEventListener("pointerup", handlePointerUp, true);
+        view.addEventListener("pointercancel", handlePointerCancel, true);
         return () => {
-            window.removeEventListener("pointermove", handlePointerMove, true);
-            window.removeEventListener("pointerup", handlePointerUp, true);
-            window.removeEventListener("pointercancel", handlePointerCancel, true);
+            view.removeEventListener("pointermove", handlePointerMove, true);
+            view.removeEventListener("pointerup", handlePointerUp, true);
+            view.removeEventListener("pointercancel", handlePointerCancel, true);
         };
-    }, [endNativeDrag]);
+    }, [container, endNativeDrag]);
 
     useEffect(() => {
         if (!container || !imageTarget || !elementId) {
@@ -541,8 +553,10 @@ export function useImageCropMoveableHandlers(config: ImageCropHandlersConfig) {
 
     // ── Drag ─────────────────────────────────────────────────────────────
 
+    const moveableDeadzone = useRef(createGestureDeadzone());
     const handleDragStart = useCallback(
         (event: OnDragStart) => {
+            moveableDeadzone.current.begin(event.clientX, event.clientY);
             if (!imageTarget) {
                 return;
             }
@@ -560,7 +574,7 @@ export function useImageCropMoveableHandlers(config: ImageCropHandlersConfig) {
     );
 
     const handleDrag = useCallback((event: OnDrag) => {
-        if (!event.target) {
+        if (!event.target || !moveableDeadzone.current.update(event.clientX, event.clientY)) {
             return;
         }
         lastDragRef.current = {

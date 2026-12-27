@@ -1,0 +1,210 @@
+import type { LocaleNamespace } from "../types";
+
+export const motion = {
+    storyMotion: "故事動效",
+    previewKind: {
+        character: "角色",
+        text: "文字",
+        layer: "圖層",
+        camera: "鏡頭",
+        image: "圖片"
+    },
+    editMotion: "編輯動效",
+    clearMotion: "清除動效",
+    fallbackLabel: "動效",
+    searchStoryMotions: "搜尋故事動效",
+    property: "屬性",
+    targetKind: {
+        image: "圖像",
+        character: "角色",
+        text: "文字",
+        layer: "圖層",
+        camera: "鏡頭"
+    },
+    propertyLabel: {
+        position: "位置",
+        scaleX: "X 縮放",
+        scaleY: "Y 縮放",
+        zoom: "縮放",
+        rotation: "旋轉",
+        opacity: "不透明度",
+        fontColor: "字型顏色",
+        maskImage: "遮罩圖片",
+        maskSize: "遮罩尺寸",
+        maskPosition: "遮罩位置",
+        maskRepeat: "遮罩重複",
+        maskMode: "遮罩模式",
+        clipPath: "裁切路徑",
+        filter: "濾鏡",
+        backdropFilter: "背景濾鏡",
+        mixBlendMode: "混合模式"
+    },
+    easingOption: {
+        linear: "線性",
+        easeIn: "緩入",
+        easeOut: "緩出",
+        easeInOut: "緩入緩出",
+        circIn: "圓弧緩入",
+        circOut: "圓弧緩出",
+        circInOut: "圓弧緩入緩出",
+        backIn: "回彈緩入",
+        backOut: "回彈緩出",
+        backInOut: "回彈緩入緩出",
+        anticipate: "預備"
+    },
+    presetCategory: {
+        entrance: "登場",
+        exit: "退場",
+        emphasis: "強調",
+        idle: "待機",
+        reaction: "反應",
+        grade: "調色",
+        camera: "鏡頭"
+    },
+    preset: {
+        fadeInSlide: "淡入滑進",
+        centerPop: "彈出登場",
+        slideInLeft: "從左滑入",
+        slideInRight: "從右滑入",
+        dropIn: "落下登場",
+        spinIn: "旋轉登場",
+        fadeOutSlide: "淡出滑走",
+        shrinkOut: "縮小消失",
+        flash: "閃爍",
+        pulse: "脈動",
+        heartbeat: "心跳",
+        jump: "跳躍",
+        zoomPunch: "變焦衝擊",
+        breathe: "呼吸",
+        float: "漂浮",
+        sway: "輕搖",
+        shake: "搖晃",
+        impactShake: "劇烈震動",
+        nod: "點頭",
+        headShake: "搖頭",
+        recoil: "上一頁",
+        dizzy: "眩暈",
+        lookAround: "左右張望",
+        fallOver: "倒下",
+        faintOut: "昏迷",
+        hangover: "宿醉",
+        flashback: "回憶湧入",
+        cameraShake: "震動",
+        cameraImpact: "衝擊",
+        cameraPushIn: "推近",
+        cameraPullBack: "拉遠",
+        cameraPanSweep: "橫搖",
+        cameraDutchTilt: "荷蘭角",
+        cameraZoomPunch: "變焦衝擊",
+        cameraDriftIn: "緩慢漂移",
+        cameraQuake: "地動"
+    },
+    blankMotionName: "動效",
+    selector: {
+        loadingPreview: "正在載入預覽…",
+        tab: {
+            project: "專案",
+            presets: "預設"
+        }
+    },
+    field: {
+        motionAsset: "動效",
+        choosePlaceholder: "選擇動效…"
+    },
+    library: {
+        searchPlaceholder: "搜尋動效",
+        targetKind: "物件",
+        allKinds: "全部物件",
+        newMotion: "新建動效",
+        blankMotion: "空白動效",
+        noMatches: "沒有相符的動效",
+        unreadable: "無法讀取",
+        repeats: {
+            other: "重複 {count} 次"
+        },
+        inUseTip: "目前行使用此動效",
+        copyName: "{name} 副本",
+        deleteOne: "刪除動效“{name}”",
+        deleteMany: "刪除 {count} 個動效",
+        deleteDetail: "該動效會被移除，相關編輯器會被關閉",
+        useOnRow: "用於目前行",
+        useOnRowTip: "將選取的動效用於故事編輯器中的目前行",
+        useOnRowNeedsOne: "選取一個動效",
+        useOnRowWrongKind: "目前行需要{kind}動效",
+        useOnRowAlready: "目前行已在使用此動效",
+        selected: {
+            other: "已選 {count} 個"
+        },
+        count: {
+            other: "{count} 個動效"
+        }
+    },
+    inspector: {
+        target: "物件",
+        duration: "時長",
+        properties: "屬性",
+        noProperties: "無",
+        listSeparator: "、",
+        playback: "播放",
+        repeat: "重複次數",
+        repeatDelaySeconds: "重複間隔（秒）",
+        previewImages: "預覽圖片",
+        previewImagesTip: "只在編輯器的預覽中顯示，遊戲中移動的是該行指定的物件",
+        previewTarget: "物件",
+        previewBackground: "背景"
+    },
+    editor: {
+        loading: "正在載入動效…",
+        assetDeleted: "該動效已被刪除",
+        play: "播放",
+        pause: "暫停",
+        toStart: "回到開頭",
+        previousFrame: "上一影格",
+        nextFrame: "下一影格",
+        loop: "迴圈",
+        stageZoom: "舞台縮放",
+        zoomFit: "最適視窗",
+        resizeTimeline: "調整時間軸高度",
+        frame: "第 {frame} / {total} 影格",
+        keyframesSelected: "{count} 個關鍵影格",
+        addProperty: "新增屬性",
+        addKeyframeAtPlayhead: "在播放頭處新增關鍵影格",
+        addKeyframeHere: "在此處新增關鍵影格",
+        addKeyframeAria: "在播放頭處新增 {property} 關鍵影格",
+        removeKeyframeAria: "刪除播放頭處的 {property} 關鍵影格",
+        previousKeyframe: "上一個關鍵影格",
+        nextKeyframe: "下一個關鍵影格",
+        selectTrackKeyframes: "選取此軌道的關鍵影格",
+        deleteTrack: "刪除軌道"
+    },
+    keyframe: {
+        loading: "正在載入關鍵影格…",
+        keyframeActions: "關鍵影格操作",
+        motionLabel: "動效",
+        time: "時間",
+        timeSeconds: "時間（秒）",
+        easing: "緩動",
+        easingDefault: "預設",
+        easingCustom: "自訂",
+        value: "值",
+        xAlign: "X 對齊",
+        yAlign: "Y 對齊",
+        xOffset: "X 偏移",
+        yOffset: "Y 偏移",
+        deleteKeyframe: "刪除關鍵影格"
+    },
+    picker: {
+        change: "更換",
+        choose: "選擇",
+        noMotionBound: "此動作未綁定動效",
+        noMatches: "沒有相符的故事動效",
+        previewKind: "預覽：{kind}"
+    },
+    preview: {
+        stageLabel: "舞台預覽",
+        dragZoom: "拖曳以縮放",
+        dragScaleX: "拖曳以橫向縮放",
+        dragScaleY: "拖曳以縱向縮放",
+        dragRotate: "拖曳以旋轉"
+    }
+} satisfies LocaleNamespace<"motion">;

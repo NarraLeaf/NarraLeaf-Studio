@@ -1,6 +1,7 @@
 import { SOURCE_LOCALE, type TranslationKey } from "@shared/i18n";
 import { commandI18nStore, translateCommand } from "@/lib/i18n";
 import { findParam, paramHintKey, type StoryCommandDef, type StoryCommandParam } from "../storyCommandGrammar";
+import { customParamNameOfHint } from "./customCommandState";
 
 /**
  * The localized spelling of a parameter key: the "translated name → param" table that lets an author
@@ -13,8 +14,9 @@ import { findParam, paramHintKey, type StoryCommandDef, type StoryCommandParam }
  * names, one of them unusable.
  *
  * Derived, never authored: the label comes from `story.paramHint.<key>`, exactly the key the ghost,
- * the candidate menu and the manual read. A translation edit moves all four together and no alias
- * list can go stale.
+ * the candidate menu and the manual read. A translation edit moves all four together. The one thing
+ * a rename leaves behind is the old word, which `story.paramHintAlias.<key>` keeps accepting without
+ * ever offering it.
  *
  * **Additive, never a shadow.** An entry is dropped when its folded label is blank, echoes its key
  * (missing translation — `translate` returns the key on a miss), contains whitespace (a multi-word
@@ -32,6 +34,11 @@ type LocalizedParamCache = {
     locale: string;
     byDef: Map<StoryCommandDef, ReadonlyMap<string, StoryCommandParam>>;
 };
+
+/** The slots some locale has renamed: the keys of `story.paramHintAlias`. */
+const RENAMED_HINTS: ReadonlySet<string> = new Set([
+    "defaultValue", "duration", "rumbleDuration", "fade", "hold", "holdDuration", "delay", "storyMotion",
+]);
 
 let cache: LocalizedParamCache | null = null;
 commandI18nStore.subscribe(() => {
@@ -54,6 +61,10 @@ function buildMap(def: StoryCommandDef): ReadonlyMap<string, StoryCommandParam> 
     const canonical = canonicalKeys(def);
     const map = new Map<string, StoryCommandParam>();
     for (const param of def.params) {
+        // A custom parameter's name is already the author's own word; there is nothing to translate.
+        if (customParamNameOfHint(paramHintKey(param)) !== null) {
+            continue;
+        }
         const key = `story.paramHint.${paramHintKey(param)}` as TranslationKey;
         const raw = translateCommand(key);
         const label = raw.trim().toLowerCase();
@@ -61,6 +72,19 @@ function buildMap(def: StoryCommandDef): ReadonlyMap<string, StoryCommandParam> 
             continue;
         }
         map.set(label, param);
+    }
+    // The words these slots used to go by, after every label, so a word the command now says for
+    // another slot stays that slot's.
+    for (const param of def.params) {
+        const hint = paramHintKey(param);
+        if (!RENAMED_HINTS.has(hint)) {
+            continue;
+        }
+        for (const alias of translateCommand(`story.paramHintAlias.${hint}` as TranslationKey).toLowerCase().split(/\s+/)) {
+            if (alias && !canonical.has(alias) && !map.has(alias)) {
+                map.set(alias, param);
+            }
+        }
     }
     return map;
 }
@@ -107,7 +131,7 @@ export function localizedParamKey(def: StoryCommandDef, param: StoryCommandParam
     // ("Position", "Seconds") is a DESCRIPTION of the slot, not a second name for it, and it only
     // doubles as a name in a locale that has no other word to offer. Inserting `Seconds=1` for an
     // English author would be replacing their key with its own caption.
-    if (commandI18nStore.getLocale() === SOURCE_LOCALE) {
+    if (commandI18nStore.getLocale() === SOURCE_LOCALE || customParamNameOfHint(paramHintKey(param)) !== null) {
         return param.name;
     }
     const key = `story.paramHint.${paramHintKey(param)}` as TranslationKey;

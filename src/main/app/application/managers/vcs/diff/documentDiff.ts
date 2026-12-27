@@ -409,6 +409,38 @@ export function diffDocumentBytes(request: DocumentDiffRequest, options: Documen
     return opaqueDiff(base, head, limit);
 }
 
+/**
+ * Whether two versions of a document differ only in what Studio stamps for itself.
+ *
+ * Both comparisons leave such a document out, and the list of uncommitted changes does the same
+ * (`stampOnlyChanges.ts`), so the two agree about how many things the author changed. The answer is
+ * the format's to give - see `DocumentSpec.sameToAuthor` - and false whenever it cannot be given: no
+ * spec, a side missing, or bytes the spec will not read, which is a document worth showing.
+ */
+export function differsInStampsOnly(
+    path: string,
+    base: Buffer | null | undefined,
+    head: Buffer | null | undefined,
+    spec: AnyDocumentSpec | undefined = specForDocumentPath(path),
+): boolean {
+    if (!spec?.sameToAuthor || !base || !head || base.equals(head)) {
+        return false;
+    }
+    if (base.length > DIFF_PARSE_BYTE_CEILING || head.length > DIFF_PARSE_BYTE_CEILING) {
+        return false;
+    }
+    const parsedBase = tryParse(spec, path, base);
+    const parsedHead = tryParse(spec, path, head);
+    if (!parsedBase.ok || !parsedHead.ok) {
+        return false;
+    }
+    try {
+        return spec.sameToAuthor(parsedBase.document, parsedHead.document);
+    } catch {
+        return false;
+    }
+}
+
 /** One side of a set comparison: the bytes of every file of the set that side holds. */
 export interface DocumentSetSide {
     /** Keyed by repository-relative path. Absent paths are files that side does not have. */

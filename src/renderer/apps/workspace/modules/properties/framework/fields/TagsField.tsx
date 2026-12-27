@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, memo } from "react";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 import { FieldLabelRow } from "./FieldLabelRow";
 import { X, Plus } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
@@ -25,6 +26,7 @@ function TagsFieldInner<TData>({ field, data, onSaving }: TagsFieldProps<TData>)
     const inputRef = useRef<HTMLInputElement>(null);
     const dataRef = useRef(data);
     dataRef.current = data;
+    const reportFailure = useFieldSaveFailure();
 
     // Sync when external tags change
     useEffect(() => {
@@ -67,12 +69,12 @@ function TagsFieldInner<TData>({ field, data, onSaving }: TagsFieldProps<TData>)
             setLocalTags(field.getValue(dataRef.current));
             setNewTag("");
         } catch (err) {
-            console.error(`Failed to add tag ${field.id}:`, err);
+            reportFailure(field.id, err);
         } finally {
             setIsSaving(false);
             onSaving(false);
         }
-    }, [field.id, field.addTag, field.getValue, field.rejectTag, localTags, newTag, onSaving]);
+    }, [field.id, field.addTag, field.getValue, field.rejectTag, localTags, newTag, onSaving, reportFailure]);
 
     const handleRemoveTag = useCallback(
         async (tag: string) => {
@@ -82,13 +84,13 @@ function TagsFieldInner<TData>({ field, data, onSaving }: TagsFieldProps<TData>)
                 await field.removeTag(dataRef.current, tag);
                 setLocalTags(field.getValue(dataRef.current));
             } catch (err) {
-                console.error(`Failed to remove tag ${field.id}:`, err);
+                reportFailure(field.id, err);
             } finally {
                 setIsSaving(false);
                 onSaving(false);
             }
         },
-        [field.id, field.removeTag, field.getValue, onSaving]
+        [field.id, field.removeTag, field.getValue, onSaving, reportFailure]
     );
 
     const isDisabled = field.disabled || isSaving;
@@ -169,7 +171,7 @@ function TagsFieldInner<TData>({ field, data, onSaving }: TagsFieldProps<TData>)
                 </div>
             )}
             {field.helpText && (
-                <p className="mt-1 text-xs text-fg-subtle">{field.helpText}</p>
+                <p className="mt-1 text-2xs text-fg-subtle">{field.helpText}</p>
             )}
         </div>
     );

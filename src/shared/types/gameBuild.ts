@@ -1,4 +1,5 @@
 import { legacyAsciiName, sanitizeProjectFileName } from "@shared/utils/nlproj";
+import { playerExportFileName } from "@shared/player/playerPackage";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
 
 /**
@@ -6,8 +7,11 @@ import type { StudioTaskProgress } from "@shared/types/studioTask";
  * preload bridge and workspace renderer.
  */
 
-/** Platforms a project can be packaged for. */
-export type GameBuildPlatform = "windows" | "macos" | "linux" | "web" | "android" | "ios";
+/**
+ * Platforms a project can be packaged for. "player" is the multi-game launcher: it compiles the
+ * same static site as "web" and wraps it in a `.nlgame` container instead of a folder or zip.
+ */
+export type GameBuildPlatform = "windows" | "macos" | "linux" | "web" | "player" | "android" | "ios";
 
 /**
  * Mobile platforms repack a prebuilt WebView shell template (pure TS, offline);
@@ -17,17 +21,18 @@ export type GameBuildMobilePlatform = "android" | "ios";
 
 /**
  * Desktop platforms package an Electron shell through electron-builder; the
- * "web" platform emits a static site and the mobile platforms repack a shell
- * template - neither touches the packager.
+ * "web" and "player" platforms emit a compiled site and the mobile platforms
+ * repack a shell template - none of them touches the packager.
  */
-export type GameBuildDesktopPlatform = Exclude<GameBuildPlatform, "web" | GameBuildMobilePlatform>;
+export type GameBuildDesktopPlatform = Exclude<GameBuildPlatform, "web" | "player" | GameBuildMobilePlatform>;
 
 /**
  * Distribution formats. "dir" is the unpacked folder (fast local check; for
- * web it is the deployable site folder), "zip" a portable archive,
- * "apk"/"aab"/"ipa" the mobile packages; the rest are per-platform installers.
+ * web it is the deployable site folder), "zip" a portable archive, "nlgame" the
+ * single-file package NarraLeaf Player installs, "apk"/"aab"/"ipa" the mobile
+ * packages; the rest are per-platform installers.
  */
-export type GameBuildFormat = "dir" | "zip" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa";
+export type GameBuildFormat = "dir" | "zip" | "nlgame" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa";
 
 /**
  * The packages a mobile platform emits. Android has two, and they are formats
@@ -206,6 +211,9 @@ export type BuildPreflightCode =
     | "version-invalid"
     | "version-missing"
     | "identifier-missing"
+    // Neither a publisher id nor an author: every such game shares one publisher in NarraLeaf Player,
+    // where two with the same identifier replace each other.
+    | "player-publisher-missing"
     /**
      * The project's build variants are on disk but could not be read, so nothing here knows which
      * identity this build would carry. The build itself refuses the same file, so this is an error
@@ -251,6 +259,8 @@ export type BuildPreflightCode =
     | "sidecar-target-missing"
     | "sidecar-crossbuild-exec-bit"
     | "web-unprotected"
+    /** Asset protection is on and the build has a Player target, which carries the same site. */
+    | "player-unprotected"
     /**
      * Asset protection is on and the build has an Android or iOS target. The mobile packages carry
      * the same site the web export does; their container is a packaging format whose key ships
@@ -287,6 +297,7 @@ export type BuildPreflightCode =
     | "unsigned"
     | "unsigned-android"
     | "unsigned-ios"
+    | "unsigned-player"
     // The project names a credential this machine does not hold - the expected
     // shape when a version-controlled project is opened somewhere else, since
     // the key material never travels with it.
@@ -496,11 +507,14 @@ export type GameBuildRunKind = "build" | "patch";
  * What the last run of this project's pipeline came to, kept on disk beside the build's own staging
  * directory.
  *
- * Written by the pipeline rather than assembled by whichever window happened to be watching, and
- * for two reasons. A report an author opens the morning after describes a run no session is holding
- * any more, so something has to have written it down. And the output directory in it is the one the
- * "show in the file manager" action reveals - a path the pipeline recorded, never one a window
- * handed over.
+ * Written by the pipeline rather than assembled by whichever window happened to be watching: a
+ * report an author opens the morning after describes a run no session is holding any more, so
+ * something has to have written it down.
+ *
+ * It is a report and nothing else. The file sits inside the project, where the project's own window
+ * may write and a file arriving from a server can land, so no path in it is opened or uploaded on
+ * its word: "show in the file manager" and "upload this build" go by the main process's own record
+ * of the run (`trustedBuildOutput.ts`), which names the same folder and files for an honest build.
  */
 export type LastGameBuildRun = {
     kind: GameBuildRunKind;
@@ -579,6 +593,14 @@ export type GameBuildStateSnapshot = {
      */
     variant?: string;
     /**
+     * The version control checkpoint this run recorded before it started, when it recorded one.
+     *
+     * The main process records it, so the window has no other way to hear that the project now
+     * stands on a new version - and everything in it that states the version (the status bar, the
+     * version rail) went on naming the old one until the project was reopened.
+     */
+    recordedRevision?: string;
+    /**
      * What this build carried out of the asset library, and what it left behind.
      *
      * Absent until a build has narrowed one, which is every packaging build and no preview. Where a
@@ -603,6 +625,7 @@ export const GAME_BUILD_FORMATS_BY_PLATFORM: Record<GameBuildPlatform, GameBuild
     macos: ["zip", "dmg", "dir"],
     linux: ["zip", "appimage", "dir"],
     web: ["zip", "dir"],
+    player: ["nlgame"],
     android: ["apk", "aab"],
     ios: ["ipa"],
 };
@@ -619,6 +642,11 @@ export function isDesktopBuildPlatform(platform: GameBuildPlatform): platform is
 
 export function isMobileBuildPlatform(platform: GameBuildPlatform): platform is GameBuildMobilePlatform {
     return platform === "android" || platform === "ios";
+}
+
+/** The multi-game launcher's package target: a compiled site in a `.nlgame` container. */
+export function isPlayerBuildPlatform(platform: GameBuildPlatform): platform is "player" {
+    return platform === "player";
 }
 
 /** Reverse-domain identifiers usable as a bundle/app id verbatim. */
@@ -716,6 +744,7 @@ const BUILDER_OS_TOKEN: Record<GameBuildDesktopPlatform, string> = {
  */
 const BUILDER_EXT_TOKEN: Record<Exclude<GameBuildFormat, "dir">, string> = {
     zip: "zip",
+    nlgame: "nlgame",
     nsis: "exe",
     dmg: "dmg",
     appimage: "AppImage",
@@ -980,6 +1009,19 @@ export function predictGameBuildArtifacts(input: {
             }
             continue;
         }
+        if (platform === "player") {
+            for (const format of target.formats) {
+                if (format === "nlgame") {
+                    predicted.push({
+                        name: playerExportFileName(artifactBaseName, version),
+                        kind: "file",
+                        platform: "player",
+                        format,
+                    });
+                }
+            }
+            continue;
+        }
         if (platform === "android" || platform === "ios") {
             // One artifact per selected format, not one per platform: an Android
             // target asked for both packages writes both, off the same repack.
@@ -1024,6 +1066,33 @@ export function predictGameBuildArtifacts(input: {
     return predicted;
 }
 
+/** The checksum file a build writes over the files it produced. */
+export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
+
+/** What the detached signature of a file is called: the file's whole name, and this. */
+export const DETACHED_SIGNATURE_SUFFIX = ".asc";
+
+/**
+ * The files a build writes over its artifacts once they are made, in the order its report lists
+ * them: the checksum file, then - where the project signs with GPG - a signature for each of the
+ * others, the checksum file included.
+ *
+ * All of them are about files, so a build that produces only folders writes none.
+ */
+export function predictArtifactCompanions(
+    artifacts: readonly PredictedGameBuildArtifact[],
+    options: { signed: boolean },
+): string[] {
+    const files = artifacts.filter(artifact => artifact.kind === "file").map(artifact => artifact.name);
+    if (files.length === 0) {
+        return [];
+    }
+    const signatures = options.signed
+        ? [...files, ARTIFACT_DIGEST_FILE_NAME].map(name => `${name}${DETACHED_SIGNATURE_SUFFIX}`)
+        : [];
+    return [ARTIFACT_DIGEST_FILE_NAME, ...signatures];
+}
+
 /** The platform value describing the machine Studio itself runs on. */
 export function currentGameBuildPlatform(): GameBuildDesktopPlatform {
     return platformFromSystem(process.platform);
@@ -1060,6 +1129,7 @@ export function hostPackagesWithoutPlatformTools(host: GameBuildPlatform, target
             return host === "windows";
         case "windows":
         case "web":
+        case "player":
         case "android":
         case "ios":
             return false;
@@ -1089,6 +1159,7 @@ export function hostBuildableFormats(host: GameBuildPlatform, target: GameBuildP
             return offered.filter(format => format === "zip" || format === "appimage");
         case "windows":
         case "web":
+        case "player":
         case "android":
         case "ios":
             return offered;

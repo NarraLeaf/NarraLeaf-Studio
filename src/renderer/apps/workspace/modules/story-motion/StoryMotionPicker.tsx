@@ -63,19 +63,27 @@ export function StoryMotionPicker(props: {
             return;
         }
         let disposed = false;
-        void storyService.loadAnimationAsset(animationId)
-            .then(asset => {
-                if (!disposed) {
-                    setSelectedAsset(asset);
-                }
-            })
-            .catch(() => {
-                if (!disposed) {
-                    setSelectedAsset(null);
-                }
-            });
+        let generation = 0;
+        setSelectedAsset(null);
+        const load = () => {
+            const current = ++generation;
+            void storyService.loadAnimationAsset(animationId)
+                .then(asset => {
+                    if (!disposed && current === generation) {
+                        setSelectedAsset(asset);
+                    }
+                })
+                .catch(() => {
+                    if (!disposed && current === generation) {
+                        setSelectedAsset(null);
+                    }
+                });
+        };
+        load();
+        const unsubscribe = storyService.onAnimationsChanged(load);
         return () => {
             disposed = true;
+            unsubscribe();
         };
     }, [animationId, storyService]);
 
@@ -131,7 +139,7 @@ export function StoryMotionPicker(props: {
     return (
         <div className="rounded-lg border border-edge bg-fill-subtle p-2">
             <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="text-xs font-medium text-fg-muted">{t("motion.storyMotion")}</div>
+                <div className="text-2xs text-fg-muted">{t("motion.storyMotion")}</div>
                 <button
                     type="button"
                     className={TOOL_BUTTON_CLASS}

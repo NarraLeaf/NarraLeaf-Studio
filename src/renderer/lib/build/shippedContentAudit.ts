@@ -25,8 +25,7 @@ import type { UIDocument } from "@shared/types/ui-editor/document";
 import type { AssetVariantMap } from "@shared/types/assetSet";
 import { UI_ASSET_ID_PROPERTY_NAMES } from "@shared/build/uiAssetSlots";
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
-import type { StoryDocument } from "@shared/types/story";
-import { listScenesInDocumentOrder } from "@shared/types/story";
+import { packStoryCompileInput } from "./packStoryCompile";
 
 /** One asset the package will be asked for, and where the asking happens. */
 export type ShippedAssetDemand = {
@@ -98,46 +97,28 @@ export async function collectStoryAssetDemands(pack: GameRuntimePackV1): Promise
     // with no picture behind its lines.
     const locales = auditLocales(pack);
     for (const [storyId, document] of Object.entries(library?.documents ?? {})) {
-        const startSceneId = pickCompileEntryScene(document);
-        if (!startSceneId) {
-            continue;
-        }
         const storyName = library?.index.stories.find(story => story.id === storyId)?.name ?? storyId;
         for (const locale of locales) {
+            const input = packStoryCompileInput(pack, document, {
+                // Which voice language it answers with does not change what the pass finds: every
+                // language's clips are resolved regardless, and that resolution is what records the
+                // demands.
+                locale,
+                resolveAssetUrl: assetId => {
+                    const trimmed = typeof assetId === "string" ? assetId.trim() : "";
+                    if (trimmed) {
+                        demands.push({ assetId: trimmed, origin: storyName });
+                    }
+                    // A URL rather than null: null makes the compiler note a diagnostic and carry on
+                    // with nothing, and this pass wants it to keep walking.
+                    return "audit://" + trimmed;
+                },
+            });
+            if (!input) {
+                continue;
+            }
             try {
-                await compileStudioStoryToNlr({
-                    document,
-                    sceneId: startSceneId,
-                    characters: library?.characters,
-                    animations: library?.animations,
-                    blueprintDocument: pack.bundle.ui.localBlueprints,
-                    persistentVariables: pack.bundle.ui.persistentVariables,
-                    savedVariables: pack.bundle.ui.savedVariables,
-                    localization: pack.bundle.localization
-                        ? { ...pack.bundle.localization, getLocale: () => locale }
-                        : undefined,
-                    // Wrapped the way the localization bundle above is: the compiler asks a voice
-                    // bundle which language is playing, and the pack's bundle is data with no such
-                    // getter. Handing it over bare threw `getVoiceLocale is not a function` for
-                    // every project that has any voice at all, which this pass reports as a story
-                    // that could not be read back - so the build was refused. Which language it
-                    // answers with does not change what the pass finds: every language's clips are
-                    // resolved regardless, and that resolution is what records the demands.
-                    voice: pack.bundle.voice
-                        ? { ...pack.bundle.voice, getVoiceLocale: () => locale }
-                        : undefined,
-                    audioClips: pack.bundle.audio?.clips,
-                    audioTracks: pack.bundle.audio?.tracks,
-                    resolveAssetUrl: (assetId: string) => {
-                        const trimmed = typeof assetId === "string" ? assetId.trim() : "";
-                        if (trimmed) {
-                            demands.push({ assetId: trimmed, origin: storyName });
-                        }
-                        // A URL rather than null: null makes the compiler note a diagnostic and carry on
-                        // with nothing, and this pass wants it to keep walking.
-                        return "audit://" + trimmed;
-                    },
-                } as Parameters<typeof compileStudioStoryToNlr>[0]);
+                await compileStudioStoryToNlr(input);
             } catch (error) {
                 storyErrors.push({
                     story: storyName,
@@ -173,15 +154,6 @@ function auditLocales(pack: GameRuntimePackV1): string[] {
         codes.add(entry.code);
     }
     return codes.size > 0 ? [...codes] : [""];
-}
-
-/** The scene the audit compiles from; any scene enumerates the document, so this only has to exist. */
-function pickCompileEntryScene(document: StoryDocument): string | null {
-    const entry = document.entrySceneId;
-    if (entry && document.scenes?.[entry]) {
-        return entry;
-    }
-    return listScenesInDocumentOrder(document)[0]?.id ?? null;
 }
 
 /**

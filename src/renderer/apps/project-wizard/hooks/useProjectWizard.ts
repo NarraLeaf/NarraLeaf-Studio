@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { getInterface } from "@/lib/app/bridge";
 import { translate, useTranslation } from "@/lib/i18n";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
@@ -13,6 +13,7 @@ import { CloneService } from "../services/cloneService";
 import { ImportService } from "../services/importService";
 import { dirname, join } from "@shared/utils/path";
 import { appIdCollisionKey } from "@shared/project/appIdSuggestion";
+import { TUTORIAL_TEMPLATE_ID } from "@shared/constants/tutorial";
 
 /** A project on this machine, as far as its app ID goes - what `listLocalAppIds` answers. */
 type LocalAppId = { appId: string; key: string; projectName: string };
@@ -36,9 +37,31 @@ function packageBaseName(packagePath: string): string {
 }
 
 /**
+ * Keep the guided tour on the bundled skeleton project with every part kept and version control
+ * enabled. The other fields remain the author's to fill in.
+ */
+function lockTutorialProjectData(data: ProjectData): ProjectData {
+    if (
+        data.template === TUTORIAL_TEMPLATE_ID &&
+        data.contentTemplateId === TUTORIAL_TEMPLATE_ID &&
+        data.leaveOutParts.length === 0 &&
+        data.versionControl === "lore"
+    ) {
+        return data;
+    }
+    return {
+        ...data,
+        template: TUTORIAL_TEMPLATE_ID,
+        contentTemplateId: TUTORIAL_TEMPLATE_ID,
+        leaveOutParts: [],
+        versionControl: "lore",
+    };
+}
+
+/**
  * Custom hook for managing project wizard state and logic
  */
-export function useProjectWizard() {
+export function useProjectWizard(tutorialActive = false) {
     const { locale } = useTranslation();
     const [currentStep, setCurrentStep] = useState<WizardStep>("origin");
     const [appIdManuallyEdited, setAppIdManuallyEdited] = useState(false);
@@ -53,6 +76,8 @@ export function useProjectWizard() {
     const [locationInputFocused, setLocationInputFocused] = useState(false);
     const [isCreatingProject, setIsCreatingProject] = useState(false);
     const [creationError, setCreationError] = useState<string | null>(null);
+    // The project was written but its repository was not: the window stays to say so.
+    const [versionControlWarning, setVersionControlWarning] = useState<{ error: string; open: () => void } | null>(null);
     const [locationManuallyEdited, setLocationManuallyEdited] = useState(false);
     const [cloneStatus, setCloneStatus] = useState<CloneStatus>("idle");
     const [cloneFailure, setCloneFailure] = useState<CloneFailure | null>(null);
@@ -66,6 +91,7 @@ export function useProjectWizard() {
      * control is answered, and the review page has a server to name.
      */
     const [publishTo, setPublishTo] = useState<PublishTarget | null>(null);
+    const [tutorialRunId, setTutorialRunId] = useState<string | null>(null);
     /**
      * Whether the address on screen is still the one this window was handed.
      *
@@ -75,8 +101,12 @@ export function useProjectWizard() {
      * choice they just made as though it had not been made.
      */
     const [addressGiven, setAddressGiven] = useState(false);
+    /** What the project this window was handed is called, while it is still the one being cloned. */
+    const [givenTitle, setGivenTitle] = useState<string | null>(null);
 
     const [projectData, setProjectData] = useState<ProjectData>(defaultProjectData);
+    const tutorialActiveRef = useRef(tutorialActive);
+    tutorialActiveRef.current = tutorialActive;
 
     /**
      * Which of the three wizards the author is in.
@@ -85,8 +115,34 @@ export function useProjectWizard() {
      * the first page now asks the two questions separately, and a template belongs only to the
      * flow that makes one here.
      */
-    const [flow, setFlow] = useState<ProjectFlow>("create");
+    const [flow, setFlowState] = useState<ProjectFlow>("create");
     const steps = WIZARD_FLOW_STEPS[flow];
+    const setFlow = useCallback((nextFlow: ProjectFlow) => {
+        if (tutorialActiveRef.current && nextFlow !== "create") {
+            return;
+        }
+        setFlowState(nextFlow);
+    }, []);
+
+    // A tutorial window always runs the create flow on the skeleton project, even if a stale window
+    // prop or an earlier render got another answer in first. Keeping the navigation state in the
+    // dependencies also repairs an async prop handler that landed after the tutorial became active.
+    useEffect(() => {
+        if (!tutorialActive) {
+            return;
+        }
+        setFlowState("create");
+        setCurrentStep(current => WIZARD_FLOW_STEPS.create.includes(current) ? current : "origin");
+        setProjectData(prev => lockTutorialProjectData(prev));
+    }, [
+        tutorialActive,
+        flow,
+        currentStep,
+        projectData.template,
+        projectData.contentTemplateId,
+        projectData.leaveOutParts,
+        projectData.versionControl,
+    ]);
 
     /**
      * The story is written in the language the author is reading this in, until they say otherwise.
@@ -140,6 +196,7 @@ export function useProjectWizard() {
                 if (!alive || !props.success) {
                     return;
                 }
+                setTutorialRunId(typeof props.data?.tutorialRunId === "string" ? props.data.tutorialRunId : null);
                 const packagePath = props.data?.packagePath;
                 if (packagePath) {
                     setFlow("import");
@@ -154,6 +211,7 @@ export function useProjectWizard() {
                     // author's to choose, and it is chosen through the native picker there.
                     setCurrentStep("source");
                     setAddressGiven(true);
+                    setGivenTitle(props.data?.remoteTitle ?? null);
                     setProjectData(prev => ({ ...prev, remoteUrl }));
                     return;
                 }
@@ -184,8 +242,8 @@ export function useProjectWizard() {
             if (result.success && result.data?.dir) {
                 setDefaultLocation(result.data.dir);
             } else {
-                console.warn("Failed to get platform-specific directory, using fallback");
-                setDefaultLocation("~/Projects");
+                // Left empty: the location is then the author's to pick with Browse.
+                setDefaultLocation("");
             }
         };
 
@@ -334,7 +392,10 @@ export function useProjectWizard() {
      * Update project data
      */
     const updateProjectData = useCallback((updates: Partial<ProjectData>) => {
-        setProjectData(prevData => ({ ...prevData, ...updates }));
+        setProjectData(prevData => {
+            const nextData = { ...prevData, ...updates };
+            return tutorialActiveRef.current ? lockTutorialProjectData(nextData) : nextData;
+        });
 
         // If location changed, mark input as dirty (will be validated on blur)
         if (updates.location) {
@@ -368,11 +429,13 @@ export function useProjectWizard() {
             if (result.data) {
                 setDirectoryValidation(result.data);
             }
+            return !result.errors.location && !result.errors.directory;
         } catch (error) {
             setValidationErrors(prev => ({
                 ...prev,
                 directory: translate("wizard.validation.failedToValidate")
             }));
+            return false;
         } finally {
             setIsValidatingDirectory(false);
         }
@@ -402,22 +465,25 @@ export function useProjectWizard() {
         // Changing it is the author saying the project they were handed is not the one they
         // meant, so the list of projects to choose from comes back.
         setAddressGiven(false);
+        setGivenTitle(null);
     }, []);
 
     /**
      * Handle location blur
      */
-    const handleLocationBlur = useCallback(async () => {
+    const handleLocationBlur = useCallback(async (): Promise<boolean> => {
         setLocationInputFocused(false);
         const error = ValidationService.validateLocation(projectData.location || "");
         setValidationErrors(prev => ({
             ...prev,
             location: error
         }));
+        let valid = !error;
         if (!error && projectData.location) {
-            await validateProjectDirectory(projectData.location);
+            valid = await validateProjectDirectory(projectData.location);
         }
         setLocationInputDirty(false);
+        return valid;
     }, [projectData.location, validateProjectDirectory]);
 
     /**
@@ -486,6 +552,7 @@ export function useProjectWizard() {
             }
         } catch (error) {
             console.error("Failed to select directory:", error);
+            setValidationErrors(prev => ({ ...prev, location: translate("wizard.validation.selectFailed") }));
         } finally {
             setIsSelectingDirectory(false);
         }
@@ -505,6 +572,8 @@ export function useProjectWizard() {
             return;
         }
         setCurrentStep(target);
+        // Back at the question this window came with answered: it is being asked again.
+        if (target === "origin") setAddressGiven(false);
         // Clear location validation errors when leaving the page that owns the location field
         if (ownsLocation(currentStep) && !ownsLocation(target)) {
             setValidationErrors(prev => ({
@@ -520,12 +589,42 @@ export function useProjectWizard() {
     /**
      * Navigate to next step
      */
-    const nextStep = useCallback(() => goToAdjacentStep(1), [goToAdjacentStep]);
+    const nextStep = useCallback(async () => {
+        // A location typed and not yet checked is checked here, on the press, rather than the
+        // button staying grey until the box lost focus: that made the author click somewhere else
+        // first, with nothing on screen saying so.
+        if (ownsLocation(currentStep) && locationInputDirty) {
+            const valid = await handleLocationBlur();
+            if (!valid) {
+                return;
+            }
+        }
+        goToAdjacentStep(1);
+    }, [currentStep, goToAdjacentStep, handleLocationBlur, locationInputDirty]);
 
     /**
      * Navigate to previous step
      */
     const prevStep = useCallback(() => goToAdjacentStep(-1), [goToAdjacentStep]);
+
+    /**
+     * Back to a page already passed, from the step rail. Only backwards: the pages ahead are gated
+     * by the ones before them, and going back never invalidates what was answered there.
+     */
+    const goBackTo = useCallback((target: WizardStep) => {
+        const currentIndex = steps.indexOf(currentStep);
+        const targetIndex = steps.indexOf(target);
+        if (targetIndex < 0 || targetIndex >= currentIndex) {
+            return;
+        }
+        setCurrentStep(target);
+        if (target === "origin") setAddressGiven(false);
+        if (ownsLocation(currentStep) && !ownsLocation(target)) {
+            setValidationErrors(prev => ({ ...prev, location: undefined, directory: undefined }));
+            setLocationInputDirty(false);
+            setLocationInputFocused(false);
+        }
+    }, [currentStep, steps]);
 
     /**
      * Check if current step is valid
@@ -538,28 +637,34 @@ export function useProjectWizard() {
      * Check if can proceed to next step
      */
     const canProceed = useCallback(() => {
-        // UX: Prevent proceeding if input is focused (user is typing) or dirty (modified but not validated)
-        // Only check location validation errors on the page that owns the location field
+        // Only check location validation errors on the page that owns the location field. A location
+        // typed and not yet checked does not hold the button: `nextStep` checks it on the press.
         const locationValid = !ownsLocation(currentStep) ||
-            (!validationErrors.location &&
-             !validationErrors.directory &&
-             !locationInputDirty &&
-             !locationInputFocused);
+            (!validationErrors.location && !validationErrors.directory);
 
         // An ID another project here uses is refused on the page that has the field and on the page
         // with the button that writes, which is reachable by walking back and forth.
         const appIdFree = flow !== "create" || (currentStep !== "project" && currentStep !== "review") || appIdTakenBy === null;
 
         return isStepValid() && locationValid && appIdFree;
-    }, [isStepValid, validationErrors, locationInputDirty, locationInputFocused, currentStep, flow, appIdTakenBy]);
+    }, [isStepValid, validationErrors, currentStep, flow, appIdTakenBy]);
 
     /**
      * Create project
      */
-    const createProject = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
-        const validation = ProjectService.validateProjectData(projectData);
+    const createProject = useCallback(async (): Promise<{
+        success: boolean;
+        error?: string;
+        versionControlError?: string;
+        open?: () => void;
+    }> => {
+        const projectToCreate = tutorialActiveRef.current
+            ? lockTutorialProjectData(projectData)
+            : projectData;
+        const validation = ProjectService.validateProjectData(projectToCreate);
         if (!validation.isValid) {
-            const error = validation.errors.join(", ");
+            // Joined in the language's own way: a Chinese list is not separated by an English comma.
+            const error = validation.errors.join(translate("wizard.error.listSeparator"));
             setCreationError(error);
             return { success: false, error };
         }
@@ -567,9 +672,11 @@ export function useProjectWizard() {
         setIsCreatingProject(true);
         setCreationError(null);
         try {
-            const result = await ProjectService.createProject(projectData);
+            const result = await ProjectService.createProject(projectToCreate);
             if (!result.success) {
                 setCreationError(result.error || translate("wizard.validation.createFailed"));
+            } else if (result.versionControlError !== undefined && result.open) {
+                setVersionControlWarning({ error: result.versionControlError, open: result.open });
             }
             return result;
         } catch (error) {
@@ -683,12 +790,15 @@ export function useProjectWizard() {
         isSelectingPackage,
         isCreatingProject,
         creationError,
+        versionControlWarning,
         cloneStatus,
         cloneFailure,
         importStatus,
         importFailure,
         publishTo,
+        tutorialRunId,
         addressGiven,
+        givenTitle,
         locationInputDirty,
         locationInputFocused,
         appIdManuallyEdited,
@@ -709,6 +819,7 @@ export function useProjectWizard() {
         selectPackage,
         nextStep,
         prevStep,
+        goBackTo,
         createProject,
         validateProjectDirectory,
         clearCreationError: () => setCreationError(null),

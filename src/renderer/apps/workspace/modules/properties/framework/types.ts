@@ -4,6 +4,7 @@ import type { ImageFill, ImageFillMode } from "@shared/types/ui-editor/imageFill
 import type { PropertyFieldBindingMeta } from "@/apps/workspace/modules/properties/blueprint/bindingMeta";
 import type { SelectionState } from "@/lib/workspace/services/ui/UIStore";
 import type { HelpTopicId } from "@/lib/help";
+import type { MixedValue } from "@/lib/components/elements/mixedValue";
 
 /**
  * Supported field types for property editors
@@ -266,7 +267,7 @@ export interface InputGroupItem<TData = any> {
     maxLength?: number;
     className?: string;
     selectAllOnFocus?: boolean;
-    /** When set on number inputs, unfocused display uses toFixed(precision); focused shows full numeric string. */
+    /** When set on number inputs, unfocused display is rounded to this many decimals; focused shows full numeric string. */
     precision?: number | null;
     getValue: (data: TData) => string;
     setValue: (data: TData, value: string) => void | Promise<void>;
@@ -300,11 +301,18 @@ export interface InputGroupTrailingContext<TData = any> extends InlineRowItemCon
 export interface InlineRowItemContext<TData = any> {
     data: TData;
     onSaving: (saving: boolean) => void;
+    /** Set when the selected elements hold what {@link InlineRowItem.read} reads differently. */
+    mixed?: MixedValue | null;
 }
 
 export interface InlineRowItem<TData = any> {
     id: string;
     className?: string;
+    /**
+     * The value this item edits. With several elements selected, Studio's own inputs inside it show
+     * that they differ instead of the first one's value.
+     */
+    read?: (data: TData) => unknown;
     render: (context: InlineRowItemContext<TData>) => ReactNode;
 }
 
@@ -403,6 +411,8 @@ export interface CustomFieldDefinition<TData = any> extends BaseFieldDefinition<
     type: "custom";
     /** Custom component to render */
     component: ComponentType<CustomFieldProps<TData>>;
+    /** The value it edits, for saying that the selected elements differ in it. */
+    read?: (data: TData) => unknown;
 }
 
 /**

@@ -34,6 +34,12 @@ export type StoryMotionPropertyMeta = {
     property: StoryAnimationTrackProperty;
     label: string;
     valueKind: StoryMotionValueKind;
+    /**
+     * The values a text property can take, when it is one of a fixed set. The keyframe inspector
+     * offers them as a choice: a blank box that wanted "multiply" typed into it from memory was all
+     * there was. The values are the CSS keywords the game writes, which is what the author sees.
+     */
+    options?: readonly string[];
     core: boolean;
 };
 
@@ -48,12 +54,21 @@ export const STORY_MOTION_PROPERTIES: StoryMotionPropertyMeta[] = [
     { property: "maskImage", label: "Mask image", valueKind: "text", core: false },
     { property: "maskSize", label: "Mask size", valueKind: "text", core: false },
     { property: "maskPosition", label: "Mask position", valueKind: "text", core: false },
-    { property: "maskRepeat", label: "Mask repeat", valueKind: "text", core: false },
-    { property: "maskMode", label: "Mask mode", valueKind: "text", core: false },
+    { property: "maskRepeat", label: "Mask repeat", valueKind: "text", core: false, options: ["repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round"] },
+    { property: "maskMode", label: "Mask mode", valueKind: "text", core: false, options: ["alpha", "luminance", "match-source"] },
     { property: "clipPath", label: "Clip path", valueKind: "text", core: false },
     { property: "filter", label: "Filter", valueKind: "text", core: false },
     { property: "backdropFilter", label: "Backdrop filter", valueKind: "text", core: false },
-    { property: "mixBlendMode", label: "Blend mode", valueKind: "text", core: false },
+    {
+        property: "mixBlendMode",
+        label: "Blend mode",
+        valueKind: "text",
+        core: false,
+        options: [
+            "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+            "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+        ],
+    },
 ];
 
 export const STORY_MOTION_CORE_PROPERTIES = STORY_MOTION_PROPERTIES.filter(item => item.core);
@@ -353,8 +368,12 @@ export function updateStoryMotionKeyframe(
     for (const track of next.tracks) {
         const index = track.keyframes.findIndex(keyframe => keyframe.id === keyframeId);
         if (index >= 0) {
-            track.keyframes[index] = updater(track.keyframes[index], track);
-            track.keyframes[index].timeMs = clampStoryMotionTimeMs(track.keyframes[index].timeMs);
+            const updated = updater(track.keyframes[index], track);
+            updated.timeMs = clampStoryMotionTimeMs(updated.timeMs);
+            track.keyframes = track.keyframes.filter((keyframe, keyframeIndex) => (
+                keyframeIndex !== index && keyframe.timeMs !== updated.timeMs
+            ));
+            track.keyframes.push(updated);
             track.keyframes.sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
             next.durationMs = getStoryMotionDurationMs(next);
             return next;

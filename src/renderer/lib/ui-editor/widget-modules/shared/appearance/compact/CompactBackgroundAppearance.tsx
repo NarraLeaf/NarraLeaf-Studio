@@ -1,4 +1,5 @@
 import { useTranslation } from "@/lib/i18n";
+import { useReadMixedRows } from "../appearanceSelection";
 import { ColorPickerTrigger } from "@/apps/workspace/modules/properties/framework/fields/ColorPickerField";
 import { ImageFillField } from "@/apps/workspace/modules/properties/framework/fields/ImageFillField";
 import { parseColorValue, serializeColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
@@ -121,11 +122,16 @@ export function CompactBackgroundAppearance({
     setFieldTransition,
 }: CompactBackgroundAppearanceProps) {
     const { t } = useTranslation();
+    const mixed = useReadMixedRows();
     const getBg = (key: string) => getRowValueForModuleEdit(variant, key, editMode);
 
     const patchBg = (key: string, value: AppearanceRowValue) => {
         commitVariant(updateRowValueForModuleEditOrEnsure(variant, moduleKeys, key, editMode, value));
     };
+
+    // Differing across the selection it is drawn as off, and pressing it shows the fill of them all.
+    const mixedVisible = mixed("fillVisible", editMode);
+    const fillShown = !mixedVisible && Boolean(getBg("fillVisible") ?? true);
 
     const fillTypeRaw = String(getBg("fillType") ?? "color");
     // A deliberate safety net, widened rather than removed: a row can hold whatever the document on
@@ -177,6 +183,7 @@ export function CompactBackgroundAppearance({
             }
         >
             <Select
+                mixed={mixed("fillType", editMode)}
                 value={fillType}
                 options={FILL_TYPE_OPTIONS}
                 fullWidth
@@ -203,6 +210,7 @@ export function CompactBackgroundAppearance({
                 <div className="flex flex-wrap gap-2 items-center min-w-0 mt-2">
                     <div className="flex items-center gap-1 shrink-0">
                         <ColorPickerTrigger
+                            mixed={mixed("backgroundColor", editMode)}
                             value={backgroundColorPickerValue(getBg("backgroundColor"))}
                             displayMode="icon"
                             brandPalette
@@ -229,6 +237,7 @@ export function CompactBackgroundAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("fillOpacity", editMode)}
                                 committedDisplay={formatPercentDisplay(readFiniteNumber(getBg("fillOpacity"), 1))}
                                 draftResetKey={`${draftResetKey}-bg-fill-op`}
                                 onFiniteNumber={value => {
@@ -256,12 +265,15 @@ export function CompactBackgroundAppearance({
                     <div className="flex items-center gap-1 shrink-0">
                         <button
                             type="button"
-                            onClick={() => patchBg("fillVisible", !Boolean(getBg("fillVisible") ?? true))}
-                            aria-pressed={Boolean(getBg("fillVisible") ?? true)}
+                            onClick={() => {
+                                mixedVisible?.touch();
+                                patchBg("fillVisible", !fillShown);
+                            }}
+                            aria-pressed={mixedVisible ? "mixed" : fillShown}
                             aria-label={t("widgetAppearance.background.toggleVisibilityAria")}
-                            className={controlButtonClass(Boolean(getBg("fillVisible") ?? true))}
+                            className={controlButtonClass(fillShown)}
                         >
-                            {Boolean(getBg("fillVisible") ?? true) ? (
+                            {fillShown ? (
                                 <Eye className="w-4 h-4" />
                             ) : (
                                 <EyeOff className="w-4 h-4" />
@@ -287,11 +299,15 @@ export function CompactBackgroundAppearance({
                             draftResetKey={`${draftResetKey}-bg-gradient`}
                             onChange={next => patchBg("gradientFill", next)}
                         />
+                        {mixed("gradientFill", editMode) ? (
+                            <span className="text-2xs text-fg-subtle">{t("properties.layout.mixed")}</span>
+                        ) : null}
                         {motionVisible ? <GradientMotionUnavailableButton /> : null}
                     </div>
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("fillOpacity", editMode)}
                                 committedDisplay={formatPercentDisplay(readFiniteNumber(getBg("fillOpacity"), 1))}
                                 draftResetKey={`${draftResetKey}-bg-grad-op`}
                                 onFiniteNumber={value => {
@@ -319,12 +335,15 @@ export function CompactBackgroundAppearance({
                     <div className="flex items-center gap-1 shrink-0">
                         <button
                             type="button"
-                            onClick={() => patchBg("fillVisible", !Boolean(getBg("fillVisible") ?? true))}
-                            aria-pressed={Boolean(getBg("fillVisible") ?? true)}
+                            onClick={() => {
+                                mixedVisible?.touch();
+                                patchBg("fillVisible", !fillShown);
+                            }}
+                            aria-pressed={mixedVisible ? "mixed" : fillShown}
                             aria-label={t("widgetAppearance.background.toggleVisibilityAria")}
-                            className={controlButtonClass(Boolean(getBg("fillVisible") ?? true))}
+                            className={controlButtonClass(fillShown)}
                         >
-                            {Boolean(getBg("fillVisible") ?? true) ? (
+                            {fillShown ? (
                                 <Eye className="w-4 h-4" />
                             ) : (
                                 <EyeOff className="w-4 h-4" />
@@ -344,11 +363,12 @@ export function CompactBackgroundAppearance({
 
             {fillType === "image" && (
                 <div className="space-y-2 min-w-0 mt-2">
-                    <ImageFillField field={imageFillFieldDef} data={inspectorData} onSaving={onSaving} />
+                    <ImageFillField mixed={mixed("imageFill", editMode)} field={imageFillFieldDef} data={inspectorData} onSaving={onSaving} />
                     <div className="flex flex-wrap gap-2 items-center min-w-0">
                         <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("fillOpacity", editMode)}
                                     committedDisplay={formatPercentDisplay(readFiniteNumber(getBg("fillOpacity"), 1))}
                                     draftResetKey={`${draftResetKey}-bg-img-op`}
                                     onFiniteNumber={value => {
@@ -376,12 +396,15 @@ export function CompactBackgroundAppearance({
                         <div className="flex items-center gap-1 shrink-0">
                             <button
                                 type="button"
-                                onClick={() => patchBg("fillVisible", !Boolean(getBg("fillVisible") ?? true))}
-                                aria-pressed={Boolean(getBg("fillVisible") ?? true)}
+                                onClick={() => {
+                                mixedVisible?.touch();
+                                patchBg("fillVisible", !fillShown);
+                            }}
+                                aria-pressed={mixedVisible ? "mixed" : fillShown}
                                 aria-label={t("widgetAppearance.background.toggleVisibilityAria")}
-                                className={controlButtonClass(Boolean(getBg("fillVisible") ?? true))}
+                                className={controlButtonClass(fillShown)}
                             >
-                                {Boolean(getBg("fillVisible") ?? true) ? (
+                                {fillShown ? (
                                     <Eye className="w-4 h-4" />
                                 ) : (
                                     <EyeOff className="w-4 h-4" />

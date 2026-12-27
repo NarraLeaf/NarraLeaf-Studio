@@ -3,8 +3,8 @@
  *
  * An alias is another spelling a story line's speaker can be written in: `饼姐: …` binds to the
  * character named 责编 when 饼姐 is one of her aliases, and the name box still says 责编. Resolution
- * is exact and goes name first, then alias (`story-cli/lookups.ts`), which is what decides the two
- * conflicts below.
+ * goes name first, then alias (`story-cli/lookups.ts`, and `lib/story/characterNaming.ts` in the
+ * story editor, which ignores case), which is what decides the two conflicts below.
  */
 
 /** What a list of aliases is stored as: trimmed, no blanks, no repeats, never the character's own name. */

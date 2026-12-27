@@ -32,7 +32,7 @@ export function serializeSegmentSourceText(segment: StoryTextSegment): string {
     let out = "";
     let interpolationIndex = 0;
     for (const run of segment.rich) {
-        if ("pause" in run || "event" in run) {
+        if ("pause" in run || "event" in run || "image" in run) {
             continue;
         }
         if ("interpolation" in run) {
@@ -67,7 +67,7 @@ export function serializeSegmentMarkupText(segment: StoryTextSegment): string {
     let interpolationIndex = 0;
     for (let index = 0; index < segment.rich.length; index += 1) {
         const run = segment.rich[index];
-        if ("pause" in run || "event" in run) {
+        if ("pause" in run || "event" in run || "image" in run) {
             out += `${RUN_TAG_OPEN}${index}/${RUN_TAG_CLOSE}`;
             continue;
         }
@@ -94,12 +94,17 @@ function isTaggableRun(run: StoryRichRun | undefined): boolean {
     if (!run) {
         return false;
     }
-    return "pause" in run || "event" in run || ("text" in run && Boolean(run.marks));
+    return "pause" in run || "event" in run || "image" in run || ("text" in run && Boolean(run.marks));
 }
 
-/** True when a segment carries anything a run tag would name - styling, a pause, an inline event. */
+/** True when a segment carries anything a run tag would name - styling, a pause, an inline event or an image. */
 export function segmentHasMarkup(segment: StoryTextSegment): boolean {
     return Boolean(segment.rich?.some(isTaggableRun));
+}
+
+/** True when a segment carries an inline image run. */
+export function segmentHasInlineImage(segment: StoryTextSegment): boolean {
+    return Boolean(segment.rich?.some(run => "image" in run));
 }
 
 /**
@@ -152,7 +157,7 @@ export function parseTranslatedRuns(target: string, sourceRuns: readonly StoryRi
         if (!run) {
             continue;
         }
-        const zeroWidth = "pause" in run || "event" in run;
+        const zeroWidth = "pause" in run || "event" in run || "image" in run;
         // The self-closing spelling says so outright; the bare one is read against the run it names,
         // which is how a translation written before the spelling existed still lands right.
         if (token.kind === "standalone" || zeroWidth) {

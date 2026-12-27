@@ -1,16 +1,18 @@
 /**
  * What of an Electron distribution a shipped game carries.
  *
- * electron-builder gets the runtime one of two ways. For a target the host's own Electron can
- * serve, Studio hands it that installation as `electronDist` - `node_modules/electron/dist` in a
+ * electron-builder gets the runtime one of two ways, both as `electronDist`. For a target the host's
+ * own Electron can serve, Studio hands it that installation - `node_modules/electron/dist` in a
  * development checkout, the embedded preview runner in an installed Studio - and electron-builder
  * copies the directory wholesale ("using custom unpacked Electron distribution"). For any other
- * target it downloads the release zip into its cache and extracts that.
+ * target Studio hands it the release zip, downloaded and verified first (electronRelease.ts), and
+ * electron-builder extracts that.
  *
- * The two do not produce the same app. A downloaded zip is cleaned after extraction: electron-builder
- * deletes `resources/default_app.asar` (Electron's placeholder app, the "To run a local app..."
- * window) and the `version` file. A copied directory is deliberately left as it is found, and what
- * it is found holding is whatever the machine has put there since it was installed. It is a folder
+ * Neither is what electron-builder makes of a zip it downloaded itself, which it cleans after
+ * extraction: it deletes `resources/default_app.asar` (Electron's placeholder app, the "To run a
+ * local app..." window) and the `version` file. A runtime it was handed is deliberately left as it
+ * is found. A zip is found with both of those files in it. A copied directory is found with them and
+ * with whatever the machine has put there since it was installed. It is a folder
  * Electron runs from: on Windows, Chromium's default log destination is a `debug.log` beside the
  * executable, which fills up with crash-reporter errors from any process that logs before Electron
  * has configured logging. It is also a folder a file manager may have opened. Left alone, every such
@@ -19,8 +21,8 @@
  * folder the author can write to, and it is the installation an installed Studio packages from.
  *
  * {@link tidyElectronStage} runs as electron-builder's `afterExtract` hook, when the app directory
- * holds the distribution and nothing else yet, on both paths and every platform. It makes a copied
- * distribution into the downloaded one:
+ * holds the distribution and nothing else yet, on both paths and every platform. It makes either
+ * into what electron-builder would have left of a download:
  *
  *  1. Litter is removed at any depth: {@link isElectronDistLitter}. The rule is a denylist of what
  *     machines produce rather than an allowlist of what Electron ships, and the asymmetry is the
@@ -30,7 +32,8 @@
  *     built green. A name this denylist misses costs one stray file. `electronRuntimeFiles.test.ts`
  *     holds the rule against the complete file lists of real Electron releases, so it cannot drop
  *     anything a release contains.
- *  2. The two files electron-builder drops from a download are dropped from a copy too.
+ *  2. The two files electron-builder drops from a download are dropped here, from a copy and from
+ *     a zip alike.
  *  3. On macOS, Electron's licence and Chromium's credits are put inside the bundle, in
  *     `Contents/Resources/`. See {@link macLicenceDestination}.
  */

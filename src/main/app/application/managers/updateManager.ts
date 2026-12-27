@@ -11,12 +11,13 @@ import {
     UPDATE_RELEASES_URL,
     UPDATE_SOURCE_KEY,
     readUpdateSourcePreference,
+    type UpdateBlockedReason,
     type UpdateState,
     type UpdateStatus,
 } from "@shared/constants/update";
 import { applyDownloadRewrite } from "./downloadRewrites";
 import { studioFetch } from "./downloadProxy";
-import { compareVersions } from "./updateVersions";
+import { compareVersions, isPrereleaseVersion } from "./updateVersions";
 import {
     UPDATE_WAIT_PID_ENV,
     cleanUpAfterUpdate,
@@ -28,8 +29,11 @@ import {
     type InstallLayout,
 } from "./updateStaging";
 import { classifyDifferentialFailure, DifferentialRetry, summarizeDifferentialFailure } from "./updateDifferentialRetry";
-import { askGitCode, chooseUpdateSource, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateAnswer, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
 import { releaseDirectoryFeed } from "./releaseDirectoryProvider";
+import { linuxSelfUpdateBlocker } from "./updateLinuxSupport";
+import { UpdateSignatureError } from "./updateManifestSignature";
+import { macSelfUpdateBlocker } from "./updateMacSupport";
 import { getMainTranslator } from "../i18n";
 import type { BaseApp } from "../baseApp";
 
@@ -39,11 +43,13 @@ export { compareVersions } from "./updateVersions";
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/NarraLeaf/NarraLeaf-Studio/releases/latest";
 
 /**
- * The feed the package was built with (`publish:` in electron-builder.yml). Used when no source
- * answered, so a check that cannot reach anything fails the way it always has rather than reading a
- * release directory an earlier check settled on.
+ * GitHub's newest release, through the redirect that stands for its directory. Used when no source
+ * answered, so a check that cannot reach anything fails on a request of its own rather than reading
+ * a release directory an earlier check settled on. A release directory like any other, and not the
+ * GitHub feed the package was built with (`publish:` in electron-builder.yml): that one would be
+ * read by electron-updater's own provider, which checks no signature.
  */
-const PACKAGED_FEED = { provider: "github", owner: "NarraLeaf", repo: "NarraLeaf-Studio" } as const;
+const FALLBACK_FEED_URL = "https://github.com/NarraLeaf/NarraLeaf-Studio/releases/latest/download";
 
 /**
  * The partition electron-updater downloads through (its `NET_SESSION_NAME`). Sources are timed on
@@ -81,20 +87,32 @@ const BUSY_STATUSES: ReadonlySet<UpdateStatus> = new Set(["checking", "downloadi
  *
  * - **Windows, packaged** - electron-updater against the release the `v*` tag published, on GitHub
  *   or on its GitCode copy, whichever is faster (`updateSource.ts`), in three steps that all run
- *   while the author works: check, download, prepare. Preparing runs the
+ *   while the author works: check, download, prepare. The check reads nothing from a release whose
+ *   manifest is not signed by one of the keys in this build (`updateManifestSignature.ts`); such a
+ *   release is an error on screen, not an update. Preparing runs the
  *   downloaded installer with `--nl-prepare`, which unpacks the new version into the installation
  *   beside the running one (see `updateStaging.ts` for the layout). Applying it is then a swap of
  *   folders, so the restart the author asks for takes as long as any other restart instead of the
  *   minutes a full install keeps Studio closed. A version found by a check is downloaded and
  *   prepared without asking unless the author turned that off (`UPDATE_AUTO_DOWNLOAD_KEY`).
+ * - **macOS, packaged, signed and writable** - the same check and download, from the release's
+ *   `latest-mac.yml` and `.zip`. There is no prepare step: electron-updater hands the zip to
+ *   Squirrel.Mac, which swaps the whole `.app` once Studio has quit and is as quick as any restart.
+ *   Whether this copy qualifies is asked once at launch (`updateMacSupport.ts`): every build from
+ *   before release signing is signed ad hoc and can never satisfy Squirrel's check, and a copy
+ *   running from the disk image or a translocated folder cannot be replaced. Those report
+ *   `manual`, with `blockedReason` saying which, and stay that way until a signed build has been
+ *   installed into Applications by hand once.
+ * - **Linux, packaged AppImage in a writable folder** - the same check and download, from the
+ *   release's `latest-linux.yml`. There is no prepare step: `AppImageUpdater` replaces the running
+ *   AppImage and starts it again on restart. Whether this copy qualifies is asked once at launch
+ *   (`updateLinuxSupport.ts`): it has to be a real AppImage file in a folder Studio can write, not
+ *   an unpacked AppDir. Copies that cannot replace themselves report `manual` with
+ *   `blockedReason: "appimage"`.
  * - **Everything else** - one request for the newest release and a version comparison, reported as
- *   `manual`.
- *   macOS cannot self-update at all until Studio is code-signed (Squirrel.Mac refuses an unsigned
- *   app, and the updater's mac channel wants a `zip` target we do not build); Linux is not
- *   published by `release.yml` at all; and an unpackaged development build has no
- *   `app-update.yml` to read. Saying so and linking to the download page is the honest answer -
- *   a disabled button on the one host a feature was written for is a mistake this codebase has
- *   made before.
+ *   `manual`. An unpackaged development build has no `app-update.yml` to read, and any other host
+ *   that cannot replace itself says so and links to the download page - a disabled button on the
+ *   one host a feature was written for is a mistake this codebase has made before.
  *
  * Every step that has not finished can be cancelled, and any step that fails leaves the update in
  * the state the step before it reached: a prepare that does not finish still leaves an installer
@@ -146,6 +164,16 @@ export class UpdateManager {
      * itself - and `byRequest` carries which, for the quit guard.
      */
     private pendingRetry: { byRequest: boolean } | null = null;
+    /**
+     * On packaged macOS, why this copy cannot replace itself, or null when it can. Undefined until
+     * the launch probe has answered (and on every other host), which counts as "cannot".
+     */
+    private macBlocker: UpdateBlockedReason | null | undefined = undefined;
+    /**
+     * On packaged Linux, why this copy cannot replace itself, or null when it can. Undefined until
+     * the launch probe has answered (and on every other host), which counts as "cannot".
+     */
+    private linuxBlocker: UpdateBlockedReason | null | undefined = undefined;
     private readonly differentialRetry = new DifferentialRetry({
         log: message => this.app.logger.info("[Update]", message),
         networkError: summary => new Error(getMainTranslator(this.app).t("update.errors.connection", { reason: summary })),
@@ -162,11 +190,73 @@ export class UpdateManager {
     /**
      * Whether this build can download and apply an update itself.
      *
-     * Packaged Windows only, for the reasons in the class header. Read once per call rather than
-     * cached so a development build reports the same answer the panel shows.
+     * Packaged Windows, packaged macOS once the launch probe found it signed and writable, and
+     * packaged Linux once the launch probe found a writable AppImage; see the class header. The
+     * answer is read on every call so a development build reports what the panel shows.
      */
     public canSelfUpdate(): boolean {
-        return this.app.isPackaged() && process.platform === "win32";
+        if (!this.app.isPackaged()) {
+            return false;
+        }
+        if (process.platform === "win32") {
+            return true;
+        }
+        if (process.platform === "darwin") {
+            return this.macBlocker === null;
+        }
+        return process.platform === "linux" && this.linuxBlocker === null;
+    }
+
+    /**
+     * Ask whether this macOS copy can replace itself, and wire the updater if it can. Finishes long
+     * before the first automatic check; a check pressed before it has answered takes the
+     * check-only path, which is what it would have had to do anyway if the answer is no.
+     */
+    private async probeMac(): Promise<void> {
+        let blocker: UpdateBlockedReason | null;
+        try {
+            blocker = await macSelfUpdateBlocker(process.execPath);
+        } catch (error) {
+            this.app.logger.warn(`[Update] Could not tell whether this copy can update itself: ${describeError(error)}`);
+            blocker = "unsigned";
+        }
+        this.macBlocker = blocker;
+        if (blocker === null) {
+            this.app.logger.info("[Update] This copy is signed and writable; updates install themselves.");
+            this.wireAutoUpdater();
+        } else {
+            this.app.logger.info(`[Update] This copy cannot install its own updates (${blocker}); checks only.`);
+        }
+        // Only `canInstall` and `blockedReason` change, but every surface reads them.
+        if (!BUSY_STATUSES.has(this.state.status)) {
+            this.setState({ status: this.state.status });
+        }
+    }
+
+    /**
+     * Ask whether this Linux copy can replace its AppImage, and wire the updater if it can.
+     * Finishes long before the first automatic check; a check pressed before it has answered takes
+     * the check-only path.
+     */
+    private async probeLinux(): Promise<void> {
+        let blocker: UpdateBlockedReason | null;
+        try {
+            blocker = await linuxSelfUpdateBlocker(process.env.APPIMAGE);
+        } catch (error) {
+            this.app.logger.warn(`[Update] Could not tell whether this AppImage can update itself: ${describeError(error)}`);
+            blocker = "appimage";
+        }
+        this.linuxBlocker = blocker;
+        if (blocker === null) {
+            this.app.logger.info("[Update] This AppImage is writable; updates install themselves.");
+            this.wireAutoUpdater();
+        } else {
+            this.app.logger.info("[Update] This copy cannot install its own updates (not a writable AppImage); checks only.");
+        }
+        // Only `canInstall` and `blockedReason` change, but every surface reads them.
+        if (!BUSY_STATUSES.has(this.state.status)) {
+            this.setState({ status: this.state.status });
+        }
     }
 
     public getState(): UpdateState {
@@ -203,6 +293,10 @@ export class UpdateManager {
 
         if (this.canSelfUpdate()) {
             this.wireAutoUpdater();
+        } else if (this.app.isPackaged() && process.platform === "darwin") {
+            void this.probeMac();
+        } else if (this.app.isPackaged() && process.platform === "linux") {
+            void this.probeLinux();
         }
 
         if (!this.app.getStartupExtras().launchUpdateCheck) {
@@ -210,7 +304,8 @@ export class UpdateManager {
             return;
         }
 
-        if (this.canSelfUpdate()) {
+        // Windows only: Squirrel.Mac leaves nothing behind in the bundle it replaced.
+        if (this.canSelfUpdate() && process.platform === "win32") {
             this.cleanUpTimer = setTimeout(() => {
                 this.cleanUpTimer = null;
                 void this.cleanUp();
@@ -297,6 +392,11 @@ export class UpdateManager {
             this.setState({ status: "checking", error: undefined });
         });
         autoUpdater.on("update-available", info => {
+            if (!isPrereleaseVersion(this.state.currentVersion) && isPrereleaseVersion(info.version)) {
+                this.pendingRetry = null;
+                this.setState({ status: "idle", availableVersion: undefined, error: undefined });
+                return;
+            }
             const retry = this.pendingRetry;
             this.pendingRetry = null;
             if (retry || this.takesOnItsOwn(info.version)) {
@@ -313,11 +413,7 @@ export class UpdateManager {
                 error: undefined,
             });
         });
-        autoUpdater.on("update-not-available", () => {
-            this.pendingRetry = null;
-            this.forgetFailures();
-            this.setState({ status: "idle", availableVersion: undefined, error: undefined });
-        });
+        autoUpdater.on("update-not-available", () => this.nothingNewer());
         autoUpdater.on("download-progress", progress => {
             // A cancelled download can still report the chunk that was in flight.
             if (this.downloadToken === null || this.downloadToken.cancelled) {
@@ -346,6 +442,13 @@ export class UpdateManager {
         this.app.electronApp?.on("will-quit", () => this.beforeQuit());
     }
 
+    /** A check that found no newer version than this one. */
+    private nothingNewer(): void {
+        this.pendingRetry = null;
+        this.forgetFailures();
+        this.setState({ status: "idle", availableVersion: undefined, error: undefined });
+    }
+
     /**
      * Whether a version a check has just found is downloaded straight away: yes, unless the author
      * turned that off or cancelled this very version earlier in the session.
@@ -368,7 +471,20 @@ export class UpdateManager {
 
         if (this.canSelfUpdate()) {
             this.setState({ status: "checking", error: undefined, retryAt: undefined });
-            await this.pointAtSource();
+            const refusal = await this.pointAtSource();
+            if (refusal === NOTHING_NEWER) {
+                // Known without the updater, which would read the release's manifest to say so and
+                // fail on its missing signature.
+                this.nothingNewer();
+                return this.state;
+            }
+            if (refusal) {
+                // The only release on offer is one whose manifest is not signed. That is the answer
+                // to this check; the updater is not asked to look anywhere else.
+                this.app.logger.warn(`[Update] ${refusal.message}`);
+                this.fail(refusal);
+                return this.state;
+            }
             try {
                 await autoUpdater.checkForUpdates();
             } catch (error) {
@@ -388,10 +504,15 @@ export class UpdateManager {
      * Asked before every check rather than once, because which source is faster is a property of
      * the network the author is on today. The choice is remembered per version, so the six-hourly
      * recheck of a version already found does not time the sources again.
+     *
+     * Every feed set here is a release directory, because that is the provider that checks the
+     * manifest's signature. Returns the refusal when the sources had nothing but an unsigned
+     * manifest to offer, and `NOTHING_NEWER` when that manifest is of a version this Studio is
+     * already past; in both cases the updater is left where it was and must not be asked.
      */
-    private async pointAtSource(): Promise<void> {
+    private async pointAtSource(): Promise<UpdateSignatureError | typeof NOTHING_NEWER | null> {
         const preference = readUpdateSourcePreference(this.app.globalState.get(UPDATE_SOURCE_KEY));
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
             offer = await chooseUpdateSource({
                 fetch: updaterSessionFetch(),
@@ -402,16 +523,25 @@ export class UpdateManager {
                 log: message => this.app.logger.info("[Update]", message),
             });
         } catch (error) {
+            if (error instanceof UpdateSignatureError) {
+                this.offer = null;
+                return error;
+            }
             this.app.logger.warn(`[Update] Choosing where to update from failed: ${describeError(error)}`);
+        }
+        if (offer === NOTHING_NEWER) {
+            this.offer = null;
+            return NOTHING_NEWER;
         }
         this.offer = offer;
         if (!offer) {
-            this.app.logger.info(`[Update] No update source answered (${preference}); asking the packaged feed.`);
-            autoUpdater.setFeedURL(PACKAGED_FEED);
-            return;
+            this.app.logger.info(`[Update] No update source answered (${preference}); asking GitHub's latest release.`);
+            autoUpdater.setFeedURL(releaseDirectoryFeed(FALLBACK_FEED_URL));
+            return null;
         }
         this.sourceChoice = { version: offer.version, source: offer.source };
         autoUpdater.setFeedURL(releaseDirectoryFeed(offer.feedUrl));
+        return null;
     }
 
     /** The page of the release a check found, on the host it was found on. */
@@ -449,6 +579,10 @@ export class UpdateManager {
             }
 
             const latest = tag.replace(/^v/i, "");
+            if (!isPrereleaseVersion(this.state.currentVersion) && isPrereleaseVersion(latest)) {
+                this.setState({ status: "idle", availableVersion: undefined });
+                return this.state;
+            }
             if (compareVersions(latest, this.state.currentVersion) <= 0) {
                 this.setState({ status: "idle", availableVersion: undefined });
                 return this.state;
@@ -473,17 +607,26 @@ export class UpdateManager {
             this.setState({ status: "error", error: githubFailure ?? "GitHub did not answer." });
             return this.state;
         }
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
-            offer = await askGitCode(studioFetch as UpdateFetch);
+            offer = await askGitCode(studioFetch as UpdateFetch, undefined, this.state.currentVersion);
         } catch (error) {
+            if (error instanceof UpdateSignatureError) {
+                // Not a version to send anyone to a download page for.
+                this.app.logger.warn(`[Update] ${error.message}`);
+                this.setState({ status: "error", error: this.describeFailure(error) });
+                return this.state;
+            }
             this.app.logger.info(`[Update] GitCode did not answer: ${describeError(error)}`);
         }
         if (!offer) {
             this.setState({ status: "error", error: githubFailure ?? "GitCode did not answer." });
             return this.state;
         }
-        if (compareVersions(offer.version, this.state.currentVersion) <= 0) {
+        const prereleaseOnStableChannel = offer !== NOTHING_NEWER
+            && !isPrereleaseVersion(this.state.currentVersion)
+            && isPrereleaseVersion(offer.version);
+        if (offer === NOTHING_NEWER || prereleaseOnStableChannel || compareVersions(offer.version, this.state.currentVersion) <= 0) {
             this.setState({ status: "idle", availableVersion: undefined });
             return this.state;
         }
@@ -651,8 +794,16 @@ export class UpdateManager {
      * with `--nl-prepare`, silently and below normal priority, and reports how far it has got in a
      * file this polls. The copy is only trusted once the installer has written the version into it,
      * which it does last; any other ending leaves the update ready for a full install instead.
+     *
+     * Windows only. On macOS "downloaded" already means Squirrel.Mac holds the new bundle, and
+     * applying it is a swap it makes after the quit. On Linux AppImageUpdater holds the new
+     * AppImage to replace the running file on restart.
      */
     private async prepare(version: string): Promise<void> {
+        if (process.platform !== "win32") {
+            this.becomeReady(version, true);
+            return;
+        }
         const installer = this.downloaded;
         if (!installer || installer.version !== version) {
             this.becomeReady(version, false);
@@ -775,13 +926,18 @@ export class UpdateManager {
      *
      * Quitting with an update ready, rather than pressing this, still applies it silently: the user
      * asked Studio to go away, so nothing appears and nothing starts afterwards. See `beforeQuit`.
+     *
+     * On macOS the same call asks Squirrel.Mac to swap the bundle and relaunch it; on Linux
+     * AppImageUpdater replaces the AppImage and starts the new one. Neither shows an installer.
      */
     public installNow(): void {
         if (this.state.status !== "ready") {
             return;
         }
         this.app.logger.info(`[Update] Quitting to install${this.state.fastRestart ? " the prepared update" : ""}.`);
-        process.env[UPDATE_WAIT_PID_ENV] = String(process.pid);
+        if (process.platform === "win32") {
+            process.env[UPDATE_WAIT_PID_ENV] = String(process.pid);
+        }
         autoUpdater.quitAndInstall(false, true);
     }
 
@@ -799,7 +955,7 @@ export class UpdateManager {
         this.stopPreparing();
         const apply = this.state.status === "ready";
         autoUpdater.autoInstallOnAppQuit = apply;
-        if (apply) {
+        if (apply && process.platform === "win32") {
             process.env[UPDATE_WAIT_PID_ENV] = String(process.pid);
         }
     }
@@ -863,11 +1019,23 @@ export class UpdateManager {
     }
 
     /**
-     * What a failure is called on screen. A dropped connection by the few words that name it - the
+     * What a failure is called on screen. A manifest that was refused by what was wrong with its
+     * signature and which host served it; a dropped connection by the few words that name it - the
      * updater's own message carries a stack and a signed URL several hundred characters long -
      * and anything else by its first line. The whole of it is in the log either way.
      */
     private describeFailure(error: unknown): string {
+        if (error instanceof UpdateSignatureError) {
+            const translator = getMainTranslator(this.app);
+            switch (error.reason) {
+                case "missing":
+                    return translator.t("update.errors.unsigned", { host: error.host });
+                case "no-keys":
+                    return translator.t("update.errors.noVerificationKey");
+                default:
+                    return translator.t("update.errors.badSignature", { host: error.host });
+            }
+        }
         const raw = describeError(error);
         if (classifyDifferentialFailure(raw) === "network") {
             return getMainTranslator(this.app).t("update.errors.connection", { reason: summarizeDifferentialFailure(raw) });
@@ -877,7 +1045,13 @@ export class UpdateManager {
     }
 
     private setState(patch: Partial<UpdateState> & { status: UpdateStatus }): void {
-        this.state = { ...this.state, ...patch, canInstall: this.canSelfUpdate() };
+        const canInstall = this.canSelfUpdate();
+        this.state = {
+            ...this.state,
+            ...patch,
+            canInstall,
+            blockedReason: canInstall ? undefined : this.macBlocker ?? this.linuxBlocker ?? undefined,
+        };
         this.broadcast();
         // The tray's update row says what the state is, so it has to be rebuilt with it.
         this.app.trayManager?.rebuildMenu();

@@ -12,6 +12,8 @@ export function formatLintFinishedLine(report: Pick<LintReport, "counts" | "star
     return translate("lint.console.finishedCounts", {
         errors: translateN("common.count.errors", report.counts.error),
         warnings: translateN("common.count.warnings", report.counts.warning),
-        duration: `${((report.finishedAt - report.startedAt) / 1000).toFixed(1)}s`,
+        duration: translate("lint.console.durationSeconds", {
+            seconds: ((report.finishedAt - report.startedAt) / 1000).toFixed(1),
+        }),
     });
 }

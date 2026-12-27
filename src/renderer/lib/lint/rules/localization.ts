@@ -11,7 +11,8 @@ import {
     storyLocation,
     type LintTextSegmentRef,
 } from "./text/textSegments";
-import { clipLiteral, listInterfaceTextUnitSites } from "./ui";
+import { listInterfaceTextUnitSites } from "./ui";
+import { clipLiteral } from "../clipLiteral";
 
 /**
  * `localization` - whether the translation files still describe the script they were made from.

@@ -356,7 +356,7 @@ function SplitHalf({
     return (
         <section data-split-half={side} aria-label={label} className="flex h-full min-h-0 min-w-0 flex-col">
             <div className="flex min-h-7 shrink-0 items-center gap-2 border-b border-edge px-3">
-                <span className="min-w-0 truncate text-2xs font-medium text-fg-muted">{label}</span>
+                <span className="min-w-0 truncate text-2xs text-fg-muted">{label}</span>
             </div>
             <div
                 ref={scrollerRef}
@@ -431,7 +431,7 @@ function SplitRow({
             aria-label={action.label}
             onClick={action.onSelect}
             className={cn(
-                "w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                "w-full rounded-md text-left focus-visible:outline-none",
                 action.selected ? "bg-primary/10 ring-1 ring-primary/40" : "hover:bg-surface-raised",
             )}
         >

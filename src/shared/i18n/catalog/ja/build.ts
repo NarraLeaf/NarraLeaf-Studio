@@ -2,6 +2,10 @@ import type { LocaleNamespace } from "../types";
 
 /** `build` 日本語。製品ビルドのダイアログ、プラットフォームと形式の名前、状態のトースト。 */
 export const build = {
+    railAttention: {
+        warning: "このセクションに確認が必要な設定がある",
+        error: "このセクションにビルドを止める問題がある",
+    },
     dialog: {
         title: "配布用にビルド",
         start: "ビルド",
@@ -9,12 +13,15 @@ export const build = {
         runningBody: "このプロジェクトのビルドはすでに走っている。進み具合はコンソールに出る",
         viewConsole: "コンソールを見る",
         cancelBuild: "ビルドを中止",
+        cancelBuildConfirm: "進行中のビルドを中止するか",
+        cancelBuildDetail: "ここまでの成果は破棄され、次はやり直しになる",
     },
     platform: {
         windows: "Windows",
         macos: "macOS",
         linux: "Linux",
         web: "Web",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS",
     },
@@ -23,6 +30,7 @@ export const build = {
         macos: "この端末では macOS 向けにビルドできない",
         linux: "この端末では Linux 向けにビルドできない",
         web: "Web 向けのビルドはどの端末でもできる",
+        player: "Player 向けのビルドはどの端末でもできる",
         android: "Android 向けのビルドはどの端末でもできる",
         ios: "iOS 向けのビルドはどの端末でもできる",
     },
@@ -31,6 +39,7 @@ export const build = {
         macos: "Mac でのビルドが必要",
         linux: "Windows では使えない",
         web: "この端末では使えない",
+        player: "この端末では使えない",
         android: "この端末では使えない",
         ios: "この端末では使えない",
     },
@@ -40,6 +49,7 @@ export const build = {
         dmg: "ディスクイメージ",
         appimage: "AppImage",
         dir: "フォルダ",
+        nlgame: "Player ゲームパッケージ",
         apk: "APK",
         aab: "AAB",
         ipa: "IPA",
@@ -91,6 +101,7 @@ export const build = {
         productName: "製品名",
         productNameSource: "プロジェクト名から",
         appId: "アプリ ID",
+        playerGameId: "Player のゲーム ID",
         copyright: "著作権表示",
         icons: "アイコン",
         iconsHint: "アイコンをクリックすると「プロジェクト ▸ アプリ」で変えられる",
@@ -102,7 +113,7 @@ export const build = {
     },
     content: {
         protection: "アセットの保護",
-        protectionOn: "パッケージしたゲームの中で、アセットは暗号化される",
+        protectionOn: "デスクトップ向けのビルドで、アセットは暗号化される",
         protectionOff: "アセットは暗号化せずに配布される",
         plugins: "同梱するプラグイン",
         pluginsNone: "このゲームに同梱されるプラグインはない",
@@ -120,6 +131,20 @@ export const build = {
             off: "パッケージしたゲームは HTTP と HTTPS の要求をすべて拒否する",
             allowlist: "パッケージしたゲームはプロジェクトの許可一覧にあるアドレスだけに到達できる",
             any: "パッケージしたゲームは HTTP または HTTPS で任意のアドレスに到達できる",
+        },
+        mediaGap: {
+            someSafari: {
+                one: "{names} は一部のバージョンの Safari で再生できない（{platforms}）",
+                other: "{count} 件のファイルは一部のバージョンの Safari で再生できない（{platforms}）：{names}",
+            },
+            never: {
+                one: "{names} は {platforms} で再生できない",
+                other: "{count} 件のファイルは {platforms} で再生できない：{names}",
+            },
+        },
+        opaqueOverlay: {
+            one: "{names} は Safari で透過を失い、ステージを覆う（{platforms}）",
+            other: "{count} 件のオーバーレイ素材は Safari で透過を失い、ステージを覆う（{platforms}）：{names}",
         },
     },
     /**
@@ -217,6 +242,13 @@ export const build = {
         macIdentityNotDeveloperId: "配布用ではない",
         notarized: "Apple の公証済み",
         notNotarized: "公証していない。初回起動時に Gatekeeper がプレイヤーへ警告を出す",
+        linuxIntegrity: "Linux ビルドは署名の有無にかかわらず改ざん検査が行われない。ビルドを手にした人はゲームファイルを書き換え、パックされた内容を読み出せる",
+        fingerprint: "フィンガープリント {fingerprint}",
+        generateKey: "新しいキーを生成…",
+        generateKeyTitle: "Player 発行者の秘密鍵を保存",
+        generateKeyHint: "Studio は秘密鍵を選んだ場所にバックアップとして保存してから、このマシンの資格情報庫に追加する。このファイルは大切に保管すること。インストール済みのゲームはこのキーを記憶しており、差し替えると次の更新で全員に警告が表示される",
+        generateKeyNeedsLabel: "先に名前を入力",
+        generateKeyInProject: "キーはプロジェクトのフォルダー内には保存できない。プロジェクトを受け取った人があなたの名前で署名できてしまう。別の場所を選ぶ",
         kind: {
             "windows-pfx": "証明書ファイル",
             "windows-store": "Windows の証明書ストア",
@@ -226,6 +258,7 @@ export const build = {
             "android-keystore": "リリース用キーストア",
             "ios-apple": "Apple の識別情報",
             "linux-gpg": "GPG 鍵",
+            "player-ed25519": "Player 発行者キー",
         },
         field: {
             kind: "種類",
@@ -250,12 +283,14 @@ export const build = {
             notaryKey: "公証用の鍵（.p8）",
             notaryKeyId: "公証用の鍵 ID",
             notaryIssuerId: "公証の発行者 ID",
+            playerKey: "秘密鍵（.pem）",
         },
     },
     output: {
         artifacts: "成果物",
         artifactsEmpty: "作られるファイルを見るには対象を選ぶ",
             includeDlc: "このバリアントの DLC も書き出す",
+            includeDlcDesktopOnly: "DLC は Windows、macOS、Linux のビルドでのみ書き出される",
             includeDlcHint: {
                 one: "{count} 件の DLC を、インストーラーの隣にある専用のフォルダーへ書き出します。",
                 other: "{count} 件の DLC を、インストーラーの隣にそれぞれ専用のフォルダーで書き出します。",
@@ -290,6 +325,7 @@ export const build = {
         "version-invalid": "バージョン {version} はセマンティックバージョンとして不正で、ビルドは失敗する",
         "version-missing": "バージョンが未設定。ゲームは 0.0.0 としてビルドされる",
         "identifier-missing": "プロジェクトの識別子が未設定。アプリ ID の {appId} を使う",
+        "player-publisher-missing": "発行者 ID も作者名もないため、ゲーム ID は @narraleaf で始まる。NarraLeaf Player では、同じ識別子を持つ他の人のゲームと互いに上書きされる。「プロジェクト ▸ 設定 ▸ NarraLeaf Player」で発行者 ID を入力する",
         // ビルド自身も同じファイルで止まるので、前提を置いた話ではなく、何で止まったかを言う。
         "variants-unreadable": "プロジェクトのビルドバリアントを読めなかった：{reason}",
         // プラットフォームを問わない書き方。モバイル向けのビルドはシェル自身の
@@ -330,6 +366,7 @@ export const build = {
             "{plugin} の {sidecar} プログラムは、実行できない状態のまま {platform} の成果物に入る。"
             + "{targetPlatform} 向けのビルドは {targetPlatform} の端末で行う",
         "web-unprotected": "Web 書き出しにアセットの保護は効かない。そのファイル群は保護されずに配布される",
+        "player-unprotected": "Player ゲームパッケージにアセットの保護は効かない",
         "mobile-unprotected": "Android と iOS のパッケージにアセットの保護は効かない",
         // 横に「作成」ボタンがあるので、文は結果だけを述べ、対処はボタンに任せる。
         "distribution-key-missing": "配布キーが未作成。このビルドで作られるゲームは今後パッチを受け入れない",
@@ -346,11 +383,12 @@ export const build = {
         "bundleid-ios-adjusted": "アプリ ID の {appId} は iOS のバンドル識別子として不正なので、ビルドは {bundleId} で出す",
         // 各社の警告画面の名前は出さない。「Gatekeeper」も「SmartScreen」も作者の語彙ではなく、
         // 起きることはどちらも同じ。詳しい話は `build` のヘルプトピックにある。
-        unsigned: "コード署名していない。プレイヤーが初めて開くとき、セキュリティの警告が出ることがある",
+        unsigned: "コード署名していない。プレイヤーが初めて開くとき、セキュリティの警告が出ることがある。ゲームファイルの改ざん検査も行われないため、ビルドを手にした人はファイルを書き換え、パックされた内容を読み出せる",
         "unsigned-android": "手元のデバッグ用の識別情報で署名している。サイドロードには使えるが、これで署名した AAB は Google Play のアップロード鍵として使えない。リリース用キーストアを選んで署名する",
         // 証明書チェーンの注意はここに置く。作者が .p12 を書き出すのはこの文を読んでいる最中で、
         // 末端だけを書き出すと署名の段階でそのまま失敗する。
         "unsigned-ios": "この .ipa は署名されておらず、iOS は署名のないものを一切インストールしない。Apple の署名資格情報を選ぶ。.p12 はキーチェーンアクセスから発行元の証明書チェーンごと書き出す。そうしないと署名に失敗する",
+        "unsigned-player": "Player パッケージは未署名。インストールはできるが、更新があなたからのものか確認できず、別の発行者のパッケージでも警告が出ない。「プロジェクト ▸ 設定 ▸ 署名」で Player 発行者キーを生成またはインポートすること",
         "signing-credential-missing": "{platform} の署名資格情報がこの端末にない。ここで読み込むか、選択を外して {platform} を署名なしでビルドする",
         "signing-credential-expired": "{platform} の署名証明書は今日の時点で有効ではない（有効期間は {notBefore} から {notAfter}）ので、署名は失敗する。発行元で更新し、新しいものを読み込む",
         "signing-credential-expiring": "{platform} の署名証明書は {notAfter} に期限が切れる。それより前に署名したビルドは有効なまま。以降は更新した証明書が必要",
@@ -368,6 +406,8 @@ export const build = {
         "output-not-empty": "出力フォルダが空ではない。このビルドは名前の一致するファイルを上書きする",
     },
     webStaticNotice: "Web ビルドは、どのウェブサーバーにも置ける静的サイト。アセットの暗号化と HTTP の制限は効かない",
+    playerTargetHint: "1 つの .nlgame ファイルになる。プレイヤーは先に NarraLeaf Player をインストールし、そこでこのファイルを開く。DLC は含まれず、アセットの暗号化とネットワークポリシーは効かない",
+    playerStaticNotice: "アセットの暗号化とネットワークポリシーは Player パッケージには効かない",
     toast: {
         submitted: "ビルドを開始した。進み具合はコンソールに出る",
         done: "ビルドが完了した",
@@ -386,6 +426,7 @@ export const build = {
      */
     report: {
         title: "ビルドレポート",
+        loadFailed: "前回のビルドの記録を読み込めなかった",
         empty: "報告できるビルドはない",
         outcome: {
             done: "成功",

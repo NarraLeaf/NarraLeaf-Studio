@@ -1,3 +1,4 @@
+import { applyAssetSetOpToDocument } from "@shared/authority/project";
 import { loadDocument, saveDocument, type DocumentStorage } from "@shared/documents/documentIo";
 import { assetSetsSpec } from "@shared/documents/specs";
 import type { DocumentCorruptError } from "@shared/documents/types";
@@ -29,6 +30,9 @@ import { projectHistoryScope } from "../history/historyScopes";
 import { Service } from "../Service";
 import { Services, WorkspaceContext } from "../services";
 import { EventEmitter } from "../ui/EventEmitter";
+import { planRecordRestore } from "@/lib/live/recordRestore";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 import type { AssetType } from "./assetTypes";
 
 /**
@@ -103,6 +107,8 @@ export class AssetSetService extends Service<AssetSetService> {
     private revision = 0;
     /** Where set edits go instead of into the document, when something else owns them. */
     private opSink: AssetSetOpSink | null = null;
+    /** Sets stated to a team server and not back yet; see {@link updateSet}. */
+    private readonly inFlight = new InFlightRecords<AssetSet>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -154,8 +160,13 @@ export class AssetSetService extends Service<AssetSetService> {
             );
         }
         this.autoSaver.cancel();
+        const current = this.document;
         const updated = normalizeProjectAssetSets(document);
         await saveDocument(assetSetsSpec, this.storage(), assetSetsSpec.pathFor(), updated);
+        // A later edit owns the live document and its scheduled save while this write is in flight.
+        if (this.document !== current) {
+            return;
+        }
         this.document = updated;
         this.setDirty(false);
         this.events.emit("setsChanged", this.listSets());
@@ -226,16 +237,17 @@ export class AssetSetService extends Service<AssetSetService> {
 
     /** Replace one set, leaving the others where they are. The shape every field edit uses. */
     public updateSet(id: string, update: (set: AssetSet) => AssetSet, label?: HistoryLabel): void {
-        const existing = this.getSet(id);
         // The sink is asked with the record as it WOULD have been written, never with the edit that
         // produced it: an edit states an intention and every machine would resolve it against its
-        // own copy. See {@link AssetSetOpSink}.
-        if (existing && this.opSink?.handle({
-            op: "update-asset-set",
-            setId: id,
-            set: update(structuredClone(existing)),
-        })) {
-            return;
+        // own copy. See {@link AssetSetOpSink}. Built on the record still on its way, when there is
+        // one, so a second edit before the first one's effect comes back does not put it back.
+        const existing = this.opSink ? this.inFlight.base(id, this.getSet(id)) : undefined;
+        if (existing) {
+            const set = update(structuredClone(existing));
+            if (this.opSink?.handle({ op: "update-asset-set", setId: id, set })) {
+                this.inFlight.note(id, set);
+                return;
+            }
         }
         this.applySetMutation(
             sets => sets.map(set => (set.id === id ? update(structuredClone(set)) : set)),
@@ -274,6 +286,7 @@ export class AssetSetService extends Service<AssetSetService> {
         };
         // Appended, which is what `beforeId: null` says.
         if (this.opSink?.handle({ op: "create-asset-sets", creates: [{ set, beforeId: null }] })) {
+            this.inFlight.note(set.id, set, { created: true });
             return set;
         }
         this.applySetMutation(sets => [...sets, set], assetSetLabel("add", set.name));
@@ -452,15 +465,45 @@ export class AssetSetService extends Service<AssetSetService> {
         after: ProjectAssetSetDocument,
         label: HistoryLabel,
     ): void {
-        const restore = (snapshot: ProjectAssetSetDocument) => {
+        const restore = (snapshot: ProjectAssetSetDocument, expected: ProjectAssetSetDocument, direction: "undo" | "redo") => {
+            if (this.opSink) {
+                this.restoreThroughSink(expected, snapshot, direction);
+                return;
+            }
             this.document = structuredClone(snapshot);
             this.commitMutation();
         };
         this.getContext().services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
             label,
-            undo: () => restore(before),
-            redo: () => restore(after),
+            undo: () => restore(before, after, "undo"),
+            redo: () => restore(after, before, "redo"),
         });
+    }
+
+    /*
+     * ⚠ A step recorded offline in a team project and taken after it reconnected must not write the
+     * snapshot back: the server owns the document by then, and the snapshot would overwrite every
+     * record other authors changed meanwhile, on this machine alone. What the step changed goes back
+     * through the server instead, record by record (`@/lib/live/recordRestore`), and only while those
+     * records still read as the step left them.
+     */
+    private restoreThroughSink(from: ProjectAssetSetDocument, to: ProjectAssetSetDocument, direction: "undo" | "redo"): void {
+        const plan = planRecordRestore(from.sets, to.sets, this.getDocument().sets);
+        if (plan.conflict) {
+            refuseTeamStep(this.getContext(), direction, "changed");
+        }
+        if (plan.deletes.length > 0) {
+            this.opSink?.handle({ op: "delete-asset-sets", setIds: plan.deletes });
+        }
+        if (plan.creates.length > 0) {
+            this.opSink?.handle({
+                op: "create-asset-sets",
+                creates: plan.creates.map(({ record, beforeId }) => ({ set: structuredClone(record), beforeId })),
+            });
+        }
+        for (const set of plan.updates) {
+            this.opSink?.handle({ op: "update-asset-set", setId: set.id, set: structuredClone(set) });
+        }
     }
 
     /* --------------------------------------------------------------- the live-session seam */
@@ -468,6 +511,7 @@ export class AssetSetService extends Service<AssetSetService> {
     /** Send set edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: AssetSetOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /** The sets as they stand, or null before this window has read them. What a digest reads. */
@@ -486,53 +530,11 @@ export class AssetSetService extends Service<AssetSetService> {
      * stack would be a whole-document snapshot taken before anybody else joined.
      */
     public applyLiveOp(op: LiveAssetSetOp): void {
-        switch (op.op) {
-            case "create-asset-sets":
-                this.commitSets(sets => {
-                    const next = sets.filter(set => !op.creates.some(create => create.set.id === set.id));
-                    for (const create of op.creates) {
-                        const index = create.beforeId === null
-                            ? -1
-                            : next.findIndex(set => set.id === create.beforeId);
-                        next.splice(index < 0 ? next.length : index, 0, structuredClone(create.set));
-                    }
-                    return next;
-                });
-                return;
-            case "update-asset-set":
-                this.commitSets(sets => sets.map(set => (
-                    set.id === op.setId ? { ...structuredClone(op.set), id: op.setId } : set
-                )));
-                return;
-            case "delete-asset-sets": {
-                // Tolerant of a set that is already gone, with `delete-character-group`: the second
-                // of two deletions changes nothing.
-                const doomed = new Set(op.setIds);
-                this.commitSets(sets => sets.filter(set => !doomed.has(set.id)));
-                return;
-            }
-            case "move-asset-sets": {
-                const moves = new Map(op.moves.map(move => [move.setId, move.groupId]));
-                this.commitSets(sets => sets.map(set => {
-                    if (!moves.has(set.id)) {
-                        return set;
-                    }
-                    const groupId = moves.get(set.id) ?? null;
-                    // The key is removed rather than set to undefined: the two read alike in
-                    // TypeScript and are not the same document to a canonical encoder or a digest.
-                    const { groupId: _current, ...rest } = set;
-                    return groupId ? { ...rest, groupId } : rest;
-                }));
-                return;
-            }
-            default: {
-                // A verb with no applier would otherwise be a silent no-op: the effect lands on
-                // every other machine in the room and not on this one, and nothing says so until a
-                // digest disagrees one message later.
-                const unapplied: never = op;
-                throw new RendererError(`No applier for live asset set operation: ${JSON.stringify(unapplied)}`);
-            }
-        }
+        const document = { sets: [...this.getDocument().sets] };
+        // The same applier the Team server runs over the file it holds (`@shared/authority/project`),
+        // so a document both apply one operation to comes out the same.
+        applyAssetSetOpToDocument(document, structuredClone(op));
+        this.commitSets(() => document.sets as AssetSet[]);
     }
 
     /** {@link applySetMutation} without the undo step. What an effect being applied goes through. */

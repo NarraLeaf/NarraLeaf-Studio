@@ -13,8 +13,6 @@
 import type { CompiledMatcher } from "@/lib/workspace/services/search/textMatcher";
 import type { VoiceTableRow } from "./VoiceRows";
 
-/** The speaker filter standing down. Cannot collide: a character's key is a UUID. */
-export const ALL_SPEAKERS_VALUE = "__all__";
 /** Narration is one bucket: it is read by whoever the project casts as its voice, not by a character. */
 export const NARRATION_GROUP_KEY = "__narration__";
 /** Every choice option shares one bucket on the character axis: an option has no speaker. */
@@ -56,20 +54,21 @@ export function isBareSpeakerKey(key: string): boolean {
 }
 
 /**
- * The rows left after the speaker filter and the search, in the order they came in.
+ * The rows left after the speaker filters and the search, in the order they came in.
  *
  * `haystack` is the row's searchable text, which is the table's business: a director looks for a take
  * by its line, by its clip's name or by the direction written on it, and all three are on the row.
  */
 export function scopeVoiceRows<T extends VoiceSpeakerRow>(
     rows: readonly T[],
-    speakerFilter: string,
+    speakerFilters: readonly string[],
     matcher: CompiledMatcher | null,
     haystack: (row: T) => string,
 ): readonly T[] {
     let out = rows;
-    if (speakerFilter !== ALL_SPEAKERS_VALUE) {
-        out = out.filter(row => voiceSpeakerKey(row) === speakerFilter);
+    if (speakerFilters.length > 0) {
+        const wanted = new Set(speakerFilters);
+        out = out.filter(row => wanted.has(voiceSpeakerKey(row)));
     }
     if (matcher) {
         out = out.filter(row => matcher.test(haystack(row)));

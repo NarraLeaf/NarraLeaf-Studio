@@ -1,11 +1,19 @@
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { HintPopover } from "@/lib/components/elements";
-import type { BaseFieldDefinition } from "../types";
+import type { BaseFieldDefinition, FieldType } from "../types";
 import { useComparisonFieldMark } from "./comparisonFieldMarks";
+import { useMixedValue } from "@/lib/components/elements/mixedValue";
+import { useTranslation } from "@/lib/i18n";
+
+/** Fields whose control has no way of its own to show that the selected elements differ. */
+const SAYS_NOTHING_ITSELF: ReadonlySet<FieldType> = new Set<FieldType>(["custom", "tags", "iconButtonGroup"]);
 
 interface FieldLabelRowProps {
     field: BaseFieldDefinition;
     /** The control the label names, for the fields that give theirs an id. */
     htmlFor?: string;
+    /** Dragging the label sideways changes the number, as the icon of an icon input does. */
+    onScrubPointerDown?: (event: ReactPointerEvent<HTMLLabelElement>) => void;
 }
 
 /**
@@ -21,14 +29,20 @@ interface FieldLabelRowProps {
  * Studio's own tooltip like every other one, and the same sentence is the dot's accessible name, so
  * it is not only available to a pointer.
  */
-export function FieldLabelRow({ field, htmlFor }: FieldLabelRowProps) {
+export function FieldLabelRow({ field, htmlFor, onScrubPointerDown }: FieldLabelRowProps) {
+    const { t } = useTranslation();
     const mark = useComparisonFieldMark(field.id);
+    const mixed = useMixedValue();
     if (!field.label) {
         return null;
     }
     return (
         <div className="mb-1 flex items-center gap-1.5">
-            <label htmlFor={htmlFor} className="text-xs font-medium text-fg-muted">
+            <label
+                htmlFor={htmlFor}
+                className={onScrubPointerDown ? "cursor-ew-resize select-none text-2xs text-fg-muted" : "text-2xs text-fg-muted"}
+                onPointerDown={onScrubPointerDown}
+            >
                 {field.label}
             </label>
             {mark ? (
@@ -39,6 +53,9 @@ export function FieldLabelRow({ field, htmlFor }: FieldLabelRowProps) {
                     data-comparison-differs
                     className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
                 />
+            ) : null}
+            {mixed && SAYS_NOTHING_ITSELF.has(field.type) ? (
+                <span className="text-2xs text-fg-subtle">{t("properties.layout.mixed")}</span>
             ) : null}
             {field.tip ? <HintPopover text={field.tip} /> : null}
         </div>

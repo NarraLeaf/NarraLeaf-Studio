@@ -5,7 +5,7 @@ import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement, type UILayout } from "@shared/types/ui-editor/document";
 import { commandI18nStore } from "@/lib/i18n";
-import { ensureWidgetModulesRegistered } from "@/lib/ui-editor/widget-modules/registryInstance";
+import { ensureWidgetModulesRegistered } from "@/lib/ui-editor/widget-modules/registerBuiltinWidgetModules";
 import { HistoryService } from "../history/HistoryService";
 import { blueprintHistoryScope, projectHistoryScope, storySceneHistoryScope, uiSurfaceHistoryScope } from "../history/historyScopes";
 import { Services } from "../services";
@@ -74,7 +74,7 @@ function interfaceDocument(): UIDocument {
     } as UIDocument;
 }
 
-function createHarness() {
+function createHarness(options: { team?: { landed: boolean; refused: boolean } } = {}) {
     const history = new HistoryService();
     const story = new StoryService();
     const uidoc = new UIDocumentService();
@@ -107,7 +107,14 @@ function createHarness() {
                     case Services.UIDocument: return uidoc;
                     case Services.UIEditorHistory: return uiHistory;
                     case Services.UIGraph:
-                        return { getDocument: () => graphDocument, applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument) };
+                        return {
+                            getDocument: () => graphDocument,
+                            applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument),
+                            // Not a team project: nothing is sent, so there is nothing to wait for.
+                            collectSinkWrites: <T,>(action: () => T) => ({ result: action(), sent: [] }),
+                            sinkWritesLanded: () => true,
+                            onGraphsChanged: () => () => undefined,
+                        };
                     case Services.LocalBlueprint: return local;
                     case Services.UIBlueprintLifecycle: return { syncFromUidoc: () => undefined };
                     case Services.Assets: return { getAssets: () => ({}) };
@@ -119,6 +126,12 @@ function createHarness() {
                     case Services.AssetSets: return { listSets: () => [] };
                     case Services.Localization:
                         return { getKeysIfLoaded: () => undefined, loadKeys: async () => null, getConfiguration: () => ({ sourceLocale: "en", locales: [] }) };
+                    case Services.TeamDocuments:
+                        if (!options.team) throw new Error(`Unexpected service ${id}`);
+                        // A team server answering every write the way `TeamDocumentsService.sendAndAwait` does.
+                        return {
+                            sendAndAwait: async (action: () => unknown) => ({ result: action(), ...options.team }),
+                        };
                     default: throw new Error(`Unexpected service ${id}`);
                 }
             },
@@ -568,6 +581,31 @@ describe("ui_apply", () => {
         const refused = await refusal(run(uiApply, { source: "surface \"Title\" {\n  nl.nope \"x\"\n}\n" }));
         expect(refused.code).toBe("check_failed");
         expect(JSON.stringify(uidoc.getDocument())).toBe(before);
+    }, 60_000);
+
+    it("reports a team session's local refusal instead of an apply that never happened", async () => {
+        const { uidoc, steps, writes, run } = createHarness({ team: { landed: true, refused: false } });
+        const shown = await showPage(run);
+        const before = JSON.stringify(uidoc.getDocument());
+        // The sink an area-restricted or synchronizing session installs: the edit is consumed unsent.
+        uidoc.setOperationSink({ handle: () => "refused" });
+
+        const refused = await refusal(run(uiApply, { source: shown.text.replace("Hello", "Welcome back") }));
+        expect(refused.code).toBe("unavailable");
+        expect(refused.message).toMatch(/team session refused/i);
+        expect(JSON.stringify(uidoc.getDocument())).toBe(before);
+        expect(steps(uiSurfaceHistoryScope("page"))).toBe(0);
+        expect(writes).toEqual([]);
+    }, 60_000);
+
+    it("reports the team server's refusal instead of an apply that never landed", async () => {
+        const { writes, run } = createHarness({ team: { landed: false, refused: true } });
+        const shown = await showPage(run);
+
+        const refused = await refusal(run(uiApply, { source: shown.text.replace("Hello", "Welcome back") }));
+        expect(refused.code).toBe("unavailable");
+        expect(refused.message).toMatch(/team server refused/i);
+        expect(writes).toEqual([]);
     }, 60_000);
 });
 

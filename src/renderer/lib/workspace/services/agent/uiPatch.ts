@@ -27,7 +27,15 @@
  * Comments in English per project convention.
  */
 
-import { getUIComponentLink, isLinkedUIComponentElement, type UIDocument, type UIElement, type UILayout, type UISurface } from "@shared/types/ui-editor/document";
+import {
+    getUIComponentLink,
+    isLinkedUIComponentElement,
+    type UIDocument,
+    type UIElement,
+    type UILayout,
+    type UILayoutSizing,
+    type UISurface,
+} from "@shared/types/ui-editor/document";
 import { isAppearanceModel, type AppearanceModel } from "@shared/types/ui-editor/appearance";
 import { buildUIComponentEditorSurfaceId } from "@shared/types/ui-editor/componentInstanceKey";
 import type { HistoryLabel } from "../history/historyModel";
@@ -56,6 +64,9 @@ export type UIPatchOp = {
     y?: number;
     width?: number;
     height?: number;
+    widthSizing?: UILayoutSizing;
+    heightSizing?: UILayoutSizing;
+    positioning?: "auto" | "absolute";
     props?: Record<string, unknown>;
     /**
      * instantiate/set: values for a placed component's params, by param id - what a `.ui` file writes
@@ -287,6 +298,22 @@ function layoutPatchOf(op: UIPatchOp): Partial<UILayout> {
         }
         patch[key] = value;
     }
+    for (const key of ["widthSizing", "heightSizing"] as const) {
+        const value = op[key];
+        if (value === undefined) {
+            continue;
+        }
+        if (value !== "fixed" && value !== "hug" && value !== "fill") {
+            throw new Error(`${key} must be "fixed", "hug", or "fill"`);
+        }
+        patch[key] = value;
+    }
+    if (op.positioning !== undefined) {
+        if (op.positioning !== "auto" && op.positioning !== "absolute") {
+            throw new Error(`positioning must be "auto" or "absolute"`);
+        }
+        patch.positioning = op.positioning;
+    }
     return patch;
 }
 
@@ -345,7 +372,7 @@ function writeAtPath(base: unknown, path: readonly string[], value: unknown): Re
 }
 
 /** Every key an element's layout holds, with the type a value for it must have. */
-const LAYOUT_KEY_TYPES: Readonly<Record<keyof UILayout, "number" | "boolean">> = {
+const LAYOUT_KEY_TYPES: Readonly<Record<keyof UILayout, "number" | "boolean" | "string">> = {
     x: "number",
     y: "number",
     width: "number",
@@ -354,13 +381,25 @@ const LAYOUT_KEY_TYPES: Readonly<Record<keyof UILayout, "number" | "boolean">> =
     opacity: "number",
     visible: "boolean",
     lockAspectRatio: "boolean",
+    widthSizing: "string",
+    heightSizing: "string",
+    positioning: "string",
 };
 
 /** The layout keys a placed component takes on the page; the rest come from its definition. */
-const LINKED_LAYOUT_KEYS = new Set<string>(["x", "y", "width", "height", "rotation"]);
+const LINKED_LAYOUT_KEYS = new Set<string>([
+    "x",
+    "y",
+    "width",
+    "height",
+    "rotation",
+    "widthSizing",
+    "heightSizing",
+    "positioning",
+]);
 
 function readLayoutValue(key: string, value: unknown): unknown {
-    const expected = (LAYOUT_KEY_TYPES as Record<string, "number" | "boolean" | undefined>)[key];
+    const expected = (LAYOUT_KEY_TYPES as Record<string, "number" | "boolean" | "string" | undefined>)[key];
     if (!expected) {
         throw new Error(`an element's layout has no "${key}" (it holds ${Object.keys(LAYOUT_KEY_TYPES).join(", ")})`);
     }
@@ -369,6 +408,17 @@ function readLayoutValue(key: string, value: unknown): unknown {
     }
     if (expected === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
         throw new Error(`layout.${key} must be a number`);
+    }
+    if (expected === "string") {
+        if (key === "widthSizing" || key === "heightSizing") {
+            if (value !== "fixed" && value !== "hug" && value !== "fill") {
+                throw new Error(`layout.${key} must be "fixed", "hug", or "fill"`);
+            }
+        } else if (key === "positioning") {
+            if (value !== "auto" && value !== "absolute") {
+                throw new Error(`layout.positioning must be "auto" or "absolute"`);
+            }
+        }
     }
     if ((key === "width" || key === "height") && (value as number) < 0) {
         throw new Error(`layout.${key} cannot be negative`);

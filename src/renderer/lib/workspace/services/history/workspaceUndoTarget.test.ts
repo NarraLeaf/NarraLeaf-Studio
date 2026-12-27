@@ -3,8 +3,10 @@ import { PROPERTIES_PANEL_ID } from "@/apps/workspace/modules/properties/propert
 import { SEARCH_PANEL_ID } from "@/apps/workspace/modules/search/searchPanelId";
 import { FocusArea } from "../ui/types";
 import type { HistoryService } from "./HistoryService";
-import { projectHistoryScope, searchReplaceHistoryScope } from "./historyScopes";
+import { blueprintHistoryScope, projectHistoryScope, searchReplaceHistoryScope } from "./historyScopes";
 import { isEditorOwnedFocus, isSearchPanelFocus, resolveWorkspaceUndoScope } from "./workspaceUndoTarget";
+import { STORY_VARIABLES_PANEL_ID } from "@/apps/workspace/modules/story-variables/storyVariablesPanelId";
+import { VARIABLE_PANEL_HISTORY_SCOPE_ID } from "../ui-editor/variablePanelHistory";
 
 function historyWithActiveScope(scopeId: string | null): HistoryService {
     return { getActiveScopeId: () => scopeId } as unknown as HistoryService;
@@ -15,6 +17,12 @@ describe("resolveWorkspaceUndoScope", () => {
         const history = historyWithActiveScope("story-scene:s:1");
         expect(resolveWorkspaceUndoScope(history, { area: FocusArea.Editor, targetId: "tab" }))
             .toBe("story-scene:s:1");
+    });
+
+    it("takes the scope of the editor in front while the focus is on its tab", () => {
+        const strip = { area: FocusArea.EditorTabs, targetId: "main" };
+        expect(resolveWorkspaceUndoScope(historyWithActiveScope("ui-surface:page-1"), strip)).toBe("ui-surface:page-1");
+        expect(resolveWorkspaceUndoScope(historyWithActiveScope(null), strip)).toBe(projectHistoryScope());
     });
 
     it("falls back to the project scope for an editor that has no history of its own", () => {
@@ -30,6 +38,17 @@ describe("resolveWorkspaceUndoScope", () => {
             // not rewrite a scene the author cannot see, even though one is open behind it.
             const history = historyWithActiveScope("story-scene:s:1");
             expect(resolveWorkspaceUndoScope(history, { area })).toBe(projectHistoryScope());
+        },
+    );
+
+    it.each([FocusArea.LeftPanel, FocusArea.RightPanel, FocusArea.BottomPanel])(
+        "takes the variables panel's own stack while it has focus (%s)",
+        area => {
+            // Its edits ride the blueprint channel under a fixed id; the project stack never holds
+            // them, so Ctrl+Z there used to do nothing.
+            const history = historyWithActiveScope("story-scene:s:1");
+            expect(resolveWorkspaceUndoScope(history, { area, targetId: STORY_VARIABLES_PANEL_ID }))
+                .toBe(blueprintHistoryScope(VARIABLE_PANEL_HISTORY_SCOPE_ID));
         },
     );
 

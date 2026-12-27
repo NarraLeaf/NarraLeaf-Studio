@@ -4,7 +4,7 @@ import { LOCALIZED_COMMANDS_DEFAULT } from "@/lib/settings/commandLanguageOption
 import { storyExpr as en } from "@shared/i18n/catalog/en/storyExpr";
 import { createTranslator } from "@shared/i18n";
 import type { TranslationKey } from "@shared/i18n";
-import { getCommandLineReason, storyCommandReasonParams } from "./storyCommandReason";
+import { getCommandLineDraftReason, getCommandLineReason, storyCommandReasonParams } from "./storyCommandReason";
 import type { StoryCommandContext } from "./storyCommandResolution";
 import { EMPTY_STORY_COMMAND_CONTEXT, EMPTY_STORY_COMMAND_STAGE_OBJECTS } from "./storyCommandResolution";
 
@@ -308,6 +308,17 @@ describe("getCommandLineReason", () => {
  * another word out of the same sentence and has to answer the same way, and 見た目 - which appears in
  * no Chinese or English string at all - has to answer from the Japanese catalogue.
  */
+describe("a committed draft's reason", () => {
+    it("names the unknown command without waiting for a space after it", () => {
+        expect(getCommandLineReason("/xqjzzy", CONTEXT, { typing: true })).toBeNull();
+        expect(getCommandLineDraftReason("/xqjzzy", CONTEXT)?.key).toBe("storyExpr.reason.unknownCommand");
+    });
+
+    it("has none for a line that has become complete", () => {
+        expect(getCommandLineDraftReason("/bg forest", CONTEXT)).toBeNull();
+    });
+});
+
 describe("the nearest match to a word that names no command", () => {
     afterEach(() => {
         commandI18nStore.setPreference(LOCALIZED_COMMANDS_DEFAULT);

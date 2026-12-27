@@ -1,8 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { ClipboardEvent, CSSProperties, KeyboardEvent } from "react";
-import type { StoryInlineEvent, StoryInterpolationRef, StoryRichRun, StoryTextEffect, StoryTextEmphasis } from "@shared/types/story";
+import type { StoryInlineEvent, StoryInlineImage, StoryInterpolationRef, StoryRichRun, StoryTextEffect, StoryTextEmphasis } from "@shared/types/story";
+import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { cleanStoryTextEffect, isStoryTextEmphasis } from "@shared/utils/storyTextMarks";
 import type { StoryCaretTarget } from "./storySceneEditorTypes";
+import { textEffectTitle } from "./textEffectTitle";
 import { parseColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -24,6 +26,7 @@ import {
     sameMarkValue,
     setSelectionUnitRange,
     spliceRuns,
+    STORY_MARK_SPAN_ATTRIBUTE,
     totalUnits,
     unitOffsetFromPoint,
     unitOffsetOfElement,
@@ -130,7 +133,19 @@ export type InterpolationClickInfo = {
 
 export type EventClickInfo = {
     unit: number;
+    /**
+     * Which of the line's event chips this is, counting from 0 in reading order. Each chip is one
+     * `{ event }` run, so it is also the run's index among the line's event runs - what the settings
+     * need to work out the fade it inherits from the changes before it.
+     */
+    eventIndex: number;
     value: StoryInlineEvent;
+    anchor: { top: number; left: number; bottom: number };
+};
+
+export type ImageClickInfo = {
+    unit: number;
+    value: StoryInlineImage;
     anchor: { top: number; left: number; bottom: number };
 };
 
@@ -188,13 +203,18 @@ export type RichTextInputHandle = {
     insertPause: (pause: number | true) => void;
     updatePauseAt: (unit: number, pause: number | true) => void;
     removePauseAt: (unit: number) => void;
-    insertInterpolation: (interp: StoryInterpolationRef) => void;
+    /** Inserts the chip at the caret and answers where it landed (for a picker to open on), or null. */
+    insertInterpolation: (interp: StoryInterpolationRef) => InterpolationClickInfo | null;
     updateInterpolationAt: (unit: number, interp: StoryInterpolationRef) => void;
     removeInterpolationAt: (unit: number) => void;
     /** Insert an event chip; returns the click-info to open its editor right away, or null if it did not land. */
     insertEvent: (event: StoryInlineEvent) => EventClickInfo | null;
     updateEventAt: (unit: number, event: StoryInlineEvent) => void;
     removeEventAt: (unit: number) => void;
+    /** Insert an inline image chip; returns its click-info so its editor can open immediately. */
+    insertImage: (image: StoryInlineImage) => ImageClickInfo | null;
+    updateImageAt: (unit: number, image: StoryInlineImage) => void;
+    removeImageAt: (unit: number) => void;
     /**
      * Write `replacement` over units `[start, end)` — an accepted spelling suggestion.
      *
@@ -292,6 +312,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     onPauseClick?: (info: PauseClickInfo) => void;
     onInterpolationClick?: (info: InterpolationClickInfo) => void;
     onEventClick?: (info: EventClickInfo) => void;
+    onImageClick?: (info: ImageClickInfo) => void;
     /**
      * Spellchecking for this field. Omitted (or carrying no language), nothing is checked and the
      * overlay draws nothing.
@@ -307,6 +328,8 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     /** A right click landed on a dictionary mark; the parent opens the panel over it. */
     onDictionaryClick?: (info: DictionaryClickInfo) => void;
     resolveInterpolationLabel?: ResolveInterpolationLabel;
+    /** Human-readable name for an inline image chip (asset name, or its alt text). */
+    resolveImageLabel?: (image: StoryInlineImage) => string;
     /**
      * Names the look an inline expression chip switches to. Omitted, the chip is icon-only — never an
      * id, which is the one thing a row must not show.
@@ -352,6 +375,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     const renderOptions: RichRenderOptions = {
         resolveLabel: props.resolveInterpolationLabel,
         resolveAppearance: props.resolveAppearanceLabel,
+        resolveImageLabel: props.resolveImageLabel,
         // Editor chips open the pause / value popovers, so they read as clickable.
         interactive: true,
         titles: {
@@ -360,7 +384,9 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
             insertedValue: name => t("story.richText.insertedValue", { name }),
             valueFallback: t("story.richText.valueFallback"),
             expressionEvent: t("story.richText.expressionEvent"),
+            textEffect: id => textEffectTitle(id, t),
             soundEvent: t("story.richText.soundEvent"),
+            inlineImage: label => `${t("story.richText.inlineImage")}: ${label}`,
         },
     };
     const renderOptionsRef = useRef(renderOptions);
@@ -893,6 +919,12 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && !modifierOnly) {
             props.onGoalColumnInvalidated?.();
         }
+        // Story text has no underline. Chromium's native Mod+U would draw one while the line is
+        // open and the commit would drop it, so the key does nothing here rather than lie.
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "u") {
+            event.preventDefault();
+            return;
+        }
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
             // Always take the key: Chromium's native stack is destroyed by every rich-text re-render, so
             // letting it through would undo into a state the row no longer agrees with.
@@ -1225,7 +1257,21 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     }, [emitChange, recordStructural]);
 
     const insertPause = useCallback((pause: number | true) => { insertRun({ pause }); }, [insertRun]);
-    const insertInterpolation = useCallback((interp: StoryInterpolationRef) => { insertRun({ interpolation: interp }); }, [insertRun]);
+    const insertInterpolation = useCallback((interp: StoryInterpolationRef): InterpolationClickInfo | null => {
+        const unit = insertRun({ interpolation: interp });
+        const el = editorRef.current;
+        if (unit === null || !el) {
+            return null;
+        }
+        // Measured the way the click path measures a chip, so a picker opened on the new chip sits
+        // exactly where one opened by clicking it would (see `insertEvent`).
+        const chip = Array.from(el.querySelectorAll<HTMLElement>("[data-interp]")).find(candidate => unitOffsetOfElement(el, candidate) === unit);
+        if (!chip) {
+            return null;
+        }
+        const rect = chip.getBoundingClientRect();
+        return { unit, value: interp, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
+    }, [insertRun]);
     /**
      * Insert an event chip and return the info needed to open its editor immediately (unit + the fresh
      * chip's screen anchor), so the toolbar's insert-then-edit flow is one motion. Returns null when
@@ -1239,13 +1285,31 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
         }
         // The just-rendered chip is the [data-event] at this unit offset; measure it for the anchor
         // the popover positions against, mirroring the click path.
-        const chip = Array.from(el.querySelectorAll<HTMLElement>("[data-event]"))
+        const chips = Array.from(el.querySelectorAll<HTMLElement>("[data-event]"));
+        const eventIndex = chips.findIndex(candidate => unitOffsetOfElement(el, candidate) === unit);
+        if (eventIndex < 0) {
+            return null;
+        }
+        const rect = chips[eventIndex].getBoundingClientRect();
+        return { unit, eventIndex, value: event, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
+    }, [insertRun]);
+    const insertImage = useCallback((image: StoryInlineImage): ImageClickInfo | null => {
+        const clean = cleanStoryInlineImage(image);
+        if (!clean) {
+            return null;
+        }
+        const unit = insertRun({ image: clean });
+        const el = editorRef.current;
+        if (unit === null || !el) {
+            return null;
+        }
+        const chip = Array.from(el.querySelectorAll<HTMLElement>("[data-image]"))
             .find(candidate => unitOffsetOfElement(el, candidate) === unit);
         if (!chip) {
             return null;
         }
         const rect = chip.getBoundingClientRect();
-        return { unit, value: event, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
+        return { unit, value: clean, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
     }, [insertRun]);
 
     /**
@@ -1317,11 +1381,19 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
         insertEvent,
         updateEventAt: (unit, event) => spliceUnits(unit, 1, [{ event }], true),
         removeEventAt: (unit) => spliceUnits(unit, 1, [], false),
+        insertImage,
+        updateImageAt: (unit, image) => {
+            const clean = cleanStoryInlineImage(image);
+            if (clean) {
+                spliceUnits(unit, 1, [{ image: clean }], true);
+            }
+        },
+        removeImageAt: (unit) => spliceUnits(unit, 1, [], false),
         replaceSpelling,
         insertText: (unit, text) => writeText(unit, unit, text),
         getRuns: () => (editorRef.current ? domToRuns(editorRef.current) : null),
         isComposing: () => composingRef.current,
-    }), [applyMark, insertPause, insertInterpolation, insertEvent, readOnly, replaceSpelling, resolveRubyTarget, resolveTypeTarget, resolveEffectTarget, setRuby, setTypeMark, spliceUnits, writeText]);
+    }), [applyMark, insertPause, insertInterpolation, insertEvent, insertImage, readOnly, replaceSpelling, resolveRubyTarget, resolveTypeTarget, resolveEffectTarget, setRuby, setTypeMark, spliceUnits, writeText]);
 
     return (
         <>
@@ -1434,6 +1506,24 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
                         const rect = eventChip.getBoundingClientRect();
                         props.onEventClick({
                             unit: unitOffsetOfElement(el, eventChip),
+                            eventIndex: Array.from(el.querySelectorAll("[data-event]")).indexOf(eventChip),
+                            value,
+                            anchor: { top: rect.top, left: rect.left, bottom: rect.bottom },
+                        });
+                    }
+                }
+                const imageChip = (event.target as HTMLElement).closest?.("[data-image]") as HTMLElement | null;
+                if (el && imageChip && el.contains(imageChip) && props.onImageClick) {
+                    let value: StoryInlineImage | null = null;
+                    try {
+                        value = cleanStoryInlineImage(JSON.parse(imageChip.dataset.image ?? "")) ?? null;
+                    } catch {
+                        value = null;
+                    }
+                    if (value) {
+                        const rect = imageChip.getBoundingClientRect();
+                        props.onImageClick({
+                            unit: unitOffsetOfElement(el, imageChip),
                             value,
                             anchor: { top: rect.top, left: rect.left, bottom: rect.bottom },
                         });
@@ -1463,15 +1553,31 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
                 scheduleReportActive(true);
             }}
             onPaste={event => {
-                if (readOnly || !props.onMultiLinePaste) {
+                if (readOnly) {
                     return;
                 }
-                if (!/\r?\n/.test(event.clipboardData.getData("text/plain").trim())) {
+                const plain = event.clipboardData.getData("text/plain");
+                // Trailing line breaks are not lines: "line\n" is one line, not two. Testing the
+                // TRIMMED text was right for that, but then the browser was left to paste the
+                // original, break and all, and the break vanished again on commit.
+                const body = plain.replace(/[\r\n]+$/, "");
+                if (/\r?\n/.test(body)) {
+                    if (props.onMultiLinePaste?.(event)) {
+                        event.preventDefault();
+                    }
                     return;
                 }
-                if (props.onMultiLinePaste(event)) {
-                    event.preventDefault();
+                // One line. Formatting is kept only when Studio wrote it (a span copied out of
+                // another row); anything else - a web page, a dark-theme editor - goes in as text,
+                // because its inline colours and pixel sizes would become story marks that fight
+                // the game's own styling.
+                const html = event.clipboardData.getData("text/html");
+                const fromStudio = html.includes(STORY_MARK_SPAN_ATTRIBUTE) || /data-(ruby|cps|fontsize|fontstep|emphasis|effect|image)=/.test(html);
+                if (fromStudio && body === plain) {
+                    return;
                 }
+                event.preventDefault();
+                globalThis.document.execCommand("insertText", false, body);
             }}
             onKeyUp={saveSelection}
             // Clicking into the text states a column as plainly as an arrow does. The row's own

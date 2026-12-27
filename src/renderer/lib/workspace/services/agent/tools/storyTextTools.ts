@@ -36,7 +36,7 @@ import {
 } from "../agentCall";
 import { resolveScene, resolveStory, storyService } from "../agentLookups";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
-import { writeSceneForAgent } from "./storyTools";
+import { waitForSceneToLand, writeSceneForAgent } from "./storyTools";
 import {
     capText,
     checkFailed,
@@ -226,6 +226,8 @@ export const storyApply: AgentToolHandler = async (args, { ctx, request, follow 
 
     // The vocabulary is not pinned here: see `withCanonicalCommandVocabulary`. Both spellings parse.
     let revision = null as number | null;
+    // A team project's write, sent to the server and not yet back: the scene it should read as.
+    let sent = null as StoryScene | null;
     const result = await applyStorySource(source, context, story, {
         write: !dryRun,
         commit: dryRun
@@ -251,6 +253,9 @@ export const storyApply: AgentToolHandler = async (args, { ctx, request, follow 
                     baseRevision,
                     changedBlockIds: changedRowIds(scene, written),
                 });
+                if (revision === null) {
+                    sent = written;
+                }
                 return null;
             },
     });
@@ -263,7 +268,14 @@ export const storyApply: AgentToolHandler = async (args, { ctx, request, follow 
 
     const summary = result.summary;
     const lines = [forAgent(commandText(result))];
-    if (revision !== null) {
+    let landed = true;
+    if (sent !== null) {
+        landed = await waitForSceneToLand(ctx, story.id, scene.id, sent);
+        revision = service.getSceneContentRevision(story.id, scene.id);
+    }
+    if (!landed) {
+        lines.push("Sent to the team server, but the scene did not read as written within 10 seconds: the server may be slow, or it refused part of the edit (Studio shows the author why). Call story_show to see what landed before writing again.");
+    } else if (revision !== null) {
         lines.push(`Revision ${revision}: pass it as baseRevision to the next story_apply of this scene.`);
     }
     return answer(lines.join("\n"), {

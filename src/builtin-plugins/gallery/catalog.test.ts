@@ -144,6 +144,76 @@ describe("normalizeGalleryCatalog", () => {
     });
 });
 
+describe("music lyrics and annotations", () => {
+    const track = artwork({
+        id: "album",
+        name: "Album",
+        kind: "music",
+        variants: [{
+            id: "album.v.1",
+            name: "Opening",
+            imageAssetId: null,
+            audioAssetId: "aud-theme",
+            durationSec: 90,
+            lyrics: "First line\nSecond line",
+            annotation: "Opening theme",
+        }],
+    });
+
+    it("keeps multiline lyrics and annotations, dropping whitespace-only ones", () => {
+        const [kept] = normalizeGalleryCatalog([{
+            ...track,
+            variants: [{ ...track.variants[0], lyrics: "A\nB", annotation: "  Note  " }],
+        }]);
+        expect(kept!.variants[0]).toMatchObject({ lyrics: "A\nB", annotation: "  Note  " });
+
+        const [cleared] = normalizeGalleryCatalog([{
+            ...track,
+            variants: [{ ...track.variants[0], lyrics: "   ", annotation: "\n" }],
+        }]);
+        expect("lyrics" in cleared!.variants[0]!).toBe(false);
+        expect("annotation" in cleared!.variants[0]!).toBe(false);
+    });
+
+    it("hands lyrics and annotation to unlocked rows and withholds them while locked", () => {
+        const store = storeOf({ items: [track] });
+        const lockedEntry = projectGalleryEntries(store, new Set())[0]!;
+        expect(lockedEntry.lyrics).toBe("");
+        expect(lockedEntry.annotation).toBe("");
+
+        const unlockedEntry = projectGalleryEntries(store, new Set(["album.v.1"]))[0]!;
+        expect(unlockedEntry.lyrics).toBe("First line\nSecond line");
+        expect(unlockedEntry.annotation).toBe("Opening theme");
+
+        const lockedVariant = projectGalleryVariants(store, track, new Set())[0]!;
+        expect(lockedVariant.lyrics).toBe("");
+        expect(lockedVariant.annotation).toBe("");
+        const unlockedVariant = projectGalleryVariants(store, track, new Set(["album.v.1"]))[0]!;
+        expect(unlockedVariant).toMatchObject({
+            lyrics: "First line\nSecond line",
+            annotation: "Opening theme",
+        });
+        expect(GALLERY_ROW_FIELDS_BY_KIND.music).toEqual(expect.arrayContaining(["lyrics", "annotation"]));
+    });
+
+    it("offers lyrics and annotation for translation under ids that survive a rename", () => {
+        const data = normalizeGalleryStore({
+            version: 4,
+            groups: [],
+            items: [{ ...track, variants: [{ ...track.variants[0], lyrics: "La la", annotation: "Intro" }] }],
+            settings: { lockedImageAssetId: null, lockedNameMask: DEFAULT_LOCKED_NAME_MASK },
+        });
+        expect(galleryWords(data)).toContainEqual({ id: "member.album.v.1.lyrics", text: "La la", context: "Album" });
+        expect(galleryWords(data)).toContainEqual({ id: "member.album.v.1.annotation", text: "Intro", context: "Album" });
+
+        const localized = localizeGalleryStore(data, (id, text) => `[${id}] ${text}`);
+        expect(localized.items[0]!.variants[0]).toMatchObject({
+            lyrics: "[member.album.v.1.lyrics] La la",
+            annotation: "[member.album.v.1.annotation] Intro",
+        });
+    });
+});
+
 describe("resolveCoverVariant", () => {
     const first = { id: "v1", name: "One", imageAssetId: "a1" };
     const second = { id: "v2", name: "Two", imageAssetId: "a2" };

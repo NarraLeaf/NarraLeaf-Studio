@@ -1,13 +1,17 @@
+import { AgentEditorLockClamp } from "../agent/AgentEditorLockClamp";
+import { createMultiElementDocumentService } from "./multiElementDocumentService";
+import { SelectionTouchProvider } from "./framework/selectionValue";
+import { createSelectionTouch } from "./selectionWrite";
+import { describeElementSubject } from "./elementSubject";
+import { useSubjectScroll } from "./useSubjectScroll";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
-    ArrowLeftRight,
-    ArrowUpDown,
     Droplets,
-    Eye,
-    EyeOff,
+    LayoutTemplate,
+    Monitor,
+    MonitorOff,
     Link,
-    MoveHorizontal,
-    MoveVertical,
+    Move,
     RotateCw,
 } from "lucide-react";
 import { PanelComponentProps } from "../types";
@@ -24,24 +28,12 @@ import { Character } from "@/lib/workspace/services/character/Character";
 import { PropertyEditor } from "./framework";
 import { useAssetInspectorMetadata } from "./useAssetInspectorMetadata";
 import { InspectorWritesProvider } from "./framework/fields/inspectorWrites";
-import {
-    interfaceDocumentFreezeScope,
-    useUIElementClaimHold,
-    useUIElementClaimOf,
-} from "../ui-editor/uiLiveSession";
-import {
-    characterDocumentFreezeScope,
-    useCharacterClaimHold,
-    useCharacterClaimOf,
-} from "../characters/characterLiveSession";
-import {
-    assetLibraryFreezeScope,
-    useAssetClaimHold,
-    useAssetClaims,
-} from "../assets/assetLiveSession";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
+import { interfaceDocumentFreezeScope } from "../ui-editor/uiFreezeScope";
+import { characterDocumentFreezeScope } from "../characters/characterFreezeScope";
+import { assetLibraryFreezeScope } from "../assets/assetFreezeScopes";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
+import { Button } from "@/lib/components/elements";
 import { controlButtonClass } from "@/lib/ui-editor/widget-modules/shared/chrome/constants";
 import {
     getAssetPropertySchema,
@@ -58,6 +50,7 @@ import {
     isUIElementFlowLayoutChild,
     type UIDocument,
     type UIElement,
+    type UILayoutSizing,
 } from "@shared/types/ui-editor/document";
 import { assertSelectionHandled } from "@/lib/workspace/services/ui/UIStore";
 import type { SelectionState } from "@/lib/workspace/services/ui/UIStore";
@@ -74,6 +67,14 @@ import {
 } from "./framework/fields/comparisonFieldMarks";
 import { createPropertyEditorSchema, defineField } from "./framework";
 import { createListItemFieldBindingField } from "@/lib/ui-editor/widget-modules/shared/blueprint/BlueprintValueField";
+import { LayoutSizingControl } from "@/lib/ui-editor/layout/LayoutSizingControl";
+import { measureAutoLayoutChildBox, measureAutoLayoutElementSize } from "@/lib/ui-editor/layout/autoLayoutDom";
+import {
+    getAutoLayoutParentContext,
+    getAutoLayoutSizingSelection,
+    getEffectiveElementSizing,
+    normalizeUILayoutPositioning,
+} from "@/lib/ui-editor/layout/autoLayout";
 
 /**
  * Bind whether this element shows to a field of the row it is drawn in.
@@ -92,6 +93,7 @@ const LayoutVisibleListItemFieldBinding = createListItemFieldBindingField({
 import type {
     CustomFieldProps,
     FieldDefinition,
+    IconButtonSelection,
     InlineRowItemContext,
     InputGroupTrailingContext,
     PropertyEditorSchema,
@@ -101,7 +103,9 @@ import type { WorkspaceContext } from "@/lib/workspace/services/services";
 import { UIGraphService } from "@/lib/workspace/services/ui-editor/UIGraphService";
 import { getElementInspector } from "../ui-editor/inspector/registry";
 import { guardInspectorDataForPluginWidget } from "@/lib/plugins/pluginWidgetGuard";
+import { withLiveDocumentService } from "@/lib/plugins/pluginWidgetHostData";
 import type { UIInspectorData } from "../ui-editor/inspector/registry";
+import { canAutoLayoutSelection, uiEditorAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import { useUIDocumentRevision } from "@/lib/ui-editor/hooks/useUIDocumentRevision";
 import { collectSurfaceDiagnostics } from "@/lib/ui-editor/diagnostics/collectSurfaceDiagnostics";
 import { useAssetLibraryRevision } from "@/lib/workspace/hooks/useAssetLibraryRevision";
@@ -141,6 +145,7 @@ import {
     type StoryMotionAssetSelection,
     type StoryMotionKeyframeSelection,
 } from "../story-motion/storyMotionTypes";
+import { EditedAsset } from "../../components/ui/editedAsset";
 import { ActionInspector } from "../story/scene-editor/StorySceneActionInspector";
 import { useStoryInspectorState } from "../story/scene-editor/storyInspectorBridge";
 import {
@@ -152,7 +157,66 @@ import { storyScenePropertySchema, type StorySceneEditorContext } from "./schema
 /** Translator function, threaded into module-scope schema builders (they run outside React). */
 type TranslateFn = Translator["t"];
 
-function createLayoutInspectorSchema(
+/**
+ * The multi-selection action in the properties panel. The schema only adds this field when more
+ * than one element is selected; the command itself decides whether that selection can be wrapped or
+ * converted and always runs through the same undo step as the context-menu action and Shift+A.
+ */
+function MultiSelectionAutoLayoutField({
+    data,
+    disabled = false,
+    readOnly = false,
+}: CustomFieldProps<UIInspectorData>) {
+    const { t } = useTranslation();
+    // A plugin widget's inspector data carries a narrowed document service for the plugin's own
+    // fields. This is a host action that groups elements, so it reads the live service behind it.
+    const liveData = withLiveDocumentService(data);
+    const document = liveData.documentService.getDocument();
+    const elements = data.elements
+        .map(element => document.elements[element.id])
+        .filter((element): element is UIElement => Boolean(element));
+    const surfaceId = data.surfaceId;
+    const primaryId = document.elements[data.element.id]?.id ?? elements[0]?.id;
+    const selection: UIElementSelection | null =
+        surfaceId && primaryId && elements.length > 1
+            ? {
+                  editor: "ui",
+                  surfaceId,
+                  elementIds: elements.map(element => element.id),
+                  primaryId,
+              }
+            : null;
+    const canApply =
+        surfaceId !== undefined &&
+        selection !== null &&
+        canAutoLayoutSelection(document, surfaceId, selection);
+    const locked = disabled || readOnly;
+
+    return (
+        <Button
+            type="button"
+            variant="secondary"
+            fullWidth
+            disabled={locked || !canApply}
+            onClick={() => {
+                if (!selection || !surfaceId || locked || !canApply) {
+                    return;
+                }
+                uiEditorAutoLayoutSelection(
+                    liveData.documentService,
+                    UIEditorStateService.getInstance(),
+                    surfaceId,
+                    selection,
+                );
+            }}
+        >
+            <LayoutTemplate className="h-4 w-4" aria-hidden />
+            {t("uiEditor.contextMenu.addAutoLayout")}
+        </Button>
+    );
+}
+
+export function createLayoutInspectorSchema(
     elements: UIElement[],
     documentService: UIDocumentService,
     t: TranslateFn,
@@ -161,11 +225,40 @@ function createLayoutInspectorSchema(
 ): PropertyEditorSchema<UIInspectorData> {
     const primaryId = elements.map(element => element.id).join("-");
     const linkedOnly = options.linkedOnly === true;
+    /**
+     * One edit for every selected element, one undo step for all of them. Writing them one by one
+     * gave each element its own step, so undoing a width typed for three elements put back one.
+     */
+    const inOneStep = (apply: () => void) => {
+        if (elements.length > 1 && surfaceId) {
+            documentService.runSurfaceHistoryTransaction(surfaceId, apply);
+        } else {
+            apply();
+        }
+    };
     const applyLayoutPatch = (patch: Partial<UIElement["layout"]>) => {
-        elements.forEach(element => {
-            documentService.updateElementLayout(element.id, patch);
+        inOneStep(() => {
+            elements.forEach(element => {
+                documentService.updateElementLayout(element.id, patch);
+            });
         });
     };
+    /**
+     * What a field shows for the selection: the value, when every selected element has the same one,
+     * and nothing (with "Mixed" as the placeholder) when they differ. Showing the first element's
+     * figure as though it were everyone's invited typing over values the author could not see.
+     */
+    const sharedDisplay = (read: (element: UIElement) => number | undefined, fallback: number): string => {
+        const values = elements.map(element => {
+            const value = read(element);
+            return Number.isFinite(value) ? (value as number) : fallback;
+        });
+        if (values.length === 0) {
+            return String(fallback);
+        }
+        return values.every(value => value === values[0]) ? String(values[0]) : "";
+    };
+    const mixedPlaceholder = t("properties.layout.mixed");
 
     const toNumber = (value: string | number) => {
         const next = Number(value);
@@ -177,9 +270,74 @@ function createLayoutInspectorSchema(
         if (next === null) {
             return;
         }
-        elements.forEach(element => {
-            const patch = pairLayoutDimensionsForLock(element.layout, key, next);
-            documentService.updateElementLayout(element.id, patch);
+        inOneStep(() => {
+            elements.forEach(element => {
+                const patch: Partial<UIElement["layout"]> = {
+                    ...pairLayoutDimensionsForLock(element.layout, key, next),
+                    // Typing a size is an explicit fixed-size edit. Without clearing Hug/Fill here
+                    // the number would land in the fallback field and the rendered box would not move.
+                    [key === "width" ? "widthSizing" : "heightSizing"]: "fixed",
+                };
+                if (patch.width !== undefined && patch.height !== undefined) {
+                    patch.widthSizing = "fixed";
+                    patch.heightSizing = "fixed";
+                }
+                documentService.updateElementLayout(element.id, patch);
+            });
+        });
+    };
+
+    const updateSizing = (axis: "width" | "height", sizing: UILayoutSizing) => {
+        inOneStep(() => {
+            const document = documentService.getDocument();
+            elements.forEach(element => {
+                const current = document.elements[element.id] ?? element;
+                const patch: Partial<UIElement["layout"]> = {
+                    [axis === "width" ? "widthSizing" : "heightSizing"]: sizing,
+                };
+                // Freezing a resolved Hug/Fill box keeps the size the author sees instead of
+                // snapping back to a stale fallback width from before the auto layout took over.
+                if (sizing === "fixed" && getEffectiveElementSizing(document, current, axis) !== "fixed") {
+                    const measured = measureAutoLayoutElementSize(current.id, surfaceId);
+                    if (!measured) {
+                        return;
+                    }
+                    patch[axis] = Math.round(measured[axis] * 100) / 100;
+                }
+                documentService.updateElementLayout(current.id, patch);
+            });
+        });
+    };
+
+    const updatePositioning = (positioning: "auto" | "absolute") => {
+        inOneStep(() => {
+            elements.forEach(element => {
+                const document = documentService.getDocument();
+                const current = document.elements[element.id] ?? element;
+                if (!getAutoLayoutParentContext(document, current)) {
+                    return;
+                }
+                const patch: Partial<UIElement["layout"]> = { positioning };
+                if (positioning === "absolute") {
+                    // The child stays inside this scroll frame, so its authored position is the
+                    // content-space offset; the viewport keeps applying scroll on top of it.
+                    const measured = current.parentId
+                        ? measureAutoLayoutChildBox(current.parentId, current.id, surfaceId)
+                        : null;
+                    if (!measured) {
+                        return;
+                    }
+                    patch.x = Math.round(measured.x * 100) / 100;
+                    patch.y = Math.round(measured.y * 100) / 100;
+                    for (const axis of ["width", "height"] as const) {
+                        if (getEffectiveElementSizing(document, current, axis) === "fill") {
+                            patch[axis === "width" ? "widthSizing" : "heightSizing"] = "fixed";
+                            patch[axis] = Math.max(1, Math.round(measured[axis]));
+                        }
+                    }
+                }
+                documentService.updateElementLayout(element.id, patch);
+            });
         });
     };
 
@@ -226,18 +384,55 @@ function createLayoutInspectorSchema(
         );
     };
 
+    const sizingLabels: Record<UILayoutSizing, string> = {
+        fixed: t("properties.layout.fixed"),
+        hug: t("properties.layout.hug"),
+        fill: t("properties.layout.fill"),
+    };
+
+    /** Fixed axes show their authored size; Hug/Fill show the size the canvas actually resolved. */
+    const renderedSizeDisplay = (axis: "width" | "height"): string => {
+        const document = documentService.getDocument();
+        return sharedDisplay(element => {
+            const current = document.elements[element.id] ?? element;
+            if (getEffectiveElementSizing(document, current, axis) === "fixed") {
+                return current.layout[axis];
+            }
+            return measureAutoLayoutElementSize(current.id, surfaceId)?.[axis] ?? current.layout[axis];
+        }, 0);
+    };
+
     const createDefaultSizeField = (): FieldDefinition<UIInspectorData> => {
         const items = [
             {
                 id: "layout.width",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    const w = getPrimaryLayout(data)?.width ?? 0;
+                    const currentElements = data.elements.length > 0 ? data.elements : elements;
+                    const sizing = getAutoLayoutSizingSelection(
+                        documentService.getDocument(),
+                        currentElements,
+                        "width",
+                    );
                     return (
-                        <NumericDraftEnhancedInput
-                            committedDisplay={String(w)}
+                        <LayoutSizingControl
+                            axisIcon={<span className="w-4 text-center text-2xs text-fg-muted">W</span>}
+                            committedDisplay={renderedSizeDisplay("width")}
+                            placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-w`}
-                            onFiniteNumber={value => {
+                            ariaLabel={t("properties.layout.width")}
+                            sizing={sizing.value}
+                            sizingOptions={sizing.options}
+                            sizingLabels={sizingLabels}
+                            onSizingChange={mode => {
+                                onSaving(true);
+                                try {
+                                    updateSizing("width", mode);
+                                } finally {
+                                    onSaving(false);
+                                }
+                            }}
+                            onValueCommit={value => {
                                 onSaving(true);
                                 try {
                                     updateDimension("width", value);
@@ -245,14 +440,6 @@ function createLayoutInspectorSchema(
                                     onSaving(false);
                                 }
                             }}
-                            inputMode="numeric"
-                            type="number"
-                            precision={2}
-                            unit="px"
-                            leftIcon={<ArrowLeftRight className="w-4 h-4 text-fg-muted" />}
-                            className="w-full min-w-0"
-                            selectAllOnFocus
-                            aria-label={t("properties.layout.width")}
                         />
                     );
                 },
@@ -261,12 +448,31 @@ function createLayoutInspectorSchema(
                 id: "layout.height",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    const h = getPrimaryLayout(data)?.height ?? 0;
+                    const currentElements = data.elements.length > 0 ? data.elements : elements;
+                    const sizing = getAutoLayoutSizingSelection(
+                        documentService.getDocument(),
+                        currentElements,
+                        "height",
+                    );
                     return (
-                        <NumericDraftEnhancedInput
-                            committedDisplay={String(h)}
+                        <LayoutSizingControl
+                            axisIcon={<span className="w-4 text-center text-2xs text-fg-muted">H</span>}
+                            committedDisplay={renderedSizeDisplay("height")}
+                            placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-h`}
-                            onFiniteNumber={value => {
+                            ariaLabel={t("properties.layout.height")}
+                            sizing={sizing.value}
+                            sizingOptions={sizing.options}
+                            sizingLabels={sizingLabels}
+                            onSizingChange={mode => {
+                                onSaving(true);
+                                try {
+                                    updateSizing("height", mode);
+                                } finally {
+                                    onSaving(false);
+                                }
+                            }}
+                            onValueCommit={value => {
                                 onSaving(true);
                                 try {
                                     updateDimension("height", value);
@@ -274,14 +480,6 @@ function createLayoutInspectorSchema(
                                     onSaving(false);
                                 }
                             }}
-                            inputMode="numeric"
-                            type="number"
-                            precision={2}
-                            unit="px"
-                            leftIcon={<ArrowUpDown className="w-4 h-4 text-fg-muted" />}
-                            className="w-full min-w-0"
-                            selectAllOnFocus
-                            aria-label={t("properties.layout.height")}
                         />
                     );
                 },
@@ -300,11 +498,7 @@ function createLayoutInspectorSchema(
                         const nextLocked = !allLocked;
                         onSaving(true);
                         try {
-                            elements.forEach(el => {
-                                documentService.updateElementLayout(el.id, {
-                                    lockAspectRatio: nextLocked,
-                                });
-                            });
+                            applyLayoutPatch({ lockAspectRatio: nextLocked });
                         } finally {
                             onSaving(false);
                         }
@@ -385,13 +579,14 @@ function createLayoutInspectorSchema(
                 {
                     id: "layout.x",
                     label: "X",
-                    icon: <MoveHorizontal className="w-4 h-4 text-fg-muted" />,
+                    icon: <span className="w-4 text-center text-2xs text-fg-muted">X</span>,
                     type: "number",
                     precision: 2,
                     getValue: (data: UIInspectorData) => {
-                        const element = data.elements[0];
-                        return String(element ? readElementSurfaceTopLeft(element).x : 0);
+                        void data;
+                        return sharedDisplay(element => readElementSurfaceTopLeft(element).x, 0);
                     },
+                    placeholder: mixedPlaceholder,
                     setValue: (_data: UIInspectorData, raw: string) => {
                         const number = toNumber(raw);
                         if (number === null) {
@@ -404,13 +599,14 @@ function createLayoutInspectorSchema(
                 {
                     id: "layout.y",
                     label: "Y",
-                    icon: <MoveVertical className="w-4 h-4 text-fg-muted" />,
+                    icon: <span className="w-4 text-center text-2xs text-fg-muted">Y</span>,
                     type: "number",
                     precision: 2,
                     getValue: (data: UIInspectorData) => {
-                        const element = data.elements[0];
-                        return String(element ? readElementSurfaceTopLeft(element).y : 0);
+                        void data;
+                        return sharedDisplay(element => readElementSurfaceTopLeft(element).y, 0);
                     },
+                    placeholder: mixedPlaceholder,
                     setValue: (_data: UIInspectorData, raw: string) => {
                         const number = toNumber(raw);
                         if (number === null) {
@@ -451,6 +647,51 @@ function createLayoutInspectorSchema(
             order: 0,
         }),
         defineField<UIInspectorData, any>({
+            id: "layout.positioning",
+            type: "iconButtonGroup",
+            mode: "single",
+            label: t("properties.layout.positioning"),
+            tip: t("properties.layout.positioningTip"),
+            showLabels: true,
+            density: "compact",
+            hidden: (data: UIInspectorData) => {
+                const document = documentService.getDocument();
+                return !data.elements.some(element =>
+                    getAutoLayoutParentContext(document, document.elements[element.id] ?? element) != null,
+                );
+            },
+            options: [
+                {
+                    id: "auto",
+                    icon: <LayoutTemplate className="w-4 h-4" />,
+                    label: t("properties.layout.positioningAuto"),
+                },
+                {
+                    id: "absolute",
+                    icon: <Move className="w-4 h-4" />,
+                    label: t("properties.layout.positioningAbsolute"),
+                },
+            ],
+            getValue: (data: UIInspectorData) => {
+                const document = documentService.getDocument();
+                const modes = data.elements
+                    .map(element => document.elements[element.id] ?? element)
+                    .filter(element => getAutoLayoutParentContext(document, element) != null)
+                    .map(element => normalizeUILayoutPositioning(element.layout.positioning));
+                if (modes.length === 0) {
+                    return null;
+                }
+                return modes.every(mode => mode === modes[0]) ? modes[0] : null;
+            },
+            setValue: (_data: UIInspectorData, value: IconButtonSelection) => {
+                if (value !== "auto" && value !== "absolute") {
+                    return;
+                }
+                updatePositioning(value);
+            },
+            order: 0.5,
+        }),
+        defineField<UIInspectorData, any>({
             id: "layout.rotation",
             type: "inlineRow",
             label: t("properties.layout.rotation"),
@@ -461,11 +702,11 @@ function createLayoutInspectorSchema(
                     id: "layout.rotationValue",
                     className: "flex-1 min-w-0",
                     render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                        const layoutRotation = getPrimaryLayout(data)?.rotation;
-                        const rotationValue = Number.isFinite(layoutRotation) ? layoutRotation! : 0;
+                        void data;
                         return (
                             <NumericDraftEnhancedInput
-                                committedDisplay={String(rotationValue)}
+                                committedDisplay={sharedDisplay(element => element.layout.rotation, 0)}
+                                placeholder={mixedPlaceholder}
                                 draftResetKey={primaryId}
                                 onFiniteNumber={value => {
                                     const clamped = Math.min(360, Math.max(-360, value));
@@ -526,7 +767,7 @@ function createLayoutInspectorSchema(
         fields.push(defineField<UIInspectorData, any>({
             id: "layout.visibility",
             type: "inlineRow",
-            label: t("properties.layout.appearance"),
+            label: t("properties.layout.opacity"),
             gap: 8,
             wrap: false,
             items: [
@@ -534,13 +775,8 @@ function createLayoutInspectorSchema(
                     id: "layout.opacity-inline",
                     className: "flex-1",
                     render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                        const layout = getPrimaryLayout(data);
-                        const percent = Math.round(((layout?.opacity ?? 1) * 10000)) / 100;
-                        const handleChange = (next: string) => {
-                            const number = toNumber(next);
-                            if (number === null) {
-                                return;
-                            }
+                        void data;
+                        const commitPercent = (number: number) => {
                             const clamped = Math.min(100, Math.max(0, number));
                             onSaving(true);
                             try {
@@ -550,19 +786,23 @@ function createLayoutInspectorSchema(
                             }
                         };
 
+                        // A draft field like the size fields: a decimal can be typed (the `.` of
+                        // `33.5` used to vanish on the redraw), and clearing the field no longer
+                        // writes 0% and makes the element disappear while the author types.
                         return (
-                            <EnhancedInput
-                                value={String(percent)}
-                                onChange={handleChange}
+                            <NumericDraftEnhancedInput
+                                committedDisplay={sharedDisplay(element => Math.round((element.layout.opacity ?? 1) * 10000) / 100, 100)}
+                                placeholder={mixedPlaceholder}
+                                draftResetKey={`${primaryId}-opacity`}
+                                onFiniteNumber={commitPercent}
                                 inputMode="decimal"
                                 unit="%"
-                                min={0}
-                                max={100}
-                                precision={null}
                                 popoverWhenNarrow
                                 popoverThreshold={124}
                                 leftIcon={<Droplets className="w-4 h-4 text-fg-muted" />}
                                 className="w-full min-w-0"
+                                selectAllOnFocus
+                                aria-label={t("properties.layout.opacity")}
                             />
                         );
                     },
@@ -588,12 +828,14 @@ function createLayoutInspectorSchema(
                                 onClick={toggleVisibility}
                                 className={controlButtonClass()}
                                 aria-pressed={visible}
-                                aria-label={t("properties.layout.toggleVisibility")}
+                                aria-label={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
+                                data-tip={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
                             >
+                                {/* A screen, not an eye: the eye in the layer outline hides on the canvas only. */}
                                 {visible ? (
-                                    <Eye className="w-4 h-4" />
+                                    <Monitor className="w-4 h-4" />
                                 ) : (
-                                    <EyeOff className="w-4 h-4" />
+                                    <MonitorOff className="w-4 h-4" />
                                 )}
                             </button>
                         );
@@ -612,6 +854,14 @@ function createLayoutInspectorSchema(
     }
     if (sizeField) {
         fields.splice(1, 0, sizeField);
+    }
+    if (elements.length > 1) {
+        fields.unshift(defineField<UIInspectorData, any>({
+            id: "layout.addAutoLayout",
+            type: "custom",
+            component: MultiSelectionAutoLayoutField,
+            order: -0.5,
+        }));
     }
 
     return createPropertyEditorSchema<UIInspectorData>({
@@ -790,7 +1040,7 @@ function createLinkedComponentInspectorSchema(
  * Shows properties/inspector for the selected item based on active editor
  */
 export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const [activeAsset, setActiveAsset] = useState<Asset | null>(null);
     const [activeCharacter, setActiveCharacter] = useState<Character | null>(null);
@@ -815,6 +1065,10 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     const assetLibraryRevision = useAssetLibraryRevision();
     const [characterVersion, setCharacterVersion] = useState(0);
     const [uiSelection, setUISelection] = useState<UIElementSelection | null>(null);
+    /** The editor tab in front when the interface selection was made. */
+    const [uiSelectionTabId, setUISelectionTabId] = useState<string | null>(null);
+    const [activeEditorTab, setActiveEditorTab] = useState<{ id: string; payload?: unknown } | null>(null);
+    const activeEditorTabId = activeEditorTab?.id ?? null;
     const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
     const [storyMotionSelection, setStoryMotionSelection] = useState<StoryMotionKeyframeSelection | null>(null);
     const [storyMotionAsset, setStoryMotionAsset] = useState<StoryMotionAssetSelection | null>(null);
@@ -849,6 +1103,21 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         if (!context || !isInitialized) return null;
         return context.services.get<UIService>(Services.UI);
     }, [context, isInitialized]);
+
+    // Which editor tab is in front, so an interface selection can be set aside while another one is.
+    useEffect(() => {
+        if (!uiService) return;
+        const resolve = () => {
+            const store = uiService.getStore();
+            const tabId = store.getActiveEditorTabId();
+            const tab = tabId ? store.getEditorTabs().find(entry => entry.id === tabId) ?? null : null;
+            setActiveEditorTab(previous => (previous?.id === tab?.id && previous?.payload === tab?.payload
+                ? previous
+                : tab ? { id: tab.id, payload: tab.payload } : null));
+        };
+        resolve();
+        return uiService.getEvents().on("editorLayoutChanged", resolve);
+    }, [uiService]);
 
     // The position fields read the state an element is being shown in, so entering one has to rebuild
     // the schema the same way a document edit does.
@@ -889,7 +1158,18 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     }, [context, isInitialized]);
     const documentVersion = useUIDocumentRevision(documentService);
     const [graphVersion, setGraphVersion] = useState(0);
-    const deferredUiSelection = useDeferredValue(uiSelection);
+    // An interface selection belongs to the tab it was made in. Switched to a blueprint, the scene
+    // flow or a picture, the panel went on showing the element picked in the interface editor - a
+    // subject the author can no longer see. It is hidden rather than cleared, so going back to that
+    // tab (or any tab on the same page) brings it back.
+    const uiSelectionInView = uiSelection
+        && (uiSelectionTabId === null
+            || activeEditorTabId === null
+            || activeEditorTabId === uiSelectionTabId
+            || (activeEditorTab?.payload as { surfaceId?: string } | undefined)?.surfaceId === uiSelection.surfaceId)
+        ? uiSelection
+        : null;
+    const deferredUiSelection = useDeferredValue(uiSelectionInView);
     const deferredDocumentVersion = useDeferredValue(documentVersion);
     const deferredGraphVersion = useDeferredValue(graphVersion);
 
@@ -996,6 +1276,27 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         return { setCandidates: candidates, setAssetsById: byId as ReadonlyMap<string, Asset> };
     }, [assetsService, activeSet, assetLibraryRevision]);
 
+    const elementSubject = useMemo(() => {
+        if (!deferredUiSelection || !documentService) {
+            return null;
+        }
+        const componentId = parseComponentEditorSurfaceId(deferredUiSelection.surfaceId);
+        const document = (componentId ? createComponentDocumentServiceAdapter(documentService, componentId) : documentService).getDocument();
+        return describeElementSubject(
+            deferredUiSelection.elementIds.map(id => document.elements[id]).filter((element): element is UIElement => Boolean(element)),
+            t,
+            tn,
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the document is read by revision
+    }, [deferredUiSelection, documentService, documentVersion, t, tn]);
+
+    // Elements of one kind share their fields, so going from one to the next keeps the field in view.
+    const scrollerRef = useSubjectScroll(
+        elementSubject
+            ? `element:${elementSubject.kind ?? ""}`
+            : activeSceneId ?? activeCharacter?.profile.getId() ?? activeAsset?.id ?? activeSetId ?? null,
+    );
+
     const panelTitle = comparisonSelection
         ? comparisonSelection.element.name || comparisonSelection.element.type
         : storyMotionSelection
@@ -1004,6 +1305,8 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         ? storyMotionAssetName ?? t("properties.panel.storyMotion")
         : storyScene
         ? storyScene.name
+        : elementSubject
+        ? elementSubject.title
         : activeComponentDefinition
         ? activeComponentDefinition.name
         : activeSceneSurface
@@ -1021,6 +1324,8 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         ? t("properties.panel.storyMotion")
         : storyScene
         ? t("properties.panel.scene")
+        : elementSubject
+        ? elementSubject.kind
         : activeComponentDefinition
         ? t("properties.panel.component")
         // A page or a Game UI. "Scene" is the story's word, and a page is not one.
@@ -1118,6 +1423,7 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
             setActiveSetId(setId);
             setActiveCharacter(character);
             setUISelection(uiSelection);
+            setUISelectionTabId(uiSelection ? store.getActiveEditorTabId() : null);
             setActiveSceneId(sceneId);
             setComparisonSelection(comparison);
         };
@@ -1191,6 +1497,33 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                     data={guardInspectorDataForPluginWidget({ element, elements, documentService: inspectorDocumentService, surfaceId: deferredUiSelection.surfaceId })}
                 />
             );
+        }
+
+        // Several elements of one widget type: that widget's own inspector, writing to all of them.
+        // Linked placements keep to layout, as they do one at a time.
+        const primary = elements.find(element => element.id === deferredUiSelection.primaryId) ?? elements[0];
+        const sameType = elements.every(element => element.type === primary.type);
+        if (sameType && !linkedLayoutOnly) {
+            const touch = createSelectionTouch();
+            const multiService = createMultiElementDocumentService(
+                inspectorDocumentService,
+                elements.map(element => element.id),
+                primary.id,
+                deferredUiSelection.surfaceId,
+                touch,
+            );
+            const inspectorSchema = getElementInspector(primary, multiService);
+            if (inspectorSchema) {
+                const combinedSchema = mergeInspectorWithLayoutSchema(layoutSchema, inspectorSchema, primary, t);
+                return (
+                    <SelectionTouchProvider value={touch}>
+                        <PropertyEditor
+                            schema={combinedSchema}
+                            data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
+                        />
+                    </SelectionTouchProvider>
+                );
+            }
         }
 
         return (
@@ -1386,9 +1719,15 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
 
             try {
                 switch (field) {
-                    case "name":
-                        await assetsService.renameAsset(asset, value);
+                    case "name": {
+                        // Refused renames come back as a status, not a throw; the field only puts the
+                        // old name back and says why when it sees one.
+                        const status = await assetsService.renameAsset(asset, value);
+                        if (!status.success) {
+                            throw new Error(status.error);
+                        }
                         break;
+                    }
                     case "tags":
                         await assetsService.updateAssetTags(asset, value);
                         break;
@@ -1404,6 +1743,9 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                 }
             } catch (err) {
                 console.error(`Failed to update ${field}:`, err);
+                // Rethrown so the field that asked reverts and reports it, rather than keeping a
+                // value that never reached the record.
+                throw err;
             }
         },
         [assetsService]
@@ -1509,10 +1851,7 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         }
         if (uiInspectorContent) {
             return (
-                <UIElementInspector
-                    componentId={parseComponentEditorSurfaceId(deferredUiSelection?.surfaceId ?? "")}
-                    elementId={deferredUiSelection?.elementIds.length === 1 ? deferredUiSelection.elementIds[0] : null}
-                >
+                <UIElementInspector>
                     {uiSelectionDiagnosticStrip}
                     {uiInspectorContent}
                 </UIElementInspector>
@@ -1530,14 +1869,19 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
             );
         }
         if (sceneEditorContext) {
-            return <PropertyEditor schema={sceneSchema} data={sceneEditorContext} />;
+            // The page's own fields write the interface document: an agent's interface lock clamps
+            // them. Freezes keep reaching them the way they always have, through the field renderer.
+            return (
+                <AgentEditorLockClamp area="interface">
+                    <PropertyEditor schema={sceneSchema} data={sceneEditorContext} />
+                </AgentEditorLockClamp>
+            );
         }
 
         // Character editor
         if (activeCharacter && characterContext) {
             return (
                 <CharacterInspector
-                    characterId={activeCharacter.profile.getId()}
                     schema={characterSchema}
                     data={characterContext}
                 />
@@ -1546,7 +1890,7 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
 
         // Asset editor
         if (activeAsset && assetContext && assetSchema) {
-            return <AssetInspector assetId={activeAsset.id} schema={assetSchema} data={assetContext} />;
+            return <AssetInspector schema={assetSchema} data={assetContext} />;
         }
 
         // Asset set editor
@@ -1606,88 +1950,46 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     return (
         <div className="nl-editor-surface h-full flex flex-col">
             {/* Header */}
-            <div className="nl-frame-surface flex items-center justify-between px-3 py-2 border-b border-edge bg-surface-sunken">
-            <div className="flex items-center gap-2">
-                <span className="text-xs text-fg-muted">{panelTitle}</span>
-            </div>
+            <div className="nl-frame-surface flex items-center justify-between gap-2 px-3 py-2 border-b border-edge bg-surface-sunken">
+            <span className="min-w-0 truncate text-xs text-fg-muted">{panelTitle}</span>
             {panelSubtitle && (
-                <span className="text-xs text-fg-subtle">{panelSubtitle}</span>
+                <span className="shrink-0 text-xs text-fg-subtle">{panelSubtitle}</span>
             )}
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-y-auto">{renderPropertyEditor()}</div>
+            <div ref={scrollerRef} className="flex-1 overflow-y-auto">{renderPropertyEditor()}</div>
         </div>
     );
 }
 
 /**
- * The character branch of the inspector, and the two things a live session adds to it.
+ * The interface branch of the inspector: it says which files it writes - both interface documents,
+ * because an element edit reconciles a blueprint behind it - so a freeze that leaves them writable
+ * leaves its fields working.
  *
- * **The scope.** Every field in the character schema writes one file - the cast - so this branch can
- * say which, and a session that leaves the cast writable therefore leaves these fields working. The
- * panel as a whole cannot say it, because it hosts a different schema per selection; the branch that
- * knows is the one that declares it, and the branches that say nothing keep the conservative answer.
- *
- * **The claim.** The record is held for as long as it is open here, not for as long as somebody is
- * typing - the text fields keep a draft in their own state until the field is blurred, so an author
- * who has stopped to think still has half a description that nobody else can see. While somebody
- * else holds it the fields stand down: the host would refuse the operation anyway, and letting the
- * author write a paragraph first is exactly the injury the claim exists to prevent.
+ * It wraps the content rather than building it: the interface inspector is assembled per selection
+ * several screens up, and a second assembly here would be a second schema to keep in step with the
+ * first.
  */
-/**
- * The interface branch of the inspector, and the two things a live session adds to it.
- *
- * `CharacterInspector`'s counterpart three documents along, and the same two: the branch says which
- * files it writes - both interface documents, because an element edit reconciles a blueprint behind
- * it - and it holds the element for as long as it is open here.
- *
- * ⚠ **Only a single selection is claimed.** A rubber-band over forty elements is a gesture about
- * their arrangement rather than about anything written in them, and forty claims would take forty
- * rows of the room's claim set for a drag nobody is drafting into. What a multi-selection still gets
- * is the freeze scope, so its layout fields go on working.
- *
- * Unlike the character and asset branches this wraps the content rather than building it: the
- * interface inspector is assembled per selection several screens up, and a second assembly here
- * would be a second schema to keep in step with the first.
- */
-function UIElementInspector({ componentId, elementId, children }: {
-    componentId: string | null;
-    elementId: string | null;
+function UIElementInspector({ children }: {
     children: React.ReactNode;
 }) {
-    const { context, isInitialized } = useWorkspace();
-    const live = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
-    useUIElementClaimHold({ service: live, componentId, elementId });
-    const heldBy = useUIElementClaimOf(componentId, elementId);
-    const writes = useMemo(
-        () => ({ scope: interfaceDocumentFreezeScope(), ...(heldBy === null ? {} : { heldBy }) }),
-        [heldBy],
-    );
-
+    const writes = useMemo(() => ({ scope: interfaceDocumentFreezeScope() }), []);
     return <InspectorWritesProvider value={writes}>{children}</InspectorWritesProvider>;
 }
 
-function CharacterInspector({ characterId, schema, data }: {
-    characterId: string;
+/**
+ * The character branch of the inspector. Every field in the character schema writes one file - the
+ * cast - so this branch can say which. The panel as a whole cannot, because it hosts a different
+ * schema per selection; the branch that knows is the one that declares it, and the branches that
+ * say nothing keep the conservative answer.
+ */
+function CharacterInspector({ schema, data }: {
     schema: PropertyEditorSchema<CharacterEditorContext>;
     data: CharacterEditorContext;
 }) {
-    const { context, isInitialized } = useWorkspace();
-    const live = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
-    useCharacterClaimHold({ service: live, characterId });
-    const heldBy = useCharacterClaimOf(characterId);
-    const writes = useMemo(
-        () => ({ scope: characterDocumentFreezeScope(), ...(heldBy === null ? {} : { heldBy }) }),
-        [heldBy],
-    );
-
+    const writes = useMemo(() => ({ scope: characterDocumentFreezeScope() }), []);
     return (
         <InspectorWritesProvider value={writes}>
             <PropertyEditor schema={schema} data={data} />
@@ -1696,44 +1998,23 @@ function CharacterInspector({ characterId, schema, data }: {
 }
 
 /**
- * The asset branch of the inspector, and the two things a live session adds to it.
- *
- * `CharacterInspector` two documents along, and deliberately its counterpart: every field in the
- * asset schema writes the metadata shard the asset is filed in, so this branch can say which file it
- * writes, and a session that leaves those shards writable therefore leaves these fields working.
+ * The asset branch of the inspector, `CharacterInspector`'s counterpart: every field in the asset
+ * schema writes the metadata shard the asset is filed in.
  *
  * ⚠ **The scope is the whole library rather than this asset's own shard**, and that is honest: a
- * session carries every shard or none, so the narrower question would have the same answer with more
- * ways to get it wrong.
- *
- * The claim is held for as long as the record is open here, not for as long as somebody is typing -
- * the text fields keep a draft in their own state until the field is blurred, so an author who has
- * stopped to think still has half a description that nobody else can see. While somebody else holds
- * it the fields stand down: the host would refuse the operation anyway, and letting the author write
- * a paragraph first is exactly the injury the claim exists to prevent.
+ * team project leaves every shard writable or none, so the narrower question would have the same
+ * answer with more ways to get it wrong.
  */
-function AssetInspector({ assetId, schema, data }: {
-    assetId: string;
+function AssetInspector({ schema, data }: {
     schema: PropertyEditorSchema<AssetEditorContext>;
     data: AssetEditorContext;
 }) {
-    const { context, isInitialized } = useWorkspace();
-    const live = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
-    useAssetClaimHold({ service: live, assetId });
-    // Its own subscription rather than the browser's: the inspector is a different panel and may be
-    // open while the asset browser is not. One per panel, never one per row.
-    const heldBy = useAssetClaims()[assetId] ?? null;
-    const writes = useMemo(
-        () => ({ scope: assetLibraryFreezeScope(), ...(heldBy === null ? {} : { heldBy }) }),
-        [heldBy],
-    );
-
+    const writes = useMemo(() => ({ scope: assetLibraryFreezeScope() }), []);
     return (
         <InspectorWritesProvider value={writes}>
-            <PropertyEditor schema={schema} data={data} />
+            <EditedAsset assetId={data.asset.id}>
+                <PropertyEditor schema={schema} data={data} />
+            </EditedAsset>
         </InspectorWritesProvider>
     );
 }

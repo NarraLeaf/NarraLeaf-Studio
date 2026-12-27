@@ -112,6 +112,19 @@ const liveSession = (storyId: string): WorkspaceFreezeReason => ({
     writable: [storyDocumentFreezeScope(storyId)!],
 });
 
+describe("the character a label starts out mapped to", () => {
+    it("is the one with that name or alias, and none when two share the alias", () => {
+        renderWizard({
+            text: "Lizzie：a\nBoss：b\nNew：c",
+            characters: [character("a", "Alice", ["Lizzie", "New", "Boss"]), character("b", "Bob", ["New"]), character("c", "Boss")],
+        });
+        const target = (label: string) => within(document.querySelector(`[data-story-paste-speaker="${label.toLowerCase()}"]`) as HTMLElement).getAllByRole("button")[0].textContent;
+        expect(target("Lizzie")).toContain("Alice");
+        expect(target("Boss")).toContain("Boss");
+        expect(target("New")).toContain("Name only");
+    });
+});
+
 /**
  * The wizard's second way to make a cast member, under a freeze that leaves this story writable.
  *

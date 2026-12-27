@@ -27,6 +27,7 @@ import type { FsRequestResult } from "@shared/types/os";
 import type { PuppetRuntimeInstallResult } from "@shared/types/puppetRuntime";
 import {
     PUPPET_RUNTIME_ENTRY_FILE,
+    isPuppetBackendName,
     knownPuppetRuntimeFor,
     type KnownPuppetRuntimeId,
 } from "@shared/utils/puppetRuntimes";
@@ -69,7 +70,21 @@ async function required<T>(
 }
 
 function runtimeDir(project: Porject, backend: string): string {
-    return project.resolve(ProjectNameConvention.PuppetRuntimes, backend);
+    return project.resolve(ProjectNameConvention.PuppetRuntimes, folderName(backend));
+}
+
+/**
+ * A backend name as the name of its folder, or a refusal.
+ *
+ * Asked wherever a name becomes a path that is written, renamed or deleted - the one the author
+ * typed, and equally the one a module said it registers and the one a list handed back, neither of
+ * which is the author's to vouch for.
+ */
+function folderName(backend: string): string {
+    if (!isPuppetBackendName(backend)) {
+        fail(`"${backend}" cannot be a runtime folder name. Use letters, digits, dots, dashes or underscores.`);
+    }
+    return backend;
 }
 
 /**
@@ -241,10 +256,7 @@ export async function installPrebuiltPuppetRuntime(
     requestedBackend: string,
     source: PrebuiltPuppetRuntimeSource,
 ): Promise<PrebuiltInstallResult> {
-    const backend = requestedBackend.trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(backend)) {
-        fail(`"${requestedBackend}" cannot be a runtime folder name. Use letters, digits, dots, dashes or underscores.`);
-    }
+    const backend = folderName(requestedBackend.trim());
 
     // Ahead of the copy, because the load below cannot succeed for a distrusted project and the
     // rollback would leave the author with a whole directory copied, deleted, and one word of
@@ -300,6 +312,12 @@ export async function installPrebuiltPuppetRuntime(
         return { backend, registered };
     }
     const actual = registered[0];
+    if (!isPuppetBackendName(actual)) {
+        // The module names its own backend, and the folder is about to be renamed to that. A name
+        // that cannot be a folder's is undone the way a module that would not load is: nothing is
+        // left installed under a name no character can refer to.
+        await appPrivilegedFacade.fs.deleteDir(target).catch(() => undefined);
+    }
     const renamed = runtimeDir(project, actual);
     if (await required(appPrivilegedFacade.fs.isDirExists(renamed), "check the runtime directory")) {
         fail(
@@ -307,7 +325,7 @@ export async function installPrebuiltPuppetRuntime(
             + "installed. Remove that one first.",
         );
     }
-    await required(appPrivilegedFacade.fs.rename(target, actual, true), `name the runtime "${actual}"`);
+    await required(appPrivilegedFacade.fs.rename(target, folderName(actual), true), `name the runtime "${actual}"`);
     await writePrebuiltReadme(renamed, actual);
     return { backend: actual, registered, renamedFrom: backend };
 }

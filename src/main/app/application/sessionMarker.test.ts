@@ -1,6 +1,6 @@
 import path from "path";
-import { describe, expect, it } from "vitest";
-import { SESSION_MARKER_FILE, markSessionRunning, type SessionMarkerHost } from "./sessionMarker";
+import { describe, expect, it, vi } from "vitest";
+import { SESSION_MARKER_FILE, claimProfileAndMarkSession, markSessionRunning, type SessionMarkerHost } from "./sessionMarker";
 
 const PROFILE = path.join("D:", "profiles", "acme");
 const MARKER = path.join(PROFILE, SESSION_MARKER_FILE);
@@ -109,5 +109,34 @@ describe("markSessionRunning", () => {
         expect(() => world.quit()).not.toThrow();
 
         expect(world.warnings.some(line => line.includes("Could not clear the session marker"))).toBe(true);
+    });
+});
+
+describe("claimProfileAndMarkSession", () => {
+    const RUNNING = "2026-09-21T09:00:00.000Z";
+
+    it("says nothing about the running session when another Studio owns the profile", () => {
+        const world = makeHost({ [MARKER]: RUNNING });
+        const claim = vi.fn(() => false);
+
+        expect(claimProfileAndMarkSession(claim, { userDataDir: PROFILE, wanted: true }, world.host)).toBe(false);
+        world.quit();
+
+        expect(world.warnings).toEqual([]);
+        // Still the running session's own, for the launch after it to read.
+        expect(world.files.get(MARKER)).toBe(RUNNING);
+        // A failed claim is what hands this launch's project over; a second would open it twice.
+        expect(claim).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a session that died once the profile is this process's", () => {
+        const world = makeHost({ [MARKER]: RUNNING });
+        const claim = vi.fn(() => true);
+
+        expect(claimProfileAndMarkSession(claim, { userDataDir: PROFILE, wanted: true }, world.host)).toBe(true);
+
+        expect(world.warnings[0]).toContain("did not shut down cleanly");
+        expect(world.files.get(MARKER)).toBe("2026-09-22T10:00:00.000Z");
+        expect(claim).toHaveBeenCalledTimes(1);
     });
 });

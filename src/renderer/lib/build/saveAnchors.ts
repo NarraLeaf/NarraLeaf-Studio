@@ -32,8 +32,8 @@
 
 import { compileStudioStoryToNlr } from "@/lib/ui-editor/runtime/game/storyCompiler";
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
-import type { StoryDocument } from "@shared/types/story";
 import { listScenesInDocumentOrder } from "@shared/types/story";
+import { packStoryCompileInput } from "./packStoryCompile";
 
 /** Every anchor one build offers, and enough naming to say where a lost one used to be. */
 export type SaveAnchorSet = {
@@ -41,8 +41,25 @@ export type SaveAnchorSet = {
     elements: string[];
     /** Studio scene id -> "Story / Scene", so a loss names a place rather than a uuid. */
     sceneNames: Record<string, string>;
+    /** Studio scene id -> the story it belongs to, which is how the diff sets an unread story aside. */
+    sceneStories: Record<string, string>;
     /** Stories the compiler could not read. Their anchors are unknown, not absent - see the diff. */
-    storyErrors: { story: string; message: string }[];
+    storyErrors: SaveAnchorStoryError[];
+};
+
+export type SaveAnchorStoryError = {
+    storyId: string;
+    /** The name the author gave it. */
+    story: string;
+    /** What the compiler said. */
+    message: string;
+};
+
+/** One story the comparison could not answer for, and in which of the two builds. */
+export type SaveAnchorUnreadStory = {
+    story: string;
+    message: string;
+    build: "previous" | "new";
 };
 
 export type SaveAnchorLoss = {
@@ -63,11 +80,11 @@ export type SaveAnchorDiff = {
      */
     loadsWithHazard: SaveAnchorLoss[];
     /**
-     * True when either build had a story the compiler could not read, so its anchors were never
-     * counted. A clean diff over a partial read is not a clean diff, and saying so is the only
-     * honest way to report one.
+     * Stories one of the builds had that the compiler could not read, so neither list above says
+     * anything about them. A clean diff over a partial read is not a clean diff, and naming what was
+     * left out, and why, is the only honest way to report one.
      */
-    incomplete: boolean;
+    unread: SaveAnchorUnreadStory[];
 };
 
 /**
@@ -82,35 +99,28 @@ export async function collectSaveAnchors(pack: GameRuntimePackV1): Promise<SaveA
     const actions = new Set<string>();
     const elements = new Set<string>();
     const sceneNames: Record<string, string> = {};
-    const storyErrors: { story: string; message: string }[] = [];
+    const sceneStories: Record<string, string> = {};
+    const storyErrors: SaveAnchorStoryError[] = [];
     const library = pack.bundle?.storyLibrary;
 
     for (const [storyId, document] of Object.entries(library?.documents ?? {})) {
         const storyName = library?.index?.stories?.find(story => story.id === storyId)?.name ?? storyId;
         for (const scene of listScenesInDocumentOrder(document)) {
             sceneNames[scene.id] = `${storyName} / ${scene.name || scene.id}`;
+            sceneStories[scene.id] = storyId;
         }
-        const startSceneId = pickEntryScene(document);
-        if (!startSceneId) {
+        const input = packStoryCompileInput(pack, document, {
+            // The ids are the same in every language; the source one is the language every line has.
+            locale: pack.bundle.localization?.sourceLocale ?? "",
+            // A URL for anything asked for. What is being counted is ids, and a compile that stopped
+            // on a missing asset would report every anchor after it as lost.
+            resolveAssetUrl: assetId => "anchor://" + String(assetId ?? "").trim(),
+        });
+        if (!input) {
             continue;
         }
         try {
-            const compiled = await compileStudioStoryToNlr({
-                document,
-                sceneId: startSceneId,
-                characters: library?.characters,
-                animations: library?.animations,
-                blueprintDocument: pack.bundle.ui.localBlueprints,
-                persistentVariables: pack.bundle.ui.persistentVariables,
-                savedVariables: pack.bundle.ui.savedVariables,
-                localization: pack.bundle.localization,
-                voice: pack.bundle.voice,
-                audioClips: pack.bundle.audio?.clips,
-                audioTracks: pack.bundle.audio?.tracks,
-                // A URL for anything asked for. What is being counted is ids, and a compile that
-                // stopped on a missing asset would report every anchor after it as lost.
-                resolveAssetUrl: (assetId: string) => "anchor://" + String(assetId ?? "").trim(),
-            } as Parameters<typeof compileStudioStoryToNlr>[0]);
+            const compiled = await compileStudioStoryToNlr(input);
             for (const binding of compiled.actionIdBindings) {
                 actions.add(binding.staticId);
             }
@@ -119,6 +129,7 @@ export async function collectSaveAnchors(pack: GameRuntimePackV1): Promise<SaveA
             }
         } catch (error) {
             storyErrors.push({
+                storyId,
                 story: storyName,
                 message: error instanceof Error ? error.message : String(error),
             });
@@ -129,6 +140,7 @@ export async function collectSaveAnchors(pack: GameRuntimePackV1): Promise<SaveA
         actions: [...actions],
         elements: [...elements],
         sceneNames,
+        sceneStories,
         storyErrors,
     };
 }
@@ -139,11 +151,23 @@ export async function collectSaveAnchors(pack: GameRuntimePackV1): Promise<SaveA
  * Only losses. An anchor the new build added is not a change any existing save can notice, and
  * reporting additions would bury the two lists that matter under the ordinary business of a patch
  * adding content.
+ *
+ * And only over stories both builds could be read for. A story the new build would not compile has
+ * no anchors on that side, so every one the previous build had would read as lost; it is set aside
+ * and named in `unread` instead.
  */
 export function diffSaveAnchors(before: SaveAnchorSet, after: SaveAnchorSet): SaveAnchorDiff {
     const stillThere = {
         actions: new Set(after.actions),
         elements: new Set(after.elements),
+    };
+    const unreadStories = new Set(after.storyErrors.map(error => error.storyId));
+    const comparable = (anchor: string): boolean => {
+        const sceneId = sceneIdOf(anchor);
+        const storyId = sceneId ? before.sceneStories[sceneId] ?? after.sceneStories[sceneId] : undefined;
+        // An anchor that names no scene - a character - can be one the unread story used and nothing
+        // else did, so with a story missing there is no saying it is gone.
+        return storyId ? !unreadStories.has(storyId) : unreadStories.size === 0;
     };
     const locate = (anchor: string): string => {
         const sceneId = sceneIdOf(anchor);
@@ -151,12 +175,15 @@ export function diffSaveAnchors(before: SaveAnchorSet, after: SaveAnchorSet): Sa
     };
     return {
         refusesToLoad: before.actions
-            .filter(anchor => !stillThere.actions.has(anchor))
+            .filter(anchor => !stillThere.actions.has(anchor) && comparable(anchor))
             .map(anchor => ({ anchor, where: locate(anchor) })),
         loadsWithHazard: before.elements
-            .filter(anchor => !stillThere.elements.has(anchor))
+            .filter(anchor => !stillThere.elements.has(anchor) && comparable(anchor))
             .map(anchor => ({ anchor, where: locate(anchor) })),
-        incomplete: before.storyErrors.length > 0 || after.storyErrors.length > 0,
+        unread: [
+            ...before.storyErrors.map(({ story, message }) => ({ story, message, build: "previous" as const })),
+            ...after.storyErrors.map(({ story, message }) => ({ story, message, build: "new" as const })),
+        ],
     };
 }
 
@@ -179,13 +206,4 @@ function sceneIdOf(anchor: string): string | null {
         return parts[2];
     }
     return null;
-}
-
-/** The scene the collection compiles from; any scene enumerates the document, so it only has to exist. */
-function pickEntryScene(document: StoryDocument): string | null {
-    const entry = document.entrySceneId;
-    if (entry && document.scenes?.[entry]) {
-        return entry;
-    }
-    return listScenesInDocumentOrder(document)[0]?.id ?? null;
 }

@@ -7,6 +7,7 @@ import {
     replaceAllInSegment,
     replaceInSegment,
     replaceRangesInSegment,
+    rewriteSegmentText,
     segmentPlainText,
 } from "./storyFindReplace";
 
@@ -103,6 +104,43 @@ describe("replaceInSegment", () => {
         expect(next.rich).toContainEqual({ pause: true });
     });
 
+    it("keeps tokens immediately before a matched word and its own marks", () => {
+        const segment: StoryTextSegment = {
+            textId: "t1",
+            role: "dialogue",
+            value: "beforeafter",
+            rich: [
+                { text: "before", marks: { bold: true } },
+                { pause: true },
+                { text: "after", marks: { italic: true } },
+            ],
+        };
+
+        const next = replaceInSegment(segment, { start: 6, end: 11 }, "later");
+
+        expect(next.textId).toBe("t1");
+        expect(next.value).toBe("beforelater");
+        expect(next.rich).toEqual([
+            { text: "before", marks: { bold: true } },
+            { pause: true },
+            { text: "later", marks: { italic: true } },
+        ]);
+    });
+
+    it("inserts a zero-width match at a token boundary without deleting or duplicating anything", () => {
+        const segment: StoryTextSegment = {
+            textId: "t1",
+            role: "dialogue",
+            value: "beforeafter",
+            rich: [{ text: "before" }, { pause: true }, { text: "after" }],
+        };
+
+        const next = replaceInSegment(segment, { start: 6, end: 6 }, "new ");
+
+        expect(next.value).toBe("beforenew after");
+        expect(next.rich).toEqual([{ text: "before" }, { pause: true }, { text: "new after" }]);
+    });
+
     it("deletes when the replacement is empty", () => {
         const next = replaceInSegment(plain("Hello Alice"), { start: 5, end: 11 }, "");
         expect(next.value).toBe("Hello");
@@ -157,5 +195,30 @@ describe("replaceRangesInSegment", () => {
         expect(segmentPlainText(next)).toBe("dog0 and dog1");
         expect(next.rich).toContainEqual({ pause: true });
         expect(next.rich).toContainEqual({ text: "dog1", marks: { bold: true } });
+    });
+});
+
+describe("rewriteSegmentText", () => {
+    const styled: StoryTextSegment = {
+        textId: "t1",
+        role: "choiceText",
+        value: "Go to the old shrine",
+        rich: [{ text: "Go to the " }, { text: "old shrine", marks: { ruby: "x", bold: true } }],
+    };
+
+    it("keeps the formatting outside the words that changed", () => {
+        const next = rewriteSegmentText(styled, "Go back to the old shrine");
+        expect(segmentPlainText(next)).toBe("Go back to the old shrine");
+        expect(next.rich).toEqual([{ text: "Go back to the " }, { text: "old shrine", marks: { ruby: "x", bold: true } }]);
+    });
+
+    it("edits inside a styled run with that run's marks", () => {
+        const next = rewriteSegmentText(styled, "Go to the new shrine");
+        expect(next.rich).toEqual([{ text: "Go to the " }, { text: "new shrine", marks: { ruby: "x", bold: true } }]);
+    });
+
+    it("leaves a plain segment plain and an unchanged one untouched", () => {
+        expect(rewriteSegmentText(plain("Hi"), "Hello")).toEqual({ textId: "t1", role: "dialogue", value: "Hello", rich: undefined });
+        expect(rewriteSegmentText(styled, "Go to the old shrine")).toBe(styled);
     });
 });

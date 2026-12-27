@@ -44,8 +44,12 @@ import { getUISwitchChildSlot } from "./switch";
  * text or a button on the page shows it through; and `type: "list"` with the shape of its rows
  * (`UIPageParam.struct`). A Studio that reads v13 refuses v14 already, so they carry no version of
  * their own.
+ *
+ * v15: elements record auto layout sizing and positioning (`UILayout.widthSizing`,
+ * `heightSizing`, `positioning`). An older Studio ignores them and draws Hug/Fill as fixed sizes,
+ * so it must refuse the document instead of opening a layout that cannot behave the same way.
  */
-export const UI_DOCUMENT_SCHEMA_VERSION = 14 as const;
+export const UI_DOCUMENT_SCHEMA_VERSION = 15 as const;
 
 /**
  * The oldest UI document version this build can read.
@@ -556,6 +560,18 @@ export type UIElementValueBinding =
           paramId: string;
       };
 
+/**
+ * How an element takes its size along one axis.
+ *
+ * - `fixed`: the authored `width`/`height` in pixels.
+ * - `hug`: the element's own content (only meaningful for auto layout frames and text-like widgets).
+ * - `fill`: the space its auto layout parent leaves free on that axis.
+ */
+export type UILayoutSizing = "fixed" | "hug" | "fill";
+
+/** Whether a child takes part in its auto layout parent's flow or is placed by its own x/y. */
+export type UILayoutPositioning = "auto" | "absolute";
+
 export type UILayout = {
     x: number;
     y: number;
@@ -566,6 +582,15 @@ export type UILayout = {
     visible?: boolean;
     /** When true, width and height stay proportional in the inspector and on-canvas resize. */
     lockAspectRatio?: boolean;
+    /** Auto layout sizing on the horizontal axis. Absent reads as `"fixed"`. */
+    widthSizing?: UILayoutSizing;
+    /** Auto layout sizing on the vertical axis. Absent reads as `"fixed"`. */
+    heightSizing?: UILayoutSizing;
+    /**
+     * Whether this element is a normal auto layout child or is positioned freely inside its parent.
+     * Absent reads as `"auto"`; it has no effect outside an auto layout parent.
+     */
+    positioning?: UILayoutPositioning;
 };
 
 export type UIStyle = Record<string, unknown>;
@@ -680,6 +705,11 @@ export function isUIElementFlowLayoutChild(document: UIDocument, element: UIElem
         return false;
     }
     const parent = document.elements[element.parentId];
+    // Absolute positioning only exists inside an auto layout container. A list owns every child's
+    // slot, so a stale positioning value must not pull a list template out of its flow.
+    if (element.layout.positioning === "absolute" && parent?.type === "nl.container" && isContainerFlowLayoutParent(parent)) {
+        return false;
+    }
     if (isListLikeWidgetType(parent?.type) && isUIListScrollbarSlot(getUIListChildSlot(element.extra))) {
         return false;
     }

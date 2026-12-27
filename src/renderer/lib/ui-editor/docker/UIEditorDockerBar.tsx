@@ -4,6 +4,7 @@ import { AnimatePresence, animate, motion, useMotionValue } from "motion/react";
 import { listInsertPaletteEntries } from "../widget-modules/insertPalette";
 import type { InsertPaletteEntry } from "../widget-modules/insertPalette";
 import { widgetModuleRegistry } from "../widget-modules/registryInstance";
+import { imageAssetSize } from "./imageAssetSize";
 import type {
     UIWidgetModule,
     DockerBarItem,
@@ -30,11 +31,13 @@ import {
 import { describeSurfaceInsertRefusal } from "@/lib/ui-editor/context-menu/insertRefusal";
 import { subscribeVideoPreviewPlayback } from "@/lib/ui-editor/interaction/videoPreviewPlayback";
 import { TooltipGroup } from "@/lib/tooltip";
-import { CANVAS_FREE_CENTRE_LEFT } from "@/lib/components/layout/editorSidebarInset";
+import { CANVAS_CORNER_CHROME_MAX_WIDTH, CANVAS_FREE_CENTRE_LEFT } from "@/lib/components/layout/editorSidebarInset";
 import { useFloatingLayer, useHostDocument, useHostWindow } from "@/lib/components/layout";
 
 /** The middle of the canvas the outline leaves free, which is the whole canvas where none is set. */
-const DOCKER_BAR_POSITION: React.CSSProperties = { left: CANVAS_FREE_CENTRE_LEFT };
+// Never wider than the canvas the outline leaves free: with a text element's controls after the
+// palette, the centred bar ran past the canvas edge and its last controls were cut off unreachably.
+const DOCKER_BAR_POSITION: React.CSSProperties = { left: CANVAS_FREE_CENTRE_LEFT, maxWidth: CANVAS_CORNER_CHROME_MAX_WIDTH };
 
 /** The rows of the overflow insert menu, for the keyboard walk its floating layer gives it. */
 const OVERFLOW_MENU_ITEM_SELECTOR = "[data-docker-overflow-item]";
@@ -60,6 +63,7 @@ function PaletteDockerBar({
     overflowEntries,
     activeInsertType,
     componentsActive,
+    armedOverflowName,
     onSelectType,
     onOpenComponents,
     overflowButtonRef,
@@ -69,6 +73,8 @@ function PaletteDockerBar({
     overflowEntries: InsertPaletteEntry[];
     activeInsertType: string | null;
     componentsActive: boolean;
+    /** What the insert tool holds when it came from the overflow menu: a component, or a widget there. */
+    armedOverflowName: string | null;
     onSelectType: (type: string) => void;
     onOpenComponents?: () => void;
     /**
@@ -114,6 +120,10 @@ function PaletteDockerBar({
 
     const overflowActive = componentsActive || overflowEntries.some(entry => entry.module.type === activeInsertType);
     const showComponentsEntry = Boolean(onOpenComponents);
+    // The menu row or library tile that armed the tool is gone, so its button says what is armed.
+    const overflowLabel = armedOverflowName && !readOnly.active
+        ? t("widgetChrome.docker.drawing", { name: armedOverflowName })
+        : t("widgetChrome.docker.moreInsertElements");
     const showOverflowMenu = overflowEntries.length > 0 || showComponentsEntry;
 
     useLayoutEffect(() => {
@@ -297,8 +307,8 @@ function PaletteDockerBar({
                         onClick={() => setOverflowOpen(open => !open)}
                         onPointerDown={stopPointerPropagation}
                         onMouseDown={stopPointerPropagation}
-                        data-tip={t("widgetChrome.docker.moreInsertElements")}
-                        aria-label={t("widgetChrome.docker.moreInsertElements")}
+                        data-tip={overflowLabel}
+                        aria-label={overflowLabel}
                         aria-haspopup="menu"
                         aria-expanded={overflowOpen}
                     >
@@ -474,7 +484,8 @@ function DockerBarAnimatedWidthShell({ children }: { children: React.ReactNode }
 
     return (
         <motion.div
-            className={`inline-block overflow-hidden rounded-lg border border-edge bg-surface-overlay/90 backdrop-blur-sm shadow-lg shadow-black/30 ${shellUsesMvWidth ? "" : "w-max"}`}
+            // Scrolls sideways when the controls are wider than the room the canvas gives it.
+            className={`nl-no-scrollbar inline-block max-w-full overflow-x-auto overflow-y-hidden rounded-lg border border-edge bg-surface-overlay/90 backdrop-blur-sm shadow-lg shadow-black/30 ${shellUsesMvWidth ? "" : "w-max"}`}
             style={shellUsesMvWidth ? { width: widthMv } : undefined}
         >
             <div ref={measureRef} className="flex items-center px-2 py-1.5 w-max">
@@ -484,7 +495,15 @@ function DockerBarAnimatedWidthShell({ children }: { children: React.ReactNode }
     );
 }
 
-function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): DockerBarItem | null {
+/**
+ * One control for the same control of several elements. `asOneStep` runs a change to all of them as a
+ * single undo step: the author made one choice, so one Ctrl+Z takes it back.
+ */
+function wrapMultiSelectItem(
+    base: DockerBarItem,
+    sources: DockerBarItem[],
+    asOneStep: (change: () => void) => void,
+): DockerBarItem | null {
     switch (base.kind) {
         case "button": {
             const buttonSources = sources.filter((source) => source.kind === "button") as DockerBarButton[];
@@ -493,13 +512,13 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
             }
             return {
                 ...buttonSources[0],
-                onClick: () => {
+                onClick: () => asOneStep(() => {
                     buttonSources.forEach((source) => {
                         if (!source.disabled) {
                             source.onClick();
                         }
                     });
-                },
+                }),
                 disabled: buttonSources.every((source) => source.disabled),
             };
         }
@@ -522,9 +541,9 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
                     if (nextValue === MULTI_SELECT_MIXED_VALUE) {
                         return;
                     }
-                    selectSources.forEach((source) => {
+                    asOneStep(() => selectSources.forEach((source) => {
                         source.onChange(nextValue);
-                    });
+                    }));
                 },
             };
         }
@@ -547,9 +566,9 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
                 placeholder,
                 inputProps,
                 onChange: (nextValue: number) => {
-                    numberSources.forEach((source) => {
+                    asOneStep(() => numberSources.forEach((source) => {
                         source.onChange(nextValue);
-                    });
+                    }));
                 },
             };
         }
@@ -845,6 +864,7 @@ export function UIEditorDockerBar({
     );
     const [selection, setSelection] = useState<SelectionState>(stateService.getSelection());
     const [tool, setTool] = useState<UITool>(stateService.getTool());
+    const [enteredState, setEnteredState] = useState(() => stateService.getEnteredState());
     const [docVersion, setDocVersion] = useState(0);
     /**
      * Docker items are rebuilt on document change, which is enough for every item that edits
@@ -853,6 +873,7 @@ export function UIEditorDockerBar({
      * the canvas is doing. One counter, bumped only while an author is scrubbing a video preview.
      */
     const [ephemeralPreviewVersion, setEphemeralPreviewVersion] = useState(0);
+    const imageSize = useCallback((assetId: string) => imageAssetSize(documentService, assetId), [documentService]);
     const [componentsLibraryOpen, setComponentsLibraryOpen] = useState(false);
     const overflowButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -868,6 +889,13 @@ export function UIEditorDockerBar({
     useEffect(() => {
         const unsub = stateService.on("toolChanged", setTool);
         return unsub;
+    }, [stateService]);
+
+    useEffect(() => {
+        const read = () => setEnteredState(stateService.getEnteredState());
+        const unsubscribe = stateService.on("enteredStateChanged", read);
+        read();
+        return unsubscribe;
     }, [stateService]);
 
     useEffect(() => {
@@ -898,6 +926,10 @@ export function UIEditorDockerBar({
     // Active insert type (if in insert mode)
     const activeInsertType = tool.kind === "insert" ? tool.nodeType : null;
     const activeComponentId = tool.kind === "insert" ? tool.componentId ?? null : null;
+
+    const armedOverflowName = activeComponentId
+        ? documentService.getComponent(activeComponentId)?.name ?? null
+        : overflowEntries.find(entry => entry.module.type === activeInsertType)?.module.displayName ?? null;
 
     // Handle selecting an insert type from the palette
     const handleSelectType = (type: string) => {
@@ -951,9 +983,10 @@ export function UIEditorDockerBar({
             documentService,
             stateService,
             surfaceId,
+            imageSize,
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedElement, selectedModule, documentService, docVersion, ephemeralPreviewVersion]);
+    }, [selectedElement, selectedModule, documentService, stateService, surfaceId, imageSize, docVersion, ephemeralPreviewVersion, enteredState]);
 
     const multiSelectItems = useMemo<DockerBarItem[]>(() => {
         if (selectedElements.length < 2) {
@@ -967,7 +1000,7 @@ export function UIEditorDockerBar({
             if (!mod) {
                 return null;
             }
-            const context = { element, documentService, stateService, surfaceId };
+            const context = { element, documentService, stateService, surfaceId, imageSize };
             return (
                 mod.createMultiSelectDockerBarItems?.(context) ??
                 mod.createDockerBarItems?.(context) ??
@@ -996,13 +1029,17 @@ export function UIEditorDockerBar({
             if (missing) {
                 continue;
             }
-            const wrapped = wrapMultiSelectItem(baseItem, sources);
+            const wrapped = wrapMultiSelectItem(
+                baseItem,
+                sources,
+                change => documentService.runSurfaceHistoryTransaction(surfaceId, change),
+            );
             if (wrapped) {
                 aggregated.push(wrapped);
             }
         }
         return aggregated;
-    }, [selectedElements, documentService]);
+    }, [selectedElements, documentService, stateService, surfaceId, imageSize, docVersion, ephemeralPreviewVersion, enteredState]);
     const showMultiSelectDocker = multiSelectItems.length > 0;
 
     // Show element docker bar only when there's a selection AND not in insert mode
@@ -1015,27 +1052,37 @@ export function UIEditorDockerBar({
     return (
         <div className="pointer-events-none absolute inset-0 z-20">
             {/* Centred in the part of the canvas the outline leaves free; see `editorSidebarInset`. */}
-            <div className="pointer-events-auto absolute bottom-3 -translate-x-1/2" style={DOCKER_BAR_POSITION}>
+            <div className="pointer-events-auto absolute bottom-3 w-max -translate-x-1/2" style={DOCKER_BAR_POSITION}>
                 <DockerBarAnimatedWidthShell>
-                    {showMultiSelectDocker ? (
-                        <MultiSelectDockerBar items={toReadOnlyDockerBarItems(multiSelectItems, readOnly)} />
-                    ) : showElementDocker ? (
-                        <ElementDockerBar
-                            items={toReadOnlyDockerBarItems(dockerItems, readOnly)}
-                            moduleName={selectedModule?.displayName ?? t("widgetChrome.docker.element")}
-                        />
-                    ) : (
+                    {/* The palette is always there. With something selected it used to give way to
+                        that element's controls, so inserting anything - into the selected container
+                        above all - meant deselecting first; now the controls follow it in the bar. */}
+                    <div className="flex items-center gap-1">
                         <PaletteDockerBar
                             primaryEntries={primaryEntries}
-                            overflowEntries={selectedElements.length === 0 ? overflowEntries : []}
+                            overflowEntries={overflowEntries}
                             activeInsertType={activeComponentId ? null : activeInsertType}
                             componentsActive={componentsLibraryOpen || Boolean(activeComponentId)}
+                            armedOverflowName={armedOverflowName}
                             onSelectType={handleSelectType}
                             onOpenComponents={enableComponents ? () => setComponentsLibraryOpen(true) : undefined}
                             overflowButtonRef={overflowButtonRef}
                             readOnly={paletteReadOnly}
                         />
-                    )}
+                        {showMultiSelectDocker || showElementDocker ? (
+                            <>
+                                <div className="mx-1 h-5 w-px bg-fill" aria-hidden />
+                                {showMultiSelectDocker ? (
+                                    <MultiSelectDockerBar items={toReadOnlyDockerBarItems(multiSelectItems, readOnly)} />
+                                ) : (
+                                    <ElementDockerBar
+                                        items={toReadOnlyDockerBarItems(dockerItems, readOnly)}
+                                        moduleName={selectedModule?.displayName ?? t("widgetChrome.docker.element")}
+                                    />
+                                )}
+                            </>
+                        ) : null}
+                    </div>
                 </DockerBarAnimatedWidthShell>
             </div>
             <ComponentsLibraryModal

@@ -21,7 +21,10 @@ export const plugins = {
     emptyFiltered: "No plugins match “{query}”.",
     authorize: "Authorize",
     uninstall: "Uninstall",
+    uninstallConfirm: "Uninstall \"{name}\"?",
+    uninstallDetail: "It has to be installed again before it can be used.",
     builtIn: "Built-in",
+    noDescription: "No description",
     permissions: "Permissions",
     noPermissions: "No special permissions",
     updateAvailable: "Update available",
@@ -165,6 +168,13 @@ export const plugins = {
             /** A plugin threw while loading into this window. The reason is the toast's detail. */
             loadFailed: "{name} failed to load",
             hostFailed: "Could not load plugins",
+            /**
+             * Why a plugin that runs in a frame of its own did not load, as the detail of
+             * `loadFailed`. The frame is Studio's: the first two are not the plugin's doing.
+             */
+            frameNotLoaded: "The plugin's page could not be opened.",
+            frameNotStarted: "Studio's plugin host did not start. Reinstall Studio if this continues.",
+            entryNotLoaded: "The plugin's code took too long to load.",
         },
     },
 } as const;

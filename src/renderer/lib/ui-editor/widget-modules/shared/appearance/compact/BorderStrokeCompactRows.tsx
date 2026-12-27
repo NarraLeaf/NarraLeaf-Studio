@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
+import type { MixedValue } from "@/lib/components/elements/mixedValue";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { IconButtonSegGroup } from "@/apps/workspace/modules/properties/framework/fields/IconButtonSegGroup";
 import { ColorPickerTrigger } from "@/apps/workspace/modules/properties/framework/fields/ColorPickerField";
@@ -49,6 +50,8 @@ export type BorderStrokeCompactRowsProps = {
     onStrokeOpacity01Change: (opacity01: number) => void;
     moreMenu: ContextMenuDef;
     moreMenuAriaLabel: string;
+    /** What the selected elements hold differently, by property. */
+    mixed?: (key: "borderStyle" | "borderWidth" | "strokeSide" | "borderColor" | "strokeOpacity") => MixedValue | null;
 };
 
 export function BorderStrokeCompactRows({
@@ -69,6 +72,7 @@ export function BorderStrokeCompactRows({
     onStrokeOpacity01Change,
     moreMenu,
     moreMenuAriaLabel,
+    mixed,
 }: BorderStrokeCompactRowsProps) {
     const { t } = useTranslation();
     const [sidesExpanded, setSidesExpanded] = useState(false);
@@ -90,8 +94,10 @@ export function BorderStrokeCompactRows({
     return (
         <>
             <div className="flex gap-2 flex-nowrap items-stretch min-w-0">
-                <div className="flex-1 min-w-0">
+                {/* Never narrower than its longest style name: the width beside it folds into a button. */}
+                <div className="flex-1 min-w-[5.5rem]">
                     <Select
+                        mixed={mixed?.("borderStyle") ?? null}
                         value={styleSelectValue}
                         options={BORDER_STYLE_SELECT_OPTIONS}
                         fullWidth
@@ -101,6 +107,7 @@ export function BorderStrokeCompactRows({
                 <div className="min-w-0 basis-28 shrink grow-0">
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed?.("borderWidth") ?? null}
                             committedDisplay={String(Math.max(0, borderWidth))}
                             draftResetKey={`${draftResetKey}-bw`}
                             onFiniteNumber={width => {
@@ -146,6 +153,7 @@ export function BorderStrokeCompactRows({
                         options={STROKE_SIDE_OPTIONS}
                         mode="multipleExclusivePrimary"
                         exclusivePrimaryId="all"
+                        mixed={mixed?.("strokeSide") ?? null}
                         value={strokeSideSelectedIds(sideStr)}
                         onChange={next => {
                             if (Array.isArray(next)) {
@@ -161,6 +169,7 @@ export function BorderStrokeCompactRows({
             <div className="flex gap-2 flex-nowrap items-center min-w-0 pt-1">
                 <div className="flex items-center gap-1 shrink-0">
                     <ColorPickerTrigger
+                        mixed={mixed?.("borderColor") ?? null}
                         value={parseColorValue(String(borderColorCss ?? ""), {
                             hex: "#000000",
                             alpha: 1,
@@ -182,6 +191,7 @@ export function BorderStrokeCompactRows({
                 <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed?.("strokeOpacity") ?? null}
                             committedDisplay={formatPercentDisplay(readFiniteNumber(strokeOpacity01, 1))}
                             draftResetKey={`${draftResetKey}-so`}
                             onFiniteNumber={value => {

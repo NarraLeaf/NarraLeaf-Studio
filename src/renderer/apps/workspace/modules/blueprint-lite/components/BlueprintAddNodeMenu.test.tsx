@@ -54,12 +54,12 @@ const ENTRIES: BlueprintNodeEditorCatalogEntry[] = ["Add", "Subtract", "Multiply
 
 const catalog = { listPaletteEntries: () => ENTRIES } as unknown as IBlueprintNodeCatalogService;
 
-function renderMenu() {
+function renderMenu(anchor = { x: 10, y: 10 }) {
     const onPickEntry = vi.fn();
     const props = {
         nodeCatalog: catalog,
         paletteContext: {} as BlueprintPaletteContext,
-        anchor: { x: 10, y: 10 },
+        anchor,
         flowPosition: { x: 0, y: 0 },
         onClose: () => undefined,
         onPickEntry,
@@ -141,5 +141,46 @@ describe("the tint on the blueprint add-node menu's rows", () => {
 
         fireEvent.scroll(list());
         expect(frame(row(3))).not.toContain("hover:bg-fill");
+    });
+});
+
+describe("searching the blueprint add-node menu", () => {
+    const search = (value: string) => {
+        const input = document.body.querySelector<HTMLInputElement>("input")!;
+        fireEvent.change(input, { target: { value } });
+        return input;
+    };
+
+    it("lights the first result, so Enter adds it", () => {
+        const { lit, onPickEntry } = renderMenu();
+        expect(lit()).toBeNull();
+        const input = search("sub");
+        expect(lit()).toBe("0");
+        fireEvent.keyDown(input, { key: "Enter" });
+        expect(onPickEntry.mock.calls[0][0]).toMatchObject({ displayName: "Subtract" });
+    });
+
+    it("lights nothing again once the search is cleared", () => {
+        const { lit } = renderMenu();
+        search("sub");
+        search("");
+        expect(lit()).toBeNull();
+    });
+});
+
+describe("where the blueprint add-node menu opens, and what its rows say", () => {
+    it("opens a short list where it was asked for, and lifts it only for one that does not fit", () => {
+        // jsdom's window is 768 high; five rows are 408 with the search field over them.
+        renderMenu({ x: 10, y: 340 });
+        const menu = document.body.querySelector<HTMLElement>("#bp-add-node-list")!.parentElement!;
+        expect(menu.style.top).toBe("340px");
+        cleanup();
+        renderMenu({ x: 10, y: 700 });
+        expect(document.body.querySelector<HTMLElement>("#bp-add-node-list")!.parentElement!.style.top).toBe("352px");
+    });
+
+    it("gives no tip to a node that has nothing to add to its name", () => {
+        const { row } = renderMenu();
+        expect(row(0).hasAttribute("data-tip")).toBe(false);
     });
 });

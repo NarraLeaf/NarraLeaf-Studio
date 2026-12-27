@@ -24,7 +24,7 @@ describe("what it says", () => {
     });
 
     it("names the log file in every language, because that is the one thing a player can act on", () => {
-        for (const tags of [["en"], ["zh"], ["ja"]]) {
+        for (const tags of [["en"], ["zh"], ["zh-Hant"], ["ja"]]) {
             expect(resolveShellText(tags).logAt("C:\logs\game.log")).toContain("C:\logs\game.log");
         }
     });
@@ -35,7 +35,7 @@ describe("what it says", () => {
      * has to name the files - which is the half they can act on.
      */
     it("names the content it did not apply, in every language", () => {
-        for (const tags of [["en"], ["zh"], ["ja"]]) {
+        for (const tags of [["en"], ["zh"], ["zh-Hant"], ["ja"]]) {
             const text = resolveShellText(tags);
             expect(text.contentTooNew.trim().length).toBeGreaterThan(0);
             expect(text.contentNotApplied(["summer_DLC.pak", "fix.assetpatch"]))
@@ -43,15 +43,15 @@ describe("what it says", () => {
             expect(text.contentNotApplied(["summer_DLC.pak", "fix.assetpatch"]))
                 .toContain("fix.assetpatch");
         }
-        // Three different sentences, not one sentence stated three times.
-        const said = [["en"], ["zh"], ["ja"]].map(tags => resolveShellText(tags).contentTooNew);
-        expect(new Set(said).size).toBe(3);
+        // Four different sentences, not one sentence stated four times.
+        const said = [["en"], ["zh"], ["zh-Hant"], ["ja"]].map(tags => resolveShellText(tags).contentTooNew);
+        expect(new Set(said).size).toBe(4);
     });
 
     it("tells the two forms of a preview apart, in every language", () => {
         // Which one is running decides whether an asset has a file path and which runtime files can
         // be read at all, so a title that named neither would leave the author to guess.
-        for (const tags of [["en"], ["zh"], ["ja"]]) {
+        for (const tags of [["en"], ["zh"], ["zh-Hant"], ["ja"]]) {
             const text = resolveShellText(tags);
             expect(text.previewTitle("Tiny Shadows", false)).toContain("Tiny Shadows");
             expect(text.previewTitle("Tiny Shadows", true)).toContain("Tiny Shadows");
@@ -63,5 +63,9 @@ describe("what it says", () => {
         const text = resolveShellText(["zh-CN"]);
         expect(text.hangKeepWaiting).toBe("继续等待");
         expect(text.hangRestart).toBe("重新启动");
+        const hant = resolveShellText(["zh-TW"]);
+        expect(hant.locale).toBe("zh-Hant");
+        expect(hant.hangKeepWaiting).toBe("繼續等待");
+        expect(hant.hangRestart).toBe("重新啟動");
     });
 });

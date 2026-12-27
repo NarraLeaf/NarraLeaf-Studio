@@ -119,6 +119,13 @@ function ReadonlyGraphNode({ data }: NodeProps) {
 
 const nodeTypes = { blueprintDebug: ReadonlyGraphNode };
 
+/**
+ * React Flow takes the pointer away from a node that can be neither dragged nor selected and has no
+ * click handler, and does not count a context-menu handler. Every node here is one of those, so
+ * without this a right-click fell through to the pane and no breakpoint could be set.
+ */
+const NODE_STYLE = { pointerEvents: "all" } as const;
+
 export type BlueprintReadonlyGraphViewProps = {
     ir: BlueprintGraphIr | undefined;
     blueprintId: string;
@@ -150,6 +157,7 @@ function BlueprintReadonlyGraphViewInner(props: BlueprintReadonlyGraphViewProps)
                 position: readNodeEditorLayout(node),
                 draggable: false,
                 connectable: false,
+                style: NODE_STYLE,
                 data: {
                     title: catalog
                         ? resolveBlueprintNodeTitle(catalog.displayName, t)
@@ -218,6 +226,8 @@ function BlueprintReadonlyGraphViewInner(props: BlueprintReadonlyGraphViewProps)
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            // Skip off-screen nodes and edges so a large graph keeps its DOM bounded.
+            onlyRenderVisibleElements
             nodesDraggable={false}
             nodesConnectable={false}
             elementsSelectable={false}

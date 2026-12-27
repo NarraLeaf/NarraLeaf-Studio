@@ -1,3 +1,4 @@
+import { applyAppTagOpToDocument } from "@shared/authority/project";
 import { loadDocument, saveDocument, type DocumentStorage } from "@shared/documents/documentIo";
 import { appTagsSpec } from "@shared/documents/specs";
 import type { DocumentCorruptError } from "@shared/documents/types";
@@ -58,11 +59,17 @@ import { HistoryService } from "../history/HistoryService";
 import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 import { EventEmitter } from "../ui/EventEmitter";
+import { planRecordRestore, sameRecord } from "@/lib/live/recordRestore";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 
 type AppTagServiceEvents = {
     tagsChanged: ProjectAppTag[];
     dirtyChanged: boolean;
 };
+
+/** The one key the project's own record is held under while it is on its way to a team server. */
+const DEFAULTS_KEY = "project";
 
 /**
  * Somewhere a variant edit can go instead of into the document.
@@ -138,6 +145,13 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
     private revision = 0;
     /** Where variant edits go instead of into the document, when something else owns them. */
     private opSink: AppTagOpSink | null = null;
+    /**
+     * Variants, and the project's own record (under one key), stated to a team server and not back
+     * yet. Every edit states the whole record, so one built from the server's copy alone would put
+     * back an earlier edit still on its way. See `@/lib/live/inFlightRecords`.
+     */
+    private readonly tagsInFlight = new InFlightRecords<ProjectAppTag>();
+    private readonly defaultsInFlight = new InFlightRecords<LiveAppTagDefaults>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -364,15 +378,53 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
         after: ProjectAppTagDocument,
         label: HistoryLabel,
     ): void {
-        const restore = (snapshot: ProjectAppTagDocument) => {
+        const restore = (snapshot: ProjectAppTagDocument, expected: ProjectAppTagDocument, direction: "undo" | "redo") => {
+            if (this.opSink) {
+                this.restoreThroughSink(expected, snapshot, direction);
+                return;
+            }
             this.document = structuredClone(snapshot);
             this.commitMutation();
         };
         this.getContext().services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
             label,
-            undo: () => restore(before),
-            redo: () => restore(after),
+            undo: () => restore(before, after, "undo"),
+            redo: () => restore(after, before, "redo"),
         });
+    }
+
+    /*
+     * ⚠ A step recorded offline in a team project and taken after it reconnected must not write the
+     * snapshot back: the server owns the document by then, and the snapshot would overwrite every
+     * record other authors changed meanwhile, on this machine alone. What the step changed goes back
+     * through the server instead, record by record (`@/lib/live/recordRestore`), and only while those
+     * records still read as the step left them.
+     */
+    private restoreThroughSink(from: ProjectAppTagDocument, to: ProjectAppTagDocument, direction: "undo" | "redo"): void {
+        const current = this.getDocument();
+        const plan = planRecordRestore(from.tags, to.tags, current.tags);
+        const defaults = (document: ProjectAppTagDocument): LiveAppTagDefaults => ({
+            pluginConfig: document.pluginConfig,
+            assetAxes: document.assetAxes,
+            reachableScenes: document.reachableScenes,
+            endingSurfaceId: document.endingSurfaceId,
+        });
+        const defaultsChanged = !sameRecord(defaults(from), defaults(to));
+        if (plan.conflict || (defaultsChanged && !sameRecord(defaults(current), defaults(from)))) {
+            refuseTeamStep(this.getContext(), direction, "changed");
+        }
+        for (const tagId of plan.deletes) {
+            this.offer({ op: "delete-app-tag", tagId });
+        }
+        for (const { record, beforeId } of plan.creates) {
+            this.offer({ op: "create-app-tag", tag: structuredClone(record), ...(beforeId === null ? {} : { beforeId }) });
+        }
+        for (const tag of plan.updates) {
+            this.offer({ op: "update-app-tag", tagId: tag.id, tag: structuredClone(tag) });
+        }
+        if (defaultsChanged) {
+            this.offer({ op: "set-app-tag-defaults", defaults: structuredClone(defaults(to)) });
+        }
     }
 
     /**
@@ -408,6 +460,7 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
             overrides: {},
         };
         if (this.offer({ op: "create-app-tag", tag })) {
+            this.tagsInFlight.note(tag.id, tag, { created: true });
             // ⚠ Inside a session the record handed back is NOT in the list yet - it is what this
             // window has asked for, and it lands when the effect comes back. The panel only reads its
             // id, to open the row it just asked for.
@@ -603,17 +656,25 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
             ? undefined
             : this.getDocument().tags.map(tag => ({
                 tagId: tag.id,
-                pluginConfig: variantStorablePluginConfig(tag.pluginConfig ?? {}, [field]),
+                pluginConfig: variantStorablePluginConfig(this.editableTag(tag.id)?.pluginConfig ?? tag.pluginConfig ?? {}, [field]),
             }));
+        const base = this.editableDefaults();
         const defaults: LiveAppTagDefaults = {
-            ...this.projectDefaults(),
-            pluginConfig: writePluginValue(this.getDocument().pluginConfig ?? {}, field.pluginId, storageKey, value),
+            ...base,
+            pluginConfig: writePluginValue(base.pluginConfig ?? {}, field.pluginId, storageKey, value),
         };
         if (this.offer({
             op: "set-app-tag-defaults",
             defaults,
             ...(swept ? { tagPluginConfig: swept } : {}),
         })) {
+            this.defaultsInFlight.note(DEFAULTS_KEY, defaults);
+            for (const entry of swept ?? []) {
+                const tag = this.editableTag(entry.tagId);
+                if (tag) {
+                    this.tagsInFlight.note(entry.tagId, { ...tag, pluginConfig: entry.pluginConfig });
+                }
+            }
             return true;
         }
         this.applyDocumentMutation(document => {
@@ -656,7 +717,7 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
         if (!onProject) {
             return this.writeTag(trimmedId, tag => ({ ...tag, endingSurfaceId: next }));
         }
-        return this.writeProjectDefaults({ ...this.projectDefaults(), endingSurfaceId: next }, document => {
+        return this.writeProjectDefaults({ ...this.editableDefaults(), endingSurfaceId: next }, document => {
             document.endingSurfaceId = next;
         });
     }
@@ -737,8 +798,8 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
                 reachableScenes: writeDeclaration(tag.reachableScenes ?? {}, key, scenes),
             }));
         }
-        const next = writeDeclaration(this.getDocument().reachableScenes ?? {}, key, scenes);
-        return this.writeProjectDefaults({ ...this.projectDefaults(), reachableScenes: next }, document => {
+        const next = writeDeclaration(this.editableDefaults().reachableScenes ?? {}, key, scenes);
+        return this.writeProjectDefaults({ ...this.editableDefaults(), reachableScenes: next }, document => {
             document.reachableScenes = next;
         });
     }
@@ -796,8 +857,8 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
                 assetAxes: writeAxisPosition(tag.assetAxes ?? {}, key, value),
             }));
         }
-        const next = writeAxisPosition(this.getDocument().assetAxes ?? {}, key, value);
-        return this.writeProjectDefaults({ ...this.projectDefaults(), assetAxes: next }, document => {
+        const next = writeAxisPosition(this.editableDefaults().assetAxes ?? {}, key, value);
+        return this.writeProjectDefaults({ ...this.editableDefaults(), assetAxes: next }, document => {
             document.assetAxes = next;
         });
     }
@@ -831,6 +892,20 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
      */
     public setOperationSink(sink: AppTagOpSink | null): void {
         this.opSink = sink;
+        this.tagsInFlight.clear();
+        this.defaultsInFlight.clear();
+    }
+
+    /** The variant an edit starts from: while a team server owns the list, the one last stated until it is back. */
+    private editableTag(id: string): ProjectAppTag | undefined {
+        const current = this.getTag(id);
+        return this.opSink ? this.tagsInFlight.base(id, current) : current;
+    }
+
+    /** The project's own record an edit starts from, on the same terms as {@link editableTag}. */
+    private editableDefaults(): LiveAppTagDefaults {
+        const current = this.projectDefaults();
+        return this.opSink ? this.defaultsInFlight.base(DEFAULTS_KEY, current) ?? current : current;
     }
 
     /**
@@ -851,53 +926,9 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
      */
     public applyLiveOp(op: LiveAppTagOp): void {
         const document = this.getDocument();
-        switch (op.op) {
-            case "create-app-tag": {
-                const tag = structuredClone(op.tag) as ProjectAppTag;
-                document.tags = hasAppTag(document.tags, tag.id)
-                    // A creation for a record already here is a retry that escaped the receipts.
-                    ? document.tags.map(entry => (entry.id === tag.id ? tag : entry))
-                    : insertLiveRecordBefore(document.tags, tag, op.beforeId);
-                break;
-            }
-            case "update-app-tag": {
-                if (!hasAppTag(document.tags, op.tagId)) {
-                    // The host refuses an update naming a record it cannot find, so reaching this is
-                    // this machine having missed the creation. The digest on this effect reports it.
-                    break;
-                }
-                const tag = structuredClone(op.tag) as ProjectAppTag;
-                document.tags = document.tags.map(entry => (entry.id === op.tagId ? tag : entry));
-                break;
-            }
-            case "delete-app-tag":
-                document.tags = document.tags.filter(entry => entry.id !== op.tagId);
-                break;
-            case "set-app-tag-defaults": {
-                const defaults = structuredClone(op.defaults) as LiveAppTagDefaults;
-                document.pluginConfig = defaults.pluginConfig;
-                document.assetAxes = defaults.assetAxes;
-                document.reachableScenes = defaults.reachableScenes;
-                document.endingSurfaceId = defaults.endingSurfaceId;
-                if (op.tagPluginConfig) {
-                    // The variants this write also rewrites - see `LiveAppTagOp`. A tag named here
-                    // that has gone since is skipped rather than re-created: it is a variant somebody
-                    // deleted, not one this write is about.
-                    const byTag = new Map(op.tagPluginConfig.map(entry => [entry.tagId, entry.pluginConfig]));
-                    document.tags = document.tags.map(tag => (byTag.has(tag.id)
-                        ? { ...tag, pluginConfig: structuredClone(byTag.get(tag.id)!) }
-                        : tag));
-                }
-                break;
-            }
-            default: {
-                // ⚠ The switch is exhaustive by construction, and this is what says so. A verb added
-                // with no case here would be a silent no-op: the effect would land on every other
-                // machine in the room and not on this one.
-                const unapplied: never = op;
-                return unapplied;
-            }
-        }
+        // The same applier the Team server runs over the file it holds (`@shared/authority/project`),
+        // so a document both apply one operation to comes out the same.
+        applyAppTagOpToDocument(document, structuredClone(op));
         this.normalizeDocument(document);
         this.commitMutation();
     }
@@ -930,12 +961,13 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
         next: (tag: ProjectAppTag) => ProjectAppTag,
         label: HistoryLabel = APP_TAG_EDIT_LABEL,
     ): boolean {
-        const current = this.getTag(id);
+        const current = this.editableTag(id);
         if (isBuiltinAppTagId(id) || !current) {
             return false;
         }
         const tag = next(current);
         if (this.offer({ op: "update-app-tag", tagId: id, tag })) {
+            this.tagsInFlight.note(id, tag);
             return true;
         }
         this.applyTagMutation(tags => tags.map(entry => (entry.id === id ? tag : entry)), label);
@@ -948,6 +980,7 @@ export class AppTagService extends Service<AppTagService> implements IAppTagServ
         apply: (document: ProjectAppTagDocument) => void,
     ): boolean {
         if (this.offer({ op: "set-app-tag-defaults", defaults })) {
+            this.defaultsInFlight.note(DEFAULTS_KEY, defaults);
             return true;
         }
         this.applyDocumentMutation(apply);

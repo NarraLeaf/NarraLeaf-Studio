@@ -203,6 +203,13 @@ export class ProjectTrustManager {
      * author left waiting stays waiting however it is met again. The origin is kept too, unless
      * the row only said "opened" and the arrival says something more specific.
      *
+     * **A package or a clone is never "met again".** Both land only in a folder just checked to be
+     * empty, so whatever had a row at that path is gone and what arrives is somebody else's tree -
+     * `D:\games\MyGame` deleted and a colleague's package imported to the same name is the
+     * ordinary case. The row is written afresh and waits for the author, whatever stood there:
+     * keeping it handed the new project the old one's trust without a question, and for a project
+     * Studio had vouched for itself the row was not even on the settings list to take back.
+     *
      * Opening a folder inside a tree that already has a row adds nothing: the ancestor's row
      * governs it. A package or a clone landing inside a trusted tree does get a row of its own,
      * because it is somebody else's code however trusted its surroundings are.
@@ -219,7 +226,7 @@ export class ProjectTrustManager {
         const table = this.table();
         const voucher = PROJECT_TRUST_ON_ARRIVAL[origin];
         const own = table[key];
-        if (own) {
+        if (own && origin !== "package" && origin !== "remote") {
             if (voucher === "author" && own.trustedAt === null) {
                 table[key] = { ...own, trustedAt: now, vouchedBy: voucher };
                 this.write(table);

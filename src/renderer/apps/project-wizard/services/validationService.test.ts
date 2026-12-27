@@ -116,7 +116,10 @@ describe("ValidationService directory validation", () => {
         const result = await ValidationService.validateProjectDirectory("/Users/me/Documents/Game");
 
         expect(result.success).toBe(false);
-        expect(result.errors.directory).toBe("File system access is not allowed for path: /Users/me/Documents/Game");
+        // Main's refusal is an English sentence with the path in it; the wizard says what to do
+        // instead, in the author's language, and not that sentence.
+        expect(result.errors.directory).toBeTruthy();
+        expect(result.errors.directory).not.toContain("File system access is not allowed");
         expect(mocks.fs.isDirExists).toHaveBeenCalledWith("/Users/me/Documents/Game");
         expect(mocks.fs.isDir).not.toHaveBeenCalled();
         expect(mocks.fs.list).not.toHaveBeenCalled();

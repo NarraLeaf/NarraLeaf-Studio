@@ -3,6 +3,7 @@ import {
     KNOWN_PUPPET_RUNTIME_IDS,
     customPuppetRuntimeDocsUrl,
     isKnownPuppetRuntimeId,
+    isPuppetBackendName,
     knownPuppetRuntime,
     knownPuppetRuntimeFor,
     listKnownPuppetRuntimes,
@@ -74,6 +75,26 @@ describe("known puppet runtimes", () => {
             expect(urls).toEqual([...new Set(urls)]);
             expect(urls).not.toContain(customPuppetRuntimeDocsUrl("en"));
         });
+    });
+
+    /**
+     * A backend name comes out of a document and is joined into the path of a module that is then
+     * imported. The rule is what keeps it one folder under `runtimes/puppet/`.
+     */
+    it("takes as a backend name only what can be one folder's", () => {
+        for (const name of ["live2d", "spine", "my-runtime_2", "Cubism.5", "7zip", "a"]) {
+            expect(isPuppetBackendName(name)).toBe(true);
+        }
+        for (const runtime of listKnownPuppetRuntimes()) {
+            expect(isPuppetBackendName(runtime.backend)).toBe(true);
+        }
+        const refused: unknown[] = [
+            "", ".", "..", "../x", "a/b", "a\\b", "/a", "C:/a", "C:a", " a", "a ", "a b", ".a", "-a", "_a",
+            "a/", "a\u0000", "a\nb", "ランタイム", undefined, null, 7, ["live2d"], { toString: () => "live2d" },
+        ];
+        for (const name of refused) {
+            expect(isPuppetBackendName(name)).toBe(false);
+        }
     });
 
     /**

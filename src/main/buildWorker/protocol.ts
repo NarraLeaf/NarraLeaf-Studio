@@ -8,6 +8,7 @@ import type {
 } from "@shared/types/gameBuild";
 import type { MobileShellManifest, MobileShellOrientation } from "./mobile/mobileShellManifest";
 import type { SigningIdentity } from "./mobile/signingIdentity";
+import type { PlayerGameManifest } from "@shared/player/playerPackage";
 
 /**
  * Message protocol between GameBuildManager (main process) and the packaging
@@ -213,9 +214,10 @@ export type GameBuildWorkerTarget = {
     /**
      * Local Electron dist to package from. Only set when the target matches
      * the host in platform and arch (hostElectronServesTarget); every other
-     * target leaves it unset so electron-builder downloads (and caches) the
-     * right dist. Either way, what of it ships is decided by
-     * electronRuntimeFiles.ts rather than by what the directory holds.
+     * target leaves it unset, and the worker fetches and verifies the release
+     * archive for it (electronRelease.ts). Either way, what of it ships is
+     * decided by electronRuntimeFiles.ts rather than by what the directory
+     * holds.
      */
     electronDist?: string;
     /**
@@ -265,6 +267,30 @@ export type GameBuildWorkerWebJob = {
     dirName: string;
     /** File name (under outputDir) the "zip" format is written to. */
     zipName: string;
+};
+
+/**
+ * NarraLeaf Player package job. It wraps the same compiled site the web target exports, adding
+ * `manifest.json` and pointing `index.html` at `player.js`; nothing is recompiled.
+ */
+export type GameBuildWorkerPlayerJob = {
+    /** Compiled static-site dir - the same web compile the web target uses. */
+    sourceDir: string;
+    /** File name (under outputDir) the `.nlgame` is written to. */
+    fileName: string;
+    /** Generated from the project and variant; the worker only serializes it. */
+    manifest: PlayerGameManifest;
+    /** The web entry document, already re-pointed at `player.js`. */
+    indexHtml: string;
+    /** The source of `player.js`: the compiled site is shared, and only this package loads it. */
+    playerScript: string;
+    /** Files only this package carries (tile artwork): package path to absolute path. */
+    extraFiles?: Record<string, string>;
+    /**
+     * Absolute path of the Player publisher key (PKCS#8 PEM) to sign the package with, inside the
+     * vault's material directory or wherever `--build-signing` named. Absent for an unsigned package.
+     */
+    signingKeyFile?: string;
 };
 
 /**
@@ -395,7 +421,11 @@ export type GameBuildWorkerConfig = {
      * Every desktop build has one.
      */
     thirdPartyNoticesFile?: string;
-    /** Download mirror for Electron dists (cross builds); empty = official. */
+    /**
+     * `build.electronMirror`: where the Electron release archives for targets the host's Electron
+     * cannot serve are downloaded from. Unset leaves it to the environment's mirror, and without
+     * one to the official releases. See electronReleaseSource.ts.
+     */
     electronMirror?: string;
     /**
      * Download mirror for electron-builder's toolchain binaries (winCodeSign, NSIS, AppImage,
@@ -431,6 +461,8 @@ export type GameBuildWorkerConfig = {
     gpg?: GameBuildWorkerGpgSigning;
     /** Optional web export job, packaged without electron-builder. */
     web?: GameBuildWorkerWebJob;
+    /** Optional NarraLeaf Player package job, packaged without electron-builder. */
+    player?: GameBuildWorkerPlayerJob;
     /** Optional mobile repack job, packaged without electron-builder. */
     mobile?: GameBuildWorkerMobileJob;
 };

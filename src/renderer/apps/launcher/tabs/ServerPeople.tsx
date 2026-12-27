@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
-import { nameInitials, nameMonogramColor } from "@/lib/components/monogram";
 import { useTranslation } from "@/lib/i18n";
 import { listMembers } from "@/lib/team";
+import { TeamAvatar } from "@/lib/team/TeamAvatar";
 import { cn } from "@/lib/utils/cn";
 import type { TranslationKey } from "@shared/i18n";
 import { serverProblemFromTeam } from "@shared/types/vcs";
 import type { VcsServerMember } from "@shared/types/vcs";
+import { ServerProblemState } from "./ServerProblemState";
 import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
 
 /**
@@ -73,7 +74,7 @@ export function ServerPeople({ remoteOrigin }: { remoteOrigin: string }) {
                     </p>
                 )}
                 {problem !== null && (
-                    <p className="px-3 py-2 text-xs text-danger">{t(problem)}</p>
+                    <ServerProblemState problem={problem} />
                 )}
                 {members?.length === 0 && (
                     <p className="px-3 py-2 text-xs text-fg-subtle">
@@ -83,6 +84,7 @@ export function ServerPeople({ remoteOrigin }: { remoteOrigin: string }) {
                 {members !== null && peopleFirst(members).map(member => (
                     <MemberRow
                         key={member.username}
+                        remoteOrigin={remoteOrigin}
                         member={member}
                         opened={opened === member.username}
                         onToggle={() => setOpened(current => (
@@ -113,7 +115,7 @@ export function peopleFirst(members: readonly VcsServerMember[]): VcsServerMembe
 }
 
 /**
- * One account: a name, the name it answers to, and what is true of it.
+ * One account: its face, a name, the name it answers to, and what is true of it.
  *
  * The marks are words, not badges. An operator and a disabled account are worth knowing
  * about on the day they matter and are noise on every other day, so they read at the size
@@ -122,10 +124,12 @@ export function peopleFirst(members: readonly VcsServerMember[]): VcsServerMembe
  * whose subject is who works here.
  */
 function MemberRow({
+    remoteOrigin,
     member,
     opened,
     onToggle,
 }: {
+    remoteOrigin: string;
     member: VcsServerMember;
     opened: boolean;
     onToggle: () => void;
@@ -144,35 +148,35 @@ function MemberRow({
             onClick={onToggle}
             data-server-member={member.username}
             className={cn(
-                "flex w-full items-start gap-3 rounded-md px-3 py-2 text-left",
+                "flex w-full items-start gap-2.5 rounded-md px-3 py-1 text-left",
                 "cursor-default transition-colors duration-150 hover:bg-fill",
             )}
         >
-            <span
-                aria-hidden
+            <TeamAvatar
+                remoteOrigin={remoteOrigin}
+                name={member.displayName}
+                avatarUrl={member.avatarUrl}
                 className={cn(
-                    "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full",
-                    "text-2xs font-medium text-white",
+                    "mt-0.5 h-5 w-5",
                     // An account the server has stopped accepting is still on the list and
                     // still worth recognising; it is just not somebody to write to.
                     member.disabled && "opacity-40 saturate-50",
                 )}
-                style={{ backgroundColor: nameMonogramColor(member.displayName) }}
-            >
-                {nameInitials(member.displayName)}
-            </span>
+            />
             <span className="min-w-0 flex-1">
-                <span className={cn(
-                    "block truncate text-sm",
-                    member.disabled ? "text-fg-muted" : "text-fg",
-                )}>
-                    {member.displayName}
+                <span className="flex min-w-0 items-baseline gap-2">
+                    <span className={cn(
+                        "truncate text-sm",
+                        member.disabled ? "text-fg-muted" : "text-fg",
+                    )}>
+                        {member.displayName}
+                    </span>
+                    {/* The username is not the display name repeated: it is what a revision is
+                        written with, so a name on a version can be matched to a person here. */}
+                    {member.username !== member.displayName && (
+                        <span className="truncate text-2xs text-fg-subtle">{member.username}</span>
+                    )}
                 </span>
-                {/* The username is not the display name repeated: it is what a revision is
-                    written with, so a name on a version can be matched to a person here. */}
-                {member.username !== member.displayName && (
-                    <span className="block truncate text-2xs text-fg-subtle">{member.username}</span>
-                )}
                 {opened && (
                     <span
                         className="mt-1 block truncate text-2xs text-fg-muted"
@@ -185,7 +189,7 @@ function MemberRow({
                 )}
             </span>
             {marks.length > 0 && (
-                <span className="flex shrink-0 flex-wrap justify-end gap-2 text-2xs text-fg-subtle">
+                <span className="flex shrink-0 flex-wrap justify-end gap-2 pt-1 text-2xs text-fg-subtle">
                     {marks.map(mark => <span key={mark}>{mark}</span>)}
                 </span>
             )}

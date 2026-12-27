@@ -5,15 +5,15 @@ import { getInterface } from "@/lib/app/bridge";
 import { cn } from "@/lib/utils/cn";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { Modal } from "@/lib/components/elements/Modal";
-import { serverDisplayName, serverHost, signInWithPassword } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
-import { parseVcsRemoteUrl } from "@shared/types/vcs";
 import { SERVERS_PANEL_SETTING_KEY } from "@shared/constants/servers";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import type { TeamProjectSurface } from "../../hooks/useTeamProject";
 import { TeamCollaboration } from "./TeamCollaboration";
+import { TeamTodos } from "./TeamTodos";
+import { useTeamDocuments } from "./TeamHistoryRail";
 import { teamServerFace } from "./teamFace";
-import { ServerPickerDialog } from "../../components/layout/VersionRail";
 import { AuthorIdentity } from "../../components/layout/AuthorIdentity";
 
 /**
@@ -56,14 +56,14 @@ function TeamAction({ label, onClick, disabled, tone }: {
  * rail, and Settings) is what left an author reading a name in one column that nothing would ever
  * record.
  *
- * **Nothing here is on the daily path.** Connecting, changing, checking, signing in and signing out
+ * **Nothing here is on the daily path.** Checking, signing in and signing out
  * are between them performed a handful of times in a project's life. That is exactly why they left
  * the version rail: they were standing above Send and Get, which are pressed every working day, and
  * a dialog two clicks deep costs those rare acts nothing.
  *
  * **A dialog rather than a popover hanging off the cell**, and the reason is mechanical rather than
- * aesthetic. Two of the things reachable from here are themselves dialogs - the server picker and
- * the certificate-trust question - and dialogs are portalled into the window's overlay layer while
+ * aesthetic. Things reachable from here are themselves dialogs - adding a server and the
+ * certificate-trust question - and dialogs are portalled into the window's overlay layer while
  * a body-level popover is parked outside the window root's `isolate` (see `windowOverlayHost`). A
  * popover would therefore paint OVER the dialog it had just opened, and the first click inside that
  * dialog would land outside the popover and unmount it, taking the dialog with it.
@@ -87,7 +87,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     onClose: () => void;
 }) {
     const { t } = useTranslation();
-    const [picking, setPicking] = useState(false);
     const [adding, setAdding] = useState(false);
     const { remote, serverSession, availableSession, syncState, busy } = surface;
     const running = busy !== null;
@@ -96,18 +95,17 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     // row that puts the question rather than signing in again.
     const unused = remote !== null && serverSession === null && availableSession !== null;
     const noAccount = !unused && (surface.remoteNeedsSignIn || (!serverSession && remote !== null));
-    const verdict = teamServerFace(team.state, syncState);
+    // Followed through its server, the project has no commits to send or fetch: how a branch stands
+    // against the server is a question about something this project no longer does.
+    const followed = useTeamDocuments().view !== null;
+    const verdict = teamServerFace(team.state, followed ? null : syncState);
     // The name the server answers to, from whichever sign-in this machine holds for it - the one
     // this project uses, or the one it could. A server this machine has no account on is the
     // single case with no name to read, and its address is then all there is to call it by.
     const known = serverSession ?? availableSession;
     const name = remote === null
         ? null
-        : known ? serverDisplayName(known) : serverHost(remote);
-    // What this project is called on that server, which is what a collaborator clones by and
-    // the one part of the address worth reading. Empty for an address that carries no name.
-    const projectName = remote === null ? "" : parseVcsRemoteUrl(remote)?.name ?? "";
-
+        : known ? serverDisplayName(known) : serverMachine(remote);
     const manageServers = () => {
         void getInterface().app.launchSettings({ highlight: SERVERS_PANEL_SETTING_KEY });
         onClose();
@@ -115,15 +113,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
 
     return (
         <>
-            {/* Opened from here so that choosing a server is one press from the cell that owns the
-                question. It is the same dialog the rail used to open, it covers this one, and this
-                one is still underneath when it closes - which is where the new server is read. */}
-            <ServerPickerDialog
-                surface={surface}
-                isOpen={picking}
-                onClose={() => setPicking(false)}
-            />
-
             {/* The same sequence Settings runs. Mounted here because the reader who needs it is
                 looking at a project pointed somewhere this machine has no account on, and the
                 remedy is an address their operator gave them - not a token pasted into a side
@@ -134,6 +123,7 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                     onAdded={() => undefined}
                     onClose={() => setAdding(false)}
                     signInWithPassword={signInWithPassword}
+                    signInWithBrowser={signInWithBrowser}
                 />
             )}
 
@@ -145,9 +135,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                 helpTopic="versionServer"
             >
                 <div data-team-panel className="flex flex-col gap-3">
-                    {/* The destination, as a fact. A name a deployment can change on top, the
-                        address that is actually keyed on underneath, and where the last check left
-                        things at the end of the first line. */}
+                    {/* The destination, as a fact: the server's name with where the last check left
+                        things at the end of the line, and its address underneath. */}
                     <div data-team-seam="destination">
                         <FieldLabel as="div">{t("workspace.shell.team.destination")}</FieldLabel>
                         {remote === null ? (
@@ -175,12 +164,12 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                                         {t(verdict.key)}
                                     </span>
                                 </div>
-                                {projectName !== "" && (
-                                    <p data-team-seam="project-name" className="mt-0.5 truncate text-2xs text-fg-muted">
-                                        {t("workspace.shell.team.projectOnServer", { name: projectName })}
-                                    </p>
-                                )}
-                                <p className="mt-0.5 truncate text-2xs text-fg-subtle">{remote}</p>
+                                {/* The address a teammate adds the server by. Only a server this
+                                    machine has no account on has none to give, and then the
+                                    project's own is what there is. */}
+                                <p data-team-seam="address" className="nl-selectable-text mt-0.5 truncate text-2xs text-fg-subtle">
+                                    {known ? serverAddress(known) : remote}
+                                </p>
                             </>
                         )}
                     </div>
@@ -189,6 +178,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                         every one of them read from the server rather than from this disk. Draws
                         nothing at all until the server has confirmed it holds this project. */}
                     <TeamCollaboration team={team} />
+
+                    <TeamTodos />
 
                     {/* Who the next version is recorded as. Two shapes for two mechanisms, and the
                         dialog never shows both: a session's account wins over anything in settings
@@ -221,18 +212,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                                         name: serverSession.account.displayName,
                                     })}
                                 </span>
-                                <button
-                                    type="button"
-                                    onClick={() => void surface.signOutOfServer()}
-                                    disabled={running}
-                                    data-team-seam="sign-out"
-                                    // Signing out here is this project's alone; the sign-in stays
-                                    // on this machine for the others, and Settings is where it goes.
-                                    data-tip={t("workspace.shell.team.signOutHint")}
-                                    className="shrink-0 text-2xs text-fg-subtle transition-colors cursor-default hover:text-fg disabled:opacity-50"
-                                >
-                                    {t("workspace.shell.versionControl.server.signIn.signOut")}
-                                </button>
                             </div>
                         ) : (
                             // `always`, unlike the commit form's copy of this row: there the field
@@ -244,14 +223,10 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                     </div>
 
                     <div className="-mx-2 flex flex-col border-t border-edge pt-2">
-                        <TeamAction
-                            label={t(remote === null
-                                ? "workspace.shell.versionControl.server.connect"
-                                : "workspace.shell.versionControl.server.change")}
-                            onClick={() => setPicking(true)}
-                            disabled={running}
-                        />
-                        {remote !== null && (
+                        {/* Nothing here makes a personal project a team project, or a team project a
+                            personal one: which server a project works with is changed from outside it.
+                            The launcher uploads and converts, and Settings signs out. */}
+                        {remote !== null && !followed && (
                             <TeamAction
                                 label={t("workspace.shell.versionControl.server.check")}
                                 onClick={surface.checkRemote}
@@ -275,25 +250,15 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                             />
                         )}
                         <TeamAction label={t("workspace.shell.team.manage")} onClick={manageServers} />
-                        {remote !== null && (
-                            <TeamAction
-                                label={t("workspace.shell.versionControl.server.disconnect")}
-                                onClick={() => {
-                                    void surface.setRemote(null).then(saved => {
-                                        if (saved) onClose();
-                                    });
-                                }}
-                                disabled={running}
-                                // At rest it reads like the rows above it; the colour
-                                // arrives on hover. Drawn dimmer at rest it read as
-                                // disabled, which is the one thing a live control must not.
-                                tone="text-fg-muted hover:text-danger"
-                            />
-                        )}
                     </div>
 
-                    {/* A refusal that belongs to something pressed in here. The picker draws its
-                        own, over the top of this, so the two are never read at once. */}
+                    {remote !== null && (
+                        <p data-team-seam="server-locked" className="text-2xs text-fg-subtle">
+                            {t("workspace.shell.team.serverLocked")}
+                        </p>
+                    )}
+
+                    {/* A refusal that belongs to something pressed in here. */}
                     {surface.failure !== null && (
                         <p data-team-seam="failure" className="break-words text-2xs text-danger">
                             {surface.failure.text}

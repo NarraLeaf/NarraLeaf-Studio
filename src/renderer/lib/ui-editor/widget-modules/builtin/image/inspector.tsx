@@ -1,3 +1,4 @@
+import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
 import type { CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
 import { createPropertyEditorSchema, defineField } from "@/apps/workspace/modules/properties/framework";
@@ -14,6 +15,12 @@ import { ReadonlyBlueprintSection } from "@/lib/ui-editor/widget-modules/shared/
 import { createListItemFieldBindingField } from "@/lib/ui-editor/widget-modules/shared/blueprint/BlueprintValueField";
 import { i18nStore } from "@/lib/i18n";
 import { getRectangleLikeProps } from "@/lib/ui-editor/widget-modules/shared/chrome/rectangleHelpers";
+
+/** The appearance an element of this kind is edited by: its own, with every property it can have. */
+function appearanceOfImage(element: UIElement): AppearanceModel {
+    const own = (element.props as { appearance?: AppearanceModel | null } | undefined)?.appearance;
+    return isUsableAppearanceModel(own) ? ensureImageAppearanceHasAllKeys(own, element) : createInitialImageAppearance(getRectangleLikeProps(element));
+}
 
 /** Module-level so FieldRenderer keeps a stable component identity across schema rebuilds (preserves variant selection). */
 function ImageAppearanceField(props: CustomFieldProps<UIInspectorData>) {
@@ -46,6 +53,7 @@ function ImageAppearanceField(props: CustomFieldProps<UIInspectorData>) {
 
     return (
         <AppearanceAuthoringPanel
+            appearanceOf={appearanceOfImage}
             key={element.id}
             kind="image"
             appearance={panelAppearance}

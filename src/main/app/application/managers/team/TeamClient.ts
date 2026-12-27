@@ -32,8 +32,8 @@ import {
     type TeamCallOutcome,
     type TeamCapability,
     type TeamConnection,
+    type TeamErrorCode,
     type TeamHelloFrame,
-    type TeamServerFrame,
     type TeamSubscribeOutcome,
 } from "@shared/types/team";
 
@@ -53,10 +53,14 @@ const BACKOFF_LIMIT_MS = 60_000;
 /** What the server is told to expect if its opening frame does not say. */
 const DEFAULT_HEARTBEAT_MS = 30_000;
 
+/** The fastest and the slowest a server may ask to be pinged. See `heartbeatOf`. */
+const HEARTBEAT_FLOOR_MS = 1_000;
+const HEARTBEAT_CEILING_MS = 600_000;
+
 export interface TeamClientOptions {
     /** The server's data origin, which is how Studio names a server everywhere else. */
     remoteOrigin: string;
-    /** Where the session is opened, e.g. `https://team.example.lan:41402`. */
+    /** Where the session is opened, e.g. `https://team.example.lan:54080`. */
     authUrl: string;
     token: string;
     userDataDir: string;
@@ -113,6 +117,14 @@ export class TeamClient {
     private state: TeamConnection["state"] = "idle";
     private detail: string | undefined;
     private since = Date.now();
+    /**
+     * The last reason a session could not be had that went to the log, cleared when one opens.
+     *
+     * A server that is off is retried with backoff for as long as Studio runs, so a line per
+     * attempt would bury everything else. A line per new reason is what someone reading the log
+     * afterwards needs: when it stopped, and what the transport said.
+     */
+    private loggedDrop: string | undefined;
 
     private nextId = 1;
     private readonly waiting = new Map<number, Waiting>();
@@ -132,8 +144,33 @@ export class TeamClient {
 
     private backoff = BACKOFF_FIRST_MS;
     private retry: NodeJS.Timeout | undefined;
+    /**
+     * Which socket is this client's own, counted up on every open.
+     *
+     * A socket replaced by a newer one may still close later, and what it says then is
+     * about a session this client has already let go of. Acted on, its close would mark a
+     * working session offline and schedule a reconnect over it.
+     */
+    private generation = 0;
     /** Set when reconnecting would be pointless: the server refused this token. */
     private stopped = false;
+    /**
+     * Whether the last thing the server said about this token was a refusal.
+     *
+     * Kept apart from {@link stopped}, which a screen asking again clears: the token is the same
+     * token until {@link useToken} replaces it, so the reason is still the reason.
+     */
+    private refused = false;
+    /** The token presented, replaced by {@link useToken} when the sign-in is renewed or redone. */
+    private token: string;
+    /**
+     * The token the current socket was opened with.
+     *
+     * A refusal is about that token and no other: one that arrives after {@link useToken} has
+     * already replaced it is about a token nobody presents any more, and the answer to it is to
+     * open again with the new one rather than to stop.
+     */
+    private presented: string;
     private disposed = false;
 
     /** Whoever is waiting for a session to open, so several calls share one attempt. */
@@ -141,6 +178,8 @@ export class TeamClient {
 
     constructor(options: TeamClientOptions) {
         this.options = options;
+        this.token = options.token;
+        this.presented = options.token;
     }
 
     /* ------------------------------------------------------------ what it is */
@@ -167,9 +206,34 @@ export class TeamClient {
             ...(this.hello === null ? {} : { account: this.hello.account }),
             ...(this.hello === null ? {} : { serverName: this.hello.server.name }),
             ...(this.hello === null ? {} : { serverVersion: this.hello.server.version }),
+            ...(this.hello === null || this.state !== "ready" ? {} : { session: this.hello.session }),
             ...(this.detail === undefined ? {} : { detail: this.detail }),
+            ...(this.refused && this.state === "offline" ? { problem: { kind: "signed-out" as const } } : {}),
             since: this.since,
         };
+    }
+
+    /**
+     * Present a different token from now on, because the sign-in was renewed or made again.
+     *
+     * A session the server refused is opened again at once with the new one: that refusal was
+     * about the old token, and nothing else is going to ask. A session that is working is left
+     * alone - the server took the old token when it opened, and the next opening presents the new
+     * one. A client nobody has opened yet just keeps it for when somebody does.
+     */
+    useToken(token: string): void {
+        if (this.disposed || token === this.token) return;
+        this.token = token;
+        if (!this.refused) return;
+        this.refused = false;
+        this.stopped = false;
+        if (this.socket !== null) return;
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.backoff = BACKOFF_FIRST_MS;
+        this.open();
     }
 
     /* ------------------------------------------------------------ connecting */
@@ -185,6 +249,51 @@ export class TeamClient {
     connect(): void {
         if (this.disposed || this.socket !== null) return;
         this.stopped = false;
+        // Somebody is waiting for this server now, which is a better reason to try than a
+        // backoff timer. Left armed, that timer would later open a second socket over this
+        // one, and the first would stay connected as a session the server counts and
+        // nothing here can close.
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.open();
+    }
+
+    /**
+     * Start over now, because the machine woke up or its network changed.
+     *
+     * ⚠ **Replaces a socket that still looks open.** Pings are sent but their answers are not
+     * counted, so a socket that died while the lid was shut reads as ready until the next write
+     * fails, which may be a minute away. A wake or a new network is reason enough to assume the
+     * old one is gone. Nothing happens to a client nobody has opened, to one the server refused
+     * (a new network does not make a declined token acceptable), or to one let go of.
+     */
+    reconnectNow(reason = "the network changed"): void {
+        if (this.disposed || this.stopped) return;
+        if (this.state === "idle" && this.socket === null && this.retry === undefined) return;
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.backoff = BACKOFF_FIRST_MS;
+        const old = this.socket;
+        if (old !== null) {
+            // Disowned before it is closed, so its close is not taken for this client's own
+            // and does not schedule a retry over the socket opened below.
+            this.socket = null;
+            this.generation += 1;
+            for (const [id, call] of [...this.waiting]) {
+                clearTimeout(call.timer);
+                this.waiting.delete(id);
+                call.settle({ ok: false, problem: { kind: "offline", detail: reason } });
+            }
+            try {
+                old.close(reason);
+            } catch {
+                // Already gone, which is what this assumed anyway.
+            }
+        }
         this.open();
     }
 
@@ -196,11 +305,15 @@ export class TeamClient {
         }
         this.moveTo("connecting", undefined);
         const openSocket = this.options.openSocket ?? TeamSocket.open;
+        this.generation += 1;
+        const generation = this.generation;
+        const own = (): boolean => generation === this.generation;
+        this.presented = this.token;
         this.socket = openSocket({
             host: endpoint.host,
             port: endpoint.port,
             path: TEAM_SOCKET_PATH,
-            token: this.options.token,
+            token: this.token,
             userDataDir: this.options.userDataDir,
             heartbeatMs: this.hello?.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
             handlers: {
@@ -209,14 +322,29 @@ export class TeamClient {
                     // says which protocol and which methods, and asking before it would
                     // be asking on a guess.
                 },
-                onMessage: (text) => this.receive(text),
-                onClose: (closed) => this.dropped(closed),
+                onMessage: (text) => {
+                    if (own()) this.receive(text);
+                },
+                onClose: (closed) => {
+                    if (own()) this.dropped(closed);
+                },
             },
         });
     }
 
     private dropped(closed: TeamSocketClosed): void {
         this.socket = null;
+        // Said before anything else decides what happens next, because until this line a
+        // session that never opened left nothing in the log at all: the screens said "not
+        // answering", and nothing on disk said whether that was a refused connection, a
+        // certificate, a timeout or a 401.
+        if (!this.disposed && closed.detail !== this.loggedDrop) {
+            this.loggedDrop = closed.detail;
+            this.options.log?.(
+                `[Team] No session with ${this.options.remoteOrigin} at ${this.options.authUrl}: ${closed.detail}` +
+                    (closed.status === undefined ? "" : ` (HTTP ${closed.status})`),
+            );
+        }
         // **What the server said it serves is kept.** A dropped socket does not un-say
         // it: the capabilities describe the deployment, and the state describes the
         // connection. Clearing them made every screen drawn from a capability vanish the
@@ -237,17 +365,24 @@ export class TeamClient {
         // A refusal is final until somebody does something about it. Retrying a token the
         // server has already declined is a request a minute that will never work, and it
         // hides the one thing the author has to be told.
-        if (closed.status === 401 || this.stopped) {
+        //
+        // Unless the token it declined is no longer the one held: the sign-in was renewed while
+        // that socket was opening, and the new token is tried straight away.
+        const stale = this.presented !== this.token;
+        const declined = closed.status === 401 && !stale;
+        if (declined) this.refused = true;
+        if (declined || this.stopped) {
             this.stopped = true;
             this.moveTo("offline", closed.detail);
             return;
         }
+        if (stale) this.backoff = BACKOFF_FIRST_MS;
         this.moveTo("offline", closed.detail);
         if (this.disposed) return;
 
         this.retry = setTimeout(() => {
             this.retry = undefined;
-            if (!this.disposed && !this.stopped) this.open();
+            if (!this.disposed && !this.stopped && this.socket === null) this.open();
         }, this.backoff);
         this.retry.unref?.();
         this.backoff = Math.min(this.backoff * 2, BACKOFF_LIMIT_MS);
@@ -342,6 +477,7 @@ export class TeamClient {
     private async ready(): Promise<{ ok: true } | { ok: false; problem: TeamProblemOf }> {
         if (this.state === "ready") return { ok: true };
         if (this.stopped) {
+            if (this.refused) return { ok: false, problem: { kind: "signed-out" } };
             return { ok: false, problem: { kind: "offline", detail: this.detail ?? "refused" } };
         }
         this.connect();
@@ -391,28 +527,73 @@ export class TeamClient {
         });
     }
 
+    /**
+     * One message from the server.
+     *
+     * ⚠ **Nothing may throw out of here.** This runs inside the socket's data listener, where
+     * nobody is awaiting anything: an exception is not a failed call, it is an uncaught one, and
+     * it takes the main process down - which then starts again, reconnects to the same server,
+     * and is sent the same message. So what arrives is taken as text a stranger wrote until it
+     * has been read field by field, and whatever still goes wrong ends this one session.
+     */
     private receive(text: string): void {
-        let frame: TeamServerFrame;
+        let frame: unknown;
         try {
-            frame = JSON.parse(text) as TeamServerFrame;
+            frame = JSON.parse(text);
         } catch {
             this.options.log?.(`[Team] ${this.options.remoteOrigin} sent something that was not JSON`);
             return;
         }
+        // `null`, a number, a string and a list are all JSON, and none of them has a `t`.
+        if (!isRecord(frame)) {
+            this.options.log?.(`[Team] ${this.options.remoteOrigin} sent something that was not a frame`);
+            return;
+        }
 
-        switch (frame.t) {
+        try {
+            this.dispatch(frame);
+        } catch (error) {
+            // Not this server's doing necessarily - whoever is listening for events is called
+            // from here too - but the session is the thing that can be ended, and a new one
+            // starts from an opening frame rather than from wherever this one had got to.
+            this.options.log?.(
+                `[Team] Could not act on a frame from ${this.options.remoteOrigin}: `
+                    + (error instanceof Error ? error.message : String(error)),
+            );
+            try {
+                this.socket?.close("a frame from that server could not be acted on");
+            } catch {
+                // Already gone, which is where this was heading.
+            }
+        }
+    }
+
+    private dispatch(frame: Record<string, unknown>): void {
+        switch (frame["t"]) {
             case "hello":
                 this.opened(frame);
                 return;
-            case "event":
-                this.options.onEvent({ topic: frame.topic, seq: frame.seq, payload: frame.payload });
+            case "event": {
+                const topic = frame["topic"];
+                const seq = frame["seq"];
+                // Delivered by topic and ordered by sequence, so one without either is not an
+                // event anybody asked for. The payload is the screen's to read, as it always was.
+                if (typeof topic !== "string" || typeof seq !== "number" || !Number.isFinite(seq)) {
+                    this.options.log?.(`[Team] ${this.options.remoteOrigin} sent an event with no topic or sequence`);
+                    return;
+                }
+                this.options.onEvent({ topic, seq, payload: frame["payload"] });
                 return;
+            }
             case "bye":
                 // The socket closes on its own heels; what this carries that the close
                 // does not is why. `unauthenticated` is the one worth keeping, because it
                 // is the one reconnecting cannot fix.
-                this.detail = frame.message;
-                if (frame.code === "unauthenticated") this.stopped = true;
+                this.detail = typeof frame["message"] === "string" ? frame["message"] : "that server ended the session";
+                if (frame["code"] === "unauthenticated" && this.presented === this.token) {
+                    this.stopped = true;
+                    this.refused = true;
+                }
                 return;
             case "result":
             case "error":
@@ -424,8 +605,9 @@ export class TeamClient {
         }
     }
 
-    private opened(frame: TeamHelloFrame): void {
-        if (frame.protocol !== TEAM_PROTOCOL_VERSION) {
+    private opened(frame: Record<string, unknown>): void {
+        const protocol = frame["protocol"];
+        if (typeof protocol === "number" && protocol !== TEAM_PROTOCOL_VERSION) {
             // Not a reconnect: a protocol number that moved means a field this build
             // relies on stopped meaning what it meant, and trying again would be trying
             // the same misunderstanding.
@@ -433,16 +615,30 @@ export class TeamClient {
             this.socket?.close("that server speaks a version of the protocol this build does not");
             this.moveTo(
                 "offline",
-                `that server speaks protocol ${frame.protocol} and this build speaks ${TEAM_PROTOCOL_VERSION}`,
+                `that server speaks protocol ${protocol} and this build speaks ${TEAM_PROTOCOL_VERSION}`,
             );
             return;
         }
-        this.hello = frame;
+        const hello = readHello(frame);
+        if (hello === null) {
+            // The same ending as a protocol this build does not speak, for the same reason: the
+            // frame every later decision is read from is not the one the protocol describes, and
+            // a server that sent it once will send it again. Nothing of it is kept.
+            const detail = "that server's opening frame is not one this build can read";
+            this.options.log?.(`[Team] ${this.options.remoteOrigin}: ${detail}`);
+            this.stopped = true;
+            this.socket?.close(detail);
+            this.moveTo("offline", detail);
+            return;
+        }
+        this.hello = hello;
         this.backoff = BACKOFF_FIRST_MS;
+        this.refused = false;
+        this.loggedDrop = undefined;
         this.moveTo("ready", undefined);
         this.wake(true);
         this.options.log?.(
-            `[Team] Session with ${this.options.remoteOrigin} as ${frame.account.username}`,
+            `[Team] Session with ${this.options.remoteOrigin} as ${hello.account.username}`,
         );
 
         // Said again rather than remembered by the server: presence lives in its memory
@@ -463,30 +659,42 @@ export class TeamClient {
         }
     }
 
-    private answer(frame: TeamServerFrame & { id: number }): void {
-        const call = this.waiting.get(frame.id);
+    private answer(frame: Record<string, unknown>): void {
+        const id = frame["id"];
+        // Ids are this client's own numbers, so an answer carrying anything else answers nobody.
+        const call = typeof id === "number" ? this.waiting.get(id) : undefined;
         if (call === undefined) return;
         clearTimeout(call.timer);
-        this.waiting.delete(frame.id);
+        this.waiting.delete(id as number);
 
-        if (frame.t === "error") {
+        if (frame["t"] === "error") {
+            // A refusal is still a refusal with its code or its sentence missing; what it may not
+            // be is an object where every reader of a problem expects a word.
+            const code = frame["code"];
+            const message = frame["message"];
             call.settle({
                 ok: false,
-                problem: { kind: "refused", code: frame.code, detail: frame.message },
+                problem: {
+                    kind: "refused",
+                    code: typeof code === "string" ? (code as TeamErrorCode) : "internal",
+                    detail: typeof message === "string" ? message : "",
+                },
             });
             return;
         }
-        if (frame.t === "subscribed") {
-            call.settle({ ok: true, seq: frame.seq });
+        const seq = frame["seq"];
+        if (frame["t"] === "subscribed" && typeof seq === "number" && Number.isFinite(seq)) {
+            call.settle({ ok: true, seq });
             return;
         }
-        if (call.subscription) {
-            // A subscribe that was answered with a plain result is a server that did not
-            // understand it as one. Reported rather than silently taken as success.
+        if (call.subscription || frame["t"] === "subscribed") {
+            // A subscribe that was answered with a plain result - or with no sequence to stand
+            // at - is a server that did not understand it as one. Reported rather than silently
+            // taken as success.
             call.settle({ ok: false, problem: { kind: "refused", code: "internal", detail: "that server did not answer the subscription" } });
             return;
         }
-        call.settle({ ok: true, value: (frame as { value: unknown }).value });
+        call.settle({ ok: true, value: frame["value"] });
     }
 
     /** Let go of everybody waiting for a session, saying whether they got one. */
@@ -501,12 +709,90 @@ export class TeamClient {
         this.state = state;
         this.detail = detail;
         this.since = Date.now();
-        this.options.onStatus(this.connection());
+        // Told from the socket's listeners as often as from a caller - a frame arriving, a
+        // connection closing - where a listener that throws would be an uncaught exception, and
+        // would also leave whatever was moving the state half done: a drop that never scheduled
+        // its retry. Whoever is told is not part of the session, so its failure is logged and
+        // the session carries on.
+        try {
+            this.options.onStatus(this.connection());
+        } catch (error) {
+            this.options.log?.(
+                `[Team] Could not say where the session with ${this.options.remoteOrigin} stands: `
+                    + (error instanceof Error ? error.message : String(error)),
+            );
+        }
     }
 }
 
 /** The problem shape this hands back, named so the two returns above share it. */
 type TeamProblemOf = Extract<TeamCallOutcome, { ok: false }>["problem"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isListOfText(value: unknown): value is string[] {
+    return Array.isArray(value) && value.every((each) => typeof each === "string");
+}
+
+/**
+ * How often to ping, from what an opening frame asked for.
+ *
+ * The figure goes to `setInterval`, which runs every millisecond for anything it cannot hold -
+ * zero, a negative, something that is not a number, and anything past 2^31-1 alike. A server
+ * that says nothing usable is pinged at the default pace, and one that asks for an extreme is
+ * held to a pace a timer can keep.
+ */
+function heartbeatOf(asked: unknown): number {
+    if (typeof asked !== "number" || !Number.isFinite(asked) || asked <= 0) return DEFAULT_HEARTBEAT_MS;
+    return Math.min(Math.max(asked, HEARTBEAT_FLOOR_MS), HEARTBEAT_CEILING_MS);
+}
+
+/**
+ * An opening frame, read field by field, or null because it is not one.
+ *
+ * Everything a session is afterwards is read out of this: who the account is, what the server
+ * calls itself, which methods may be called and which screens are drawn. It arrives as whatever
+ * the other end chose to send, so it is rebuilt here from the fields that were checked rather
+ * than kept as it came - a frame with a field missing is refused whole, and anything in it this
+ * does not read is left behind.
+ *
+ * The protocol number is the caller's to judge; here it only has to be one.
+ */
+function readHello(frame: Record<string, unknown>): TeamHelloFrame | null {
+    const { protocol, server, session, account, methods, capabilities, serverTime } = frame;
+    if (typeof protocol !== "number" || typeof session !== "string") return null;
+    if (!isRecord(server) || typeof server["name"] !== "string" || typeof server["version"] !== "string") return null;
+    if (
+        !isRecord(account) || typeof account["id"] !== "string" || typeof account["username"] !== "string"
+        || typeof account["displayName"] !== "string"
+    ) {
+        return null;
+    }
+    if (!isListOfText(methods) || !isListOfText(capabilities)) return null;
+
+    const email = account["email"];
+    return {
+        t: "hello",
+        protocol,
+        server: { name: server["name"], version: server["version"] },
+        session,
+        account: {
+            id: account["id"],
+            username: account["username"],
+            displayName: account["displayName"],
+            ...(typeof email === "string" ? { email } : {}),
+            // Only the word itself: this is what a screen offers the server's administration on.
+            operator: account["operator"] === true,
+        },
+        methods: [...methods],
+        // Names this build does not know are kept, as they always were: a screen asks by name.
+        capabilities: [...capabilities] as TeamCapability[],
+        serverTime: typeof serverTime === "number" && Number.isFinite(serverTime) ? serverTime : 0,
+        heartbeatMs: heartbeatOf(frame["heartbeatMs"]),
+    };
+}
 
 /**
  * The project a set of call parameters names, or null.
@@ -526,7 +812,7 @@ function projectOf(params: unknown): string | null {
  * **One resolver, shared with the REST side.** A stored `https://host:port` describes the
  * same machine whether a call goes over the socket or over the version-control routes, and
  * two resolvers that disagreed on the port a bare address falls back to - this one once
- * answered 443, the other 41402 - would dial two different servers from one saved address.
+ * answered 443, the other 54080 - would dial two different servers from one saved address.
  * So the address parsing lives in {@link resolveServerEndpoint}, which also strips the
  * brackets an IPv6 literal carries (an address `tls.connect` cannot use), and this hands
  * back the two fields a socket needs.

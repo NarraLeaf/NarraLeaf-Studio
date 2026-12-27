@@ -18,6 +18,7 @@ import { WindowAppType } from "@shared/types/window";
 
 import type { TeamClientOptions } from "./TeamClient";
 import { TeamManager, type TeamClientLike } from "./TeamManager";
+import type { PowerEvents, WakeSources } from "./wakeWatch";
 
 /**
  * One window, in the amount of it the manager touches.
@@ -73,6 +74,9 @@ class FakeClient implements TeamClientLike {
     readonly unsubscribed: string[] = [];
     connected = 0;
     disposed = 0;
+    reconnected: string[] = [];
+    /** Every token handed over after the client was made. */
+    tokens: string[] = [];
     /** Whether a subscribe is answered or refused, which the manager acts on. */
     accept = true;
 
@@ -108,6 +112,14 @@ class FakeClient implements TeamClientLike {
         this.disposed += 1;
     }
 
+    reconnectNow(reason?: string): void {
+        this.reconnected.push(reason ?? "");
+    }
+
+    useToken(token: string): void {
+        this.tokens.push(token);
+    }
+
     /** Pretend the server pushed something. */
     push(topic: string, payload: unknown): void {
         this.options.onEvent({ topic, seq: 1, payload });
@@ -115,7 +127,7 @@ class FakeClient implements TeamClientLike {
 }
 
 const SERVER: VcsServerSession = {
-    authUrl: "https://team.example.lan:41402",
+    authUrl: "https://team.example.lan:54080",
     remoteOrigin: "lore://team.example.lan:41337",
     account: {
         userId: "u1",
@@ -135,7 +147,13 @@ interface Harness {
     closed: EventEmitter;
 }
 
-function harness(options: { token?: string | null; servers?: VcsServerSession[] } = {}): Harness {
+function harness(
+    options: {
+        token?: string | null | (() => string | null);
+        servers?: VcsServerSession[];
+        wake?: (() => WakeSources) | null;
+    } = {},
+): Harness {
     const windows: FakeWindow[] = [];
     const clients: FakeClient[] = [];
     const closed = new EventEmitter();
@@ -159,12 +177,17 @@ function harness(options: { token?: string | null; servers?: VcsServerSession[] 
         app as never,
         () => options.servers ?? [SERVER],
         {
-            tokenFor: () => (options.token === undefined ? "a-token" : options.token),
+            tokenFor: () => {
+                const token = options.token;
+                if (typeof token === "function") return token();
+                return token === undefined ? "a-token" : token;
+            },
             newClient: (clientOptions) => {
                 const client = new FakeClient(clientOptions);
                 clients.push(client);
                 return client;
             },
+            wake: options.wake === undefined ? null : options.wake,
         },
     );
     return { manager, windows, clients, closed };
@@ -315,6 +338,21 @@ describe("taking something back", () => {
     });
 });
 
+describe("a sign-in renewed or made again", () => {
+    it("hands the session that is open the new token, and opens none for a server without one", () => {
+        let token = "the-old-token";
+        const team = harness({ token: () => token });
+        team.manager.open(SERVER.remoteOrigin);
+
+        token = "the-new-token";
+        team.manager.tokenChanged(SERVER.remoteOrigin);
+        team.manager.tokenChanged("lore://elsewhere:41337");
+
+        expect(team.clients).toHaveLength(1);
+        expect(team.clients[0]?.tokens).toEqual(["the-new-token"]);
+    });
+});
+
 describe("letting a server go", () => {
     it("closes the session and forgets what was wanted on it", async () => {
         const team = harness();
@@ -327,5 +365,39 @@ describe("letting a server go", () => {
         // A second open makes a new client rather than handing back the closed one.
         team.manager.open(SERVER.remoteOrigin);
         expect(team.clients).toHaveLength(2);
+    });
+});
+
+describe("after a wake or a new network", () => {
+    function power(): PowerEvents & { emit: (event: "resume" | "unlock-screen") => void; count: () => number } {
+        const emitter = new EventEmitter();
+        return {
+            on: (event, listener) => emitter.on(event, listener),
+            removeListener: (event, listener) => emitter.removeListener(event, listener),
+            emit: (event) => emitter.emit(event),
+            count: () => emitter.listenerCount("resume") + emitter.listenerCount("unlock-screen"),
+        };
+    }
+
+    it("starts listening only once there is a session, and every session starts over on a wake", () => {
+        const monitor = power();
+        const team = harness({
+            servers: [SERVER, { ...SERVER, remoteOrigin: "lore://other.lan:41337", authUrl: "https://other.lan:54080" }],
+            wake: () => ({ power: monitor, isOnline: () => true, networkSignature: () => "en0", everyMs: 60_000 }),
+        });
+        expect(monitor.count()).toBe(0);
+
+        team.manager.open(SERVER.remoteOrigin);
+        team.manager.open("lore://other.lan:41337");
+        expect(monitor.count()).toBe(2);
+
+        monitor.emit("resume");
+        expect(team.clients.map((client) => client.reconnected)).toEqual([
+            ["the machine woke up"],
+            ["the machine woke up"],
+        ]);
+
+        team.manager.dispose();
+        expect(monitor.count()).toBe(0);
     });
 });

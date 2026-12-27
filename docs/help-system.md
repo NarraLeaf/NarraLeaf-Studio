@@ -88,21 +88,21 @@ The interface also never apologises and never explains itself. A failure is a st
 event that happened to the author: *"Sorry, we could not read this file - it may be corrupted,
 which means the comparison is incomplete."* → *"This file could not be read."*
 
-## 3c. Three languages, not one and two translations
+## 3c. Four languages, not one and three translations
 
-English, Chinese and Japanese are each written for a reader who has only that one. A string that
+English, Simplified Chinese, Traditional Chinese and Japanese are each written for a reader who has only that one. A string that
 reads as a translation of another has failed, however faithful it is.
 
 - **Punctuation is the language's own.** An English expectation is a sentence and ends in a full
   stop. A Chinese or Japanese hint does not: 「只比较了总数，没有比较内容本身」,
-  「比べたのは合計だけで、中身そのものは比べていない」. Labels end in nothing, in all three.
+  「比べたのは合計だけで、中身そのものは比べていない」. Labels end in nothing, in all four.
 - **Japanese is plain form (常体), not です・ます.** The interface states facts; it does not address
   the author politely. *「変更はありません」* → *「変更はない」*.
 - **Sentence structure does not carry across.** Translate the fact, then write the sentence in the
   target language. A Japanese string built by walking the English clause order is the commonest way
   this rule is broken.
-- **Terms are fixed, and the catalogue is the record of them**: 资产 / アセット for an asset,
-  版本 / バージョン for a repository version, バリアント for a build variant. Count the
+- **Terms are fixed, and the catalogue is the record of them**: 资产 / 資產 / アセット for an asset,
+  版本 / 版本 / バージョン for a repository version, 构建变体 / 建置變體 / バリアント for a build variant. Count the
   catalogue before coining a synonym; the term is almost always already in it.
 
 **Before writing a new string, read the keys either side of it** in `catalog/en/<namespace>.ts` and
@@ -146,7 +146,9 @@ permanently.
    and an on-demand editor tab in the workspace. Being an editor tab means it costs viewport only
    while it is open, like any document.
 
-There is no permanent help panel, no startup tips dialog, and no callout that appears uninvited.
+There is no permanent help panel or callout that appears uninvited. After first-run setup, the
+Launcher offers an optional tutorial before the home screen. The tutorial can be exited at any step,
+and it can be started again from Help > Tutorial.
 
 The popover is hosted per window. The workspace mounts it in `WorkspaceHelp`; the Settings window
 mounts `HelpOverlay` bare, with no browser footer, because it has no editor tabs to open one in.
@@ -187,18 +189,33 @@ Blank line separates paragraphs.
 No headings, no bold, no links, no images inside a body. A topic that needs a heading is two
 topics; use `related` to join them.
 
+A topic may also carry a recording, shown above the body: a few seconds of the skeleton project
+doing what the body describes. It is not part of the body and adds nothing to it, so a topic must
+read the same with the recording missing (Reduce motion shows its first frame only). Recordings
+follow these rules:
+
+- One per recorded interface language: `src/renderer/public/help/en/<id>.webp` and
+  `.../help/zh/<id>.webp`, animated WebP, 640 by 400. Japanese and plugin languages show the
+  English one.
+- Recorded in a project made from the skeleton template, in the same interface language as the
+  folder, with the pointer visible and every edit undone afterwards.
+- Only for what moves: a panel opening, a row being typed, a menu being chosen from. A setting
+  that is one toggle, or a topic about a file on disk, gets none.
+
 ## 7. Adding a topic
 
 1. Write `title` and `body` under `help.topics.<id>` in `src/shared/i18n/catalog/en/help.ts`, then
-   the same keys in `zh/help.ts` and `ja/help.ts`. The parity test fails if one of them is
+   the same keys in `zh/help.ts`, `zh-Hant/help.ts` and `ja/help.ts`. The parity test fails if one of them is
    missing.
 2. Add the entry to `HELP_TOPICS` in `src/renderer/lib/help/helpTopics.ts`: its section, and
    optionally `shortcuts` (keybinding catalog ids, rendered as chords) and `related`.
 3. Tag the surface it describes with `data-help-topic="<id>"` so `F1` finds it. Panel headers can
    pass `helpTopic` instead and get the `?` trigger for free.
+4. Optionally, record it (§6) and set `clip: true` on the entry.
 
 `helpTopics.test.ts` checks that every registered topic has both keys, that every `related` id and
-every `shortcuts` id exists, and that every topic is reachable from a section.
+every `shortcuts` id exists, that every topic is reachable from a section, and that the recordings
+on disk are exactly the topics with `clip: true`, in every recorded interface language.
 
 ## 8. Reviewing copy
 

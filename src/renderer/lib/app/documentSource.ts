@@ -62,21 +62,27 @@ export function pushProjectDocumentSource(projectPath: string, source: DocumentS
     if (source.origin.kind === "working-tree") {
         return () => undefined;
     }
+    let held: ActiveSource;
     if (active && active.projectPath === projectPath && active.source === source) {
-        active.depth += 1;
+        held = active;
+        held.depth += 1;
     } else {
         // A window is one project (see the multi-project window model), so a source naming
         // a different project is one left behind by a project that has already closed.
-        active = { projectPath, source, depth: 1 };
+        held = { projectPath, source, depth: 1 };
+        active = held;
     }
     let released = false;
     return () => {
-        if (released || !active) {
+        if (released) {
             return;
         }
         released = true;
-        active.depth -= 1;
-        if (active.depth <= 0) {
+        if (active !== held) {
+            return;
+        }
+        held.depth -= 1;
+        if (held.depth <= 0) {
             active = null;
         }
     };
@@ -101,7 +107,8 @@ export function getProjectDocumentSource(): DocumentSource | null {
 /**
  * The gate. Answers `{text}` when `absolutePath` is versioned project data that a source
  * is standing in for - `text: null` meaning "not present at that version" - and `null`
- * when the caller should read the disk as usual.
+ * when the caller should read the disk as usual, which is also what a source asks for the
+ * paths it {@link DocumentSource.leavesToDisk leaves to it}.
  *
  * A source that throws is not caught here. A repository that cannot be reached must not
  * look like a project full of missing files: the load path's own error handling is what
@@ -114,7 +121,7 @@ export async function readProjectDataFromSource(absolutePath: string): Promise<{
         return null;
     }
     const relative = versionedProjectRelativePath(current.projectPath, absolutePath);
-    if (relative === null) {
+    if (relative === null || current.source.leavesToDisk?.(relative) === true) {
         return null;
     }
     return { text: await current.source.read(relative) };

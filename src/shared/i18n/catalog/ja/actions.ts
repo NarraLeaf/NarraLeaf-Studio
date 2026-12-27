@@ -20,9 +20,19 @@ export const actions = {
         productionBuild: "製品ビルド…",
         // 「製品ビルド」の隣。どちらも何かを起動するのではなくファイルを作る、同じ種類のもの。
         exportPatch: "パッチを書き出す…",
+        // 整理ダイアログを開く。Studio が項目ごとに行う整理をプロジェクト全体に一度で行う。
+        cleanup: "プロジェクトを整理…",
         runAs: "実行するバリアント",
             runWithDlc: "DLC 付きで実行",
             dlcCount: "{active} / {total}",
+        // 開発モードの実行をどの言語で表示するか。プレイヤーの保存した言語とシステム言語の代わりに使う。
+        // プロジェクトに言語が二つ以上あるときだけ出る。
+        language: "言語",
+        languageDetail: "開発モードの実行時に使う言語",
+        // 既定の項目。ゲームがプレイヤーのときと同じように言語を決める。
+        languageAuto: "自動",
+        languageRemoved: "「{name}」がプロジェクトから削除されたため、開発モードの言語を「自動」に戻した",
+        languageMissingRun: "開発モードの言語「{code}」はこのプロジェクトの言語にない。実行メニューの「言語」で選び直す",
         // プレビューが保護されたビルドと同じ形で中身を持つかどうか。
         // アセット保護を入れているプロジェクトでだけ出て、初期はオフ。
         previewAsShipped: "配布どおりにプレビュー",
@@ -36,9 +46,47 @@ export const actions = {
         resetWhileRunning: "停止するとそのデータをリセットできる",
         resetDevModeConfirm: "開発モードのプレイヤーデータをリセットするか",
         resetPreviewConfirm: "プレビューのプレイヤーデータをリセットするか",
-        resetDetail: "このプロジェクトのすべてのセーブと永続データが削除される",
+        resetDetail: "このプロジェクトのすべてのセーブと永続変数の値が削除される",
+        flushFailed: "インターフェースの最新の変更を保存できなかった。開発モードは最後に保存した版で動いている",
         resetDone: "プレイヤーデータをリセットした",
         resetFailed: "プレイヤーデータをリセットできなかった",
+    },
+    // 整理ダイアログ。各項目は Studio が項目ごとに行う操作を、プロジェクト全体に対して一度行う。
+    cleanup: {
+        title: "プロジェクトを整理",
+        scanning: "プロジェクトを確認中",
+        scanFailed: "プロジェクトを確認できなかった：{message}",
+        task: {
+            projectCache: "プロジェクトのキャッシュを消去",
+            unusedAssets: "使われていないアセットを削除",
+            danglingNodes: "未接続のブループリントノードを削除",
+            orphanComments: "対象行のないコメントを削除",
+            orphanTranslations: "対応する行のない翻訳を削除",
+        },
+        amount: {
+            assets: { other: "アセット {count} 件" },
+            nodes: { other: "ノード {count} 件" },
+            comments: { other: "コメント {count} 件" },
+            translations: { other: "翻訳 {count} 件" },
+        },
+        nothing: "対象なし",
+        cacheBusy: "ビルドまたはプレビューで使用中",
+        assetsUnverified: "使用中かどうか判断できないアセットがある",
+        assetsInDoubt: "ブループリントがゲームの実行中に選ぶ種類のアセット。使っていないと分かるものだけを選択する",
+        storyUnreadable: "ストーリー「{story}」を読み込めない",
+        noUndo: "元に戻せない",
+        run: "整理",
+        failed: "整理を完了できなかった：{message}",
+        done: {
+            title: "プロジェクトを整理した：{summary}",
+            nothing: "プロジェクトを整理した。変更が必要な項目はなかった",
+            separator: "、",
+            projectCache: "キャッシュ {size} を消去",
+            unusedAssets: "アセット {count} 件を削除",
+            danglingNodes: "ノード {count} 件を削除",
+            orphanComments: "コメント {count} 件を削除",
+            orphanTranslations: "翻訳 {count} 件を削除",
+        },
     },
     file: {
         label: "ファイル",
@@ -73,6 +121,10 @@ export const actions = {
         welcome: {
             label: "ようこそページを開く",
             tooltip: "ようこそ画面を開く",
+        },
+        tutorial: {
+            label: "チュートリアルを開く",
+            tooltip: "基本操作を順番に確認する",
         },
         about: {
             label: "このアプリについて",

@@ -7,7 +7,8 @@ import type {
     LiveAssetRecord,
     LiveDigestScope,
 } from "@shared/live/ops";
-import { bundlePathIsInside } from "@shared/live/blobs";
+import { bundlePathIsInside, isLiveAssetBytes } from "@shared/live/blobs";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import type { TeamTransferProblem, TeamTransferState } from "@shared/types/teamTransfer";
 import { RequestStatus } from "@shared/types/ipcEvents";
 import { FsRejectErrorCode, FsRequestResult } from "@shared/types/os";
@@ -55,11 +56,13 @@ import {
 // service registry at call time instead.
 import type { ReferenceService } from "../references/ReferenceService";
 import { dirname, extname } from "@shared/utils/path";
+import { readImageDimensions } from "@shared/utils/imageDimensions";
 import type { TranslationKey } from "@shared/i18n";
 import { AssetTrash } from "../assets/AssetTrash";
 import { AssetLibraryChange, type AssetIdentity, type TakenFolder } from "../assets/AssetLibraryChange";
 import { describeRestoreNotKept } from "@/lib/workspace/assets/importFailure";
 import { HistoryService } from "../history/HistoryService";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 
@@ -291,16 +294,28 @@ function collectFolderIds(
     if (!recursive) {
         return ids;
     }
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const folder of Object.values(folders)) {
-            const id = (folder as { id?: unknown }).id;
-            if (typeof id === "string" && folder.parentGroupId !== undefined
-                && ids.has(folder.parentGroupId) && !ids.has(id)) {
-                ids.add(id);
-                grew = true;
+    // The folders inside each folder, read once, then walked down from the one being removed.
+    // Looking through every folder again for each level found cost the square of the folder count
+    // on a deep chain, and the chain is another member's to build. The Team server's applier walks
+    // the same way, and the two have to reach the same set.
+    const inside = new Map<string, string[]>();
+    for (const folder of Object.values(folders)) {
+        const id = (folder as { id?: unknown }).id;
+        const parent = folder.parentGroupId;
+        if (typeof id === "string" && parent !== undefined) {
+            const children = inside.get(parent);
+            if (children === undefined) {
+                inside.set(parent, [id]);
+            } else {
+                children.push(id);
             }
+        }
+    }
+    for (const id of ids) {
+        // A set hands out what is added to it while it is being read, so this reaches every
+        // level; one already in it is not added again, so a cycle ends.
+        for (const child of inside.get(id) ?? []) {
+            ids.add(child);
         }
     }
     return ids;
@@ -323,6 +338,8 @@ interface AssetsEvents {
     groupsUpdated: { category: AssetCategory; groupId?: string };
     /** Which files are on their way in has changed, or one of them has got further. */
     transfers: readonly AssetTransfer[];
+    /** Files were brought into the project from disk, by this window. Not for a peer's import. */
+    imported: readonly Asset<AssetType, AssetSource.Local>[];
 }
 
 /**
@@ -336,6 +353,31 @@ const THUMBNAIL_DIMENSION = 160;
 
 /** How long a first frame is waited for before the clip keeps its glyph instead. */
 const VIDEO_FRAME_TIMEOUT_MS = 8_000;
+
+/**
+ * Asks the decoder for the picture at thumbnail size rather than at its own.
+ *
+ * Without it a 4K image is decoded into a 4K bitmap (32 MB of pixels) only to be drawn into 160
+ * pixels a side. Only the longer side is named: the other then follows the picture's own aspect
+ * ratio, and that holds even for a JPEG whose orientation tag turns it on its side, where the
+ * header's width and height are the wrong way round for the picture the decoder hands back. The
+ * thumbnail is still drawn from the bitmap's own size, so the exact factor never matters.
+ *
+ * A format the header reader does not know (GIF, BMP, AVIF...) is decoded at full size as before.
+ */
+export function thumbnailDecodeOptions(buffer: Uint8Array): ImageBitmapOptions | undefined {
+    const dimensions = readImageDimensions(buffer);
+    if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) {
+        return undefined;
+    }
+    const longest = Math.max(dimensions.width, dimensions.height);
+    if (longest <= THUMBNAIL_DIMENSION) {
+        return undefined;
+    }
+    return dimensions.width >= dimensions.height
+        ? { resizeWidth: THUMBNAIL_DIMENSION, resizeQuality: "high" }
+        : { resizeHeight: THUMBNAIL_DIMENSION, resizeQuality: "high" };
+}
 
 /**
  * The media type a clip's bytes are handed to a `<video>` under.
@@ -956,7 +998,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 }
                 const moved: Asset<AssetType, AssetSource>[] = [];
                 for (const move of op.moves) {
-                    const record = records[move.assetId];
+                    const record = ownEntry(records, move.assetId);
                     if (!record) {
                         console.warn(`[AssetsService] no record ${move.assetId} in ${op.assetType}; row not filed`);
                         continue;
@@ -983,9 +1025,17 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 }
                 for (const create of op.creates) {
                     const record = create.record as unknown as Asset<AssetType, AssetSource>;
-                    if (typeof record.id !== "string" || records[record.id]) {
+                    if (typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id)) {
                         // An id already here is the host's `asset-id-taken` seen from the other side:
-                        // whatever produced it, overwriting a record would take a file with it.
+                        // whatever produced it, overwriting a record would take a file with it. An id
+                        // nothing is filed under is left out with the Team server's applier: see
+                        // `recordKeys.ts`.
+                        continue;
+                    }
+                    if (!isLiveAssetBytes(create.bytes)) {
+                        // Not filed, exactly as the Team server's applier does not file it: the two
+                        // have to agree about which records exist. See `isLiveAssetBytes`.
+                        console.warn(`[AssetsService] ${record.id} does not say where its bytes come from; not filed`);
                         continue;
                     }
                     // Verbatim, ⚠ including the name. The library resolves a colliding display name
@@ -1002,6 +1052,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 const record = this.liveRecord(op.assetType, op.assetId);
                 if (!record) {
                     console.warn(`[AssetsService] no record ${op.assetId} in ${op.assetType}; effect not applied`);
+                    return [];
+                }
+                if (!isLiveAssetBytes(op.bytes)) {
+                    // Before the record is touched, and with the server's applier: see `create-assets`.
+                    console.warn(`[AssetsService] the replacement for ${op.assetId} does not say where its bytes come from; effect not applied`);
                     return [];
                 }
                 restoreAssetRecord(
@@ -1028,7 +1083,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 // slices for a row nobody has any more. See `cancelTransfers`.
                 this.abandonTransfers(op.assetIds);
                 for (const assetId of op.assetIds) {
-                    const record = records[assetId];
+                    const record = ownEntry(records, assetId);
                     if (!record) {
                         continue;
                     }
@@ -1049,6 +1104,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                     console.warn(`[AssetsService] no folder shard for ${op.category}; effect not applied`);
                     return [];
                 }
+                if (isForbiddenRecordKey(op.folderId)) {
+                    // Not filed, with the Team server's applier: see `recordKeys.ts`.
+                    console.warn("[AssetsService] a folder cannot be filed under that id; effect not applied");
+                    return [];
+                }
                 folders[op.folderId] = cloneRecord(op.folder) as unknown as AssetGroup;
                 void this.getGroupAssetsManager().persistGroups(op.category as AssetCategory);
                 this.events.emit("groupsUpdated", { category: op.category as AssetCategory, groupId: op.folderId });
@@ -1064,7 +1124,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                     return [];
                 }
                 for (const folder of op.folders) {
-                    if (typeof folder.id === "string") {
+                    if (typeof folder.id === "string" && !isForbiddenRecordKey(folder.id)) {
                         folders[folder.id] = cloneRecord(folder) as unknown as AssetGroup;
                     }
                 }
@@ -1072,7 +1132,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 for (const entry of op.assets) {
                     const records = this.liveRecords(entry.assetType);
                     const record = entry.record as unknown as Asset<AssetType, AssetSource>;
-                    if (!records || typeof record.id !== "string" || records[record.id]) {
+                    if (!records || typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id)) {
                         continue;
                     }
                     records[record.id] = cloneRecord(record);
@@ -1494,7 +1554,9 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
 
     /** The live record behind an address, as the library's own model. The applier's reader. */
     private liveRecord(assetType: string, assetId: string): Asset<AssetType, AssetSource> | null {
-        return this.liveRecords(assetType)?.[assetId] ?? null;
+        // Never under an id nothing is filed under, so an edit to one is an edit to a record that is
+        // not there - here and in the Team server's applier alike. See `recordKeys.ts`.
+        return isForbiddenRecordKey(assetId) ? null : ownEntry(this.liveRecords(assetType), assetId) ?? null;
     }
 
     /**
@@ -1892,14 +1954,13 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
             return { success: true, data: cachePath };
         }
 
-        const source = await this.readThumbnailSource(asset);
-        if (!source.success || !source.data) {
-            return { success: false, error: source.error ?? "Failed to read the asset" };
+        const thumbnail = asset.type === AssetType.Video
+            ? await this.createVideoThumbnail(asset)
+            : await this.createImageThumbnail(asset as Asset<AssetType.Image>);
+        if (!thumbnail.success || !thumbnail.data) {
+            return { success: false, error: thumbnail.error ?? "Failed to read the asset" };
         }
-
-        const thumbnailBuffer = asset.type === AssetType.Video
-            ? await this.createVideoThumbnailBuffer(source.data, videoBlobType(asset.ext))
-            : await this.createThumbnailBuffer(source.data);
+        const thumbnailBuffer = thumbnail.data;
         await this.ensureThumbnailDir(cachePath);
         // A cache: a thumbnail that could not be stored is drawn again from the image next time,
         // and costs the author nothing to be told about.
@@ -1974,25 +2035,34 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         }
     }
 
-    /**
-     * The bytes a thumbnail is drawn from. An image goes through the image service, which is where
-     * the format checks and the local/remote split already live; anything else is read whole by the
-     * ordinary asset read.
-     */
-    private async readThumbnailSource(asset: Asset): Promise<RequestStatus<Uint8Array>> {
-        if (asset.type === AssetType.Image) {
-            if (!this.imageService) {
-                return { success: false, error: "Image service is not initialized" };
-            }
-            const read = await this.imageService.readLocalImage(asset as Asset<AssetType.Image>);
-            return read.success && read.data
-                ? { success: true, data: read.data.data }
-                : { success: false, error: read.error ?? "Failed to read source image" };
+    private async createImageThumbnail(asset: Asset<AssetType.Image>): Promise<RequestStatus<Uint8Array>> {
+        if (!this.imageService) {
+            return { success: false, error: "Image service is not initialized" };
         }
+        const read = await this.imageService.readLocalImageBytes(asset);
+        if (!read.success || !read.data) {
+            return { success: false, error: read.error ?? "Failed to read source image" };
+        }
+        return { success: true, data: await this.createThumbnailBuffer(read.data) };
+    }
+
+    /**
+     * A clip's thumbnail, from its whole bytes.
+     *
+     * Read whole on purpose, measured: handing the `<video>` a streamed `app://fs` grant instead
+     * does not work, because the grant is one-shot and Chromium reads even a front-loaded MP4 as
+     * hundreds of requests - every one after the first was refused and the frame never came.
+     * Streaming here needs a grant that answers ranges, which only Dev Mode's session grants do.
+     */
+    private async createVideoThumbnail(asset: Asset): Promise<RequestStatus<Uint8Array>> {
         const read = await this.fetch(asset as Asset<AssetType, AssetSource>);
-        return read.success && read.data
-            ? { success: true, data: read.data.data as Uint8Array }
-            : { success: false, error: read.error ?? "Failed to read the asset" };
+        if (!read.success || !read.data) {
+            return { success: false, error: read.error ?? "Failed to read the asset" };
+        }
+        return {
+            success: true,
+            data: await this.createVideoThumbnailBuffer(read.data.data as Uint8Array, videoBlobType(asset.ext)),
+        };
     }
 
     /**
@@ -2053,7 +2123,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
 
         const bufferSource = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
         const blob = new Blob([bufferSource]);
-        const bitmap = await createImageBitmap(blob);
+        const bitmap = await createImageBitmap(blob, thumbnailDecodeOptions(buffer));
         const canvas = this.createCanvas();
         const context = this.getThumbnailContext(canvas);
         if (!context) {
@@ -2513,6 +2583,44 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
     }
 
     /**
+     * Delete assets nothing uses as ONE undo step, and answer how many went.
+     *
+     * For a list the author has been shown and ticked, doubtful ones named as such, so a gap in what
+     * the index covers does not refuse it. A use the index does know of still stops the whole call:
+     * the list is then out of date.
+     */
+    public async deleteUnusedAssets(assets: readonly Asset<AssetType, AssetSource>[]): Promise<number> {
+        if (assets.length === 0) {
+            return 0;
+        }
+        const report = await this.findAssetReferences(assets.map(asset => asset.id), assets.map(asset => asset.type));
+        if (report.references.size > 0) {
+            throw new Error(describeBlockedDelete({ ...report, checked: true }, new Map(assets.map(asset => [asset.id, asset.name]))));
+        }
+        const outer = this.assetDeletionBatch;
+        const batch: AssetRestorePlan[] = [];
+        let deleted = 0;
+        this.assetDeletionBatch = batch;
+        try {
+            await this.transaction(async () => {
+                for (const asset of assets) {
+                    const result = await this.deleteAsset(asset, { allowReferenced: true });
+                    if (result.success) {
+                        deleted += 1;
+                    }
+                }
+            });
+        } finally {
+            this.assetDeletionBatch = outer;
+            this.recordAssetDeletion(batch, {
+                key: "assets.history.deleteUnused" as TranslationKey,
+                params: { count: batch.length },
+            });
+        }
+        return deleted;
+    }
+
+    /**
      * Delete one asset and keep everything needed to bring it back.
      *
      * Shared by {@link deleteAsset} and the group cascade so the two cannot drift: whatever a
@@ -2634,6 +2742,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         history.pushCommand(projectHistoryScope(), {
             label,
             undo: async () => {
+                if (this.opSink) {
+                    // Recorded offline: the files were set aside on this machine, and a team server
+                    // now owns the library - there is no way to bring them back through it from here.
+                    refuseTeamStep(this.getContext(), "undo", "offline");
+                }
                 // Reverse order so a nested cascade unwinds from the inside out.
                 for (const plan of [...restorable].reverse()) {
                     await this.restoreAssetFromPlan(plan);
@@ -2645,6 +2758,9 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
             // Re-runs the deletion rather than replaying a snapshot: everything is live again after
             // an undo, so making the same call the author made is the honest way to remove it.
             redo: async () => {
+                if (this.opSink) {
+                    refuseTeamStep(this.getContext(), "redo", "offline");
+                }
                 if (groups) {
                     await this.deleteGroup(groups.category, groups.groupId, true, { allowReferenced: true });
                     return;
@@ -2929,8 +3045,10 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         const history = this.getContext().services.get<HistoryService>(Services.History);
         history.pushCommand(projectHistoryScope(), {
             label,
-            undo: () => change.undo(),
-            redo: () => change.redo(),
+            // Recorded offline (online a team project leaves no step here): the old bytes are on this
+            // machine only, with no way through the server that now owns the library.
+            undo: () => (this.opSink ? refuseTeamStep(this.getContext(), "undo", "offline") : change.undo()),
+            redo: () => (this.opSink ? refuseTeamStep(this.getContext(), "redo", "offline") : change.redo()),
             dispose: () => change.dispose(),
         });
         return replaced;
@@ -3100,7 +3218,12 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         // ⚠ Inside a transaction so that a directory of forty files is ONE operation. The importer
         // loops, and forty operations would be forty things for every other screen in the room to
         // draw and forty presses to take back.
-        return this.transactionResult(() => this.getLocalAssetsManager().importFromPaths(type, paths, options));
+        const result = await this.transactionResult(() => this.getLocalAssetsManager().importFromPaths(type, paths, options));
+        if (result.success) {
+            const assets = result.data.flatMap(status => (status.success ? [status.data] : []));
+            if (assets.length > 0) this.events.emit("imported", assets);
+        }
+        return result;
     }
 
     /**

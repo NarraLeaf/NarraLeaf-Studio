@@ -11,17 +11,21 @@ vi.mock("electron", () => ({
     net: { request: vi.fn() },
 }));
 
-const { WINDOW_PROJECT_MISMATCH_CODE } = await import("@shared/types/window");
+const { WINDOW_PROJECT_MISMATCH_CODE, WINDOW_SERVER_OFF_LIMITS_CODE, WindowAppType } = await import("@shared/types/window");
 const { WorkingFileRefusedError, readWorkingSetFile } = await import("../../vcs/workingFile");
 const {
     VcsAbortMergeHandler,
     VcsAddServerHandler,
+    VcsCancelDeviceSignInHandler,
     VcsCheckpointHandler,
     VcsCloneHandler,
     VcsCommitHandler,
+    VcsCompleteBrowserSignInHandler,
     VcsCompleteMergeHandler,
     VcsDiffRevisionsHandler,
     VcsDiffWorkingTreeHandler,
+    VcsFinishDeviceSignInHandler,
+    VcsForgetServerHandler,
     VcsGetChangedPathsHandler,
     VcsGetHistoryHandler,
     VcsGetInfoHandler,
@@ -35,18 +39,23 @@ const {
     VcsGetThreeWayHandler,
     VcsInitRepositoryHandler,
     VcsIsRepositoryHandler,
+    VcsProbeServerHandler,
     VcsPublishProjectHandler,
     VcsPushHandler,
     VcsReadBlobHandler,
     VcsReadRevisionDocumentsHandler,
     VcsReadWorkingFileHandler,
+    VcsRefreshServerHandler,
     VcsResolveConflictsHandler,
     VcsRestartConflictsHandler,
     VcsRestoreRevisionHandler,
     VcsSetRemoteHandler,
-    VcsSignInHandler,
+    VcsSignInWithBrowserHandler,
+    VcsSignInWithPasswordHandler,
     VcsSignOutHandler,
+    VcsStartDeviceSignInHandler,
     VcsSyncHandler,
+    VcsTrustAuthorityHandler,
     VcsUnresolveConflictsHandler,
 } = await import("./vcsAction");
 const { VcsUseServerSessionHandler } = await import("./vcsServerSessionAction");
@@ -239,7 +248,6 @@ describe("the version-control writers take their project from the window", () =>
             abortMerge: writer(),
             sync: writer(),
             push: writer(),
-            signIn: writer(),
             publishProject: writer(),
         };
         const app = { getVcsManager: () => manager };
@@ -345,7 +353,7 @@ describe("the version-control writers take their project from the window", () =>
  * The handlers that send a project, or an account's credentials, to a server.
  *
  * Two of them take their project from the window and one deliberately does not, and the split is
- * about who calls them rather than about what they cost. `push` and `signIn` are reached only from
+ * about who calls them rather than about what they cost. `push` is reached only from
  * the workspace's version rail, which has never had a project to name but its own. `publishProject`
  * is also reached from the launcher's server tab, which has the wizard write a project and then
  * sends it - from a window holding no project at all, so an assertion there would refuse the only
@@ -358,29 +366,279 @@ describe("the version-control writers take their project from the window", () =>
  * project a sign-in is recorded for.
  */
 describe("the handlers that reach a server", () => {
-    function makeServerWindow(projectPath?: string, writable: string[] = []) {
+    /** A workspace when it has a project and the launcher when it has none, unless told otherwise. */
+    function makeServerWindow(
+        projectPath?: string,
+        writable: string[] = [],
+        windowType: string = projectPath === undefined ? WindowAppType.Launcher : WindowAppType.Workspace,
+    ) {
         const call = () => vi.fn(async (_projectPath: string, ..._rest: unknown[]) => ({}));
         const manager = {
             push: call(),
-            signIn: call(),
             publishProject: call(),
             addServer: vi.fn(async (_options: Record<string, unknown>) => ({ session: {}, servers: [] })),
             cloneRepository: call(),
             getServerSession: call(),
             useServerSession: call(),
+            probeServer: vi.fn(async (_address: string) => ({ kind: "unreachable", detail: "" })),
+            signInWithPassword: vi.fn(async (..._rest: unknown[]) => ({ ok: false, reason: "unknown" })),
+            signInWithBrowser: vi.fn(async (_authUrl: string) => ({ ok: false, reason: "unknown" })),
+            completeBrowserSignIn: vi.fn((_callbackUrl: string) => "none"),
+            startDeviceSignIn: vi.fn(async (_authUrl: string) => ({ ok: false, reason: "unknown" })),
+            finishDeviceSignIn: vi.fn(async () => ({ ok: false, reason: "unknown" })),
+            cancelDeviceSignIn: vi.fn(() => undefined),
+            trustAuthority: vi.fn(async (_certificatePath: string, _promptWindow: object) => ({ installed: true, output: "" })),
+            refreshServer: vi.fn(async (_remoteOrigin: string) => []),
+            forgetServer: vi.fn(async (_remoteOrigin: string) => []),
+            // The Team session with a server, which forgetting the server ends first.
+            endTeamSession: vi.fn((_remoteOrigin: string) => undefined),
         };
         // The folders this window holds a write grant over - for the launcher, the one the wizard it
         // opened handed back. Compared resolved, the way the storage manager compares them.
         const isPathAllowed = vi.fn(async (_window: unknown, fsPath: string, mode: string) =>
             mode === "write" && writable.some(entry => path.resolve(entry) === path.resolve(fsPath)));
-        const app = { getVcsManager: () => manager, storageManager: { isPathAllowed } };
+        const app = {
+            getVcsManager: () => manager,
+            getTeamManager: () => ({ forget: manager.endTeamSession }),
+            storageManager: { isPathAllowed },
+            // No project is open on any server, so nothing but the window decides the answer.
+            openWorkspaceProjectPaths: () => [] as string[],
+            globalState: { recentlyOpened: { list: () => [] as Array<{ path: string; name: string }> } },
+        };
         const window = {
             app,
             getApp: () => app,
             getProps: () => ({ projectPath }),
+            getWindowType: () => windowType,
         } as unknown as AppWindowLike;
         return { window, manager };
     }
+
+    /**
+     * Reaching an address and signing in there name where to go and take no project, so the only
+     * thing that can bound who asks is the kind of window. The dialog that adds a server is mounted
+     * in the launcher, in Settings and in a workspace's Team panel; nothing else asks for any of
+     * this, and a window that runs a project's own scripts must not be able to.
+     */
+    describe("adding a server and signing in to one", () => {
+        const AUTH = "https://team.example.lan:54080";
+        const doors = [
+            {
+                name: "vcs.probeServer",
+                run: (window: AppWindowLike) => new VcsProbeServerHandler().handle(window, { address: "nlteam://team.example.lan" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.probeServer,
+            },
+            {
+                name: "vcs.signInWithPassword",
+                run: (window: AppWindowLike) =>
+                    new VcsSignInWithPasswordHandler().handle(window, { authUrl: AUTH, username: "ada", password: "p" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.signInWithPassword,
+            },
+            {
+                name: "vcs.signInWithBrowser",
+                run: (window: AppWindowLike) => new VcsSignInWithBrowserHandler().handle(window, { authUrl: AUTH }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.signInWithBrowser,
+            },
+            {
+                name: "vcs.completeBrowserSignIn",
+                run: (window: AppWindowLike) =>
+                    new VcsCompleteBrowserSignInHandler().handle(window, { callbackUrl: "http://127.0.0.1:1/callback" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.completeBrowserSignIn,
+            },
+            {
+                name: "vcs.startDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsStartDeviceSignInHandler().handle(window, { authUrl: AUTH }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.startDeviceSignIn,
+            },
+            {
+                name: "vcs.finishDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsFinishDeviceSignInHandler().handle(window),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.finishDeviceSignIn,
+            },
+            {
+                name: "vcs.cancelDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsCancelDeviceSignInHandler().handle(window),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.cancelDeviceSignIn,
+            },
+            {
+                name: "vcs.addServer",
+                run: (window: AppWindowLike) =>
+                    new VcsAddServerHandler().handle(window, { authUrl: AUTH, remoteUrl: "", token: "t" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.addServer,
+            },
+        ] as const;
+
+        for (const door of doors) {
+            it(`${door.name} answers the launcher, Settings and a workspace`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.Launcher, undefined],
+                    [WindowAppType.Settings, undefined],
+                    [WindowAppType.Workspace, mine],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result.success, type).toBe(true);
+                    expect(door.called(manager), type).toHaveBeenCalledTimes(1);
+                }
+            });
+
+            it(`${door.name} is refused to every other kind of window`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.DevMode, mine],
+                    [WindowAppType.ProjectWizard, undefined],
+                    [WindowAppType.ServerTrustPrompt, undefined],
+                    [WindowAppType.ProjectTrustPrompt, undefined],
+                    [WindowAppType.ServerSessionPrompt, undefined],
+                    [WindowAppType.AgentAccessPrompt, undefined],
+                    [WindowAppType.PluginPermissionPrompt, undefined],
+                    [WindowAppType.Raw, undefined],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                    expect(door.called(manager), type).not.toHaveBeenCalled();
+                }
+            });
+        }
+
+        it("vcs.probeServer tells the manager which window the probe is for", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsProbeServerHandler().handle(window, { address: "nlteam://team.example.lan" });
+
+            // An untrusted answer raises a trust request, and a request belongs to a window.
+            expect(manager.probeServer.mock.calls[0]).toEqual(["nlteam://team.example.lan", window]);
+        });
+
+        it("the device sign-in channels tell the manager which window is asking", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsStartDeviceSignInHandler().handle(window, { authUrl: AUTH });
+            await new VcsFinishDeviceSignInHandler().handle(window);
+            await new VcsCancelDeviceSignInHandler().handle(window);
+
+            // The one under way belongs to the window that began it, and what collecting it answers
+            // with is a token: the manager can only hold a window to that if it is told the window.
+            expect(manager.startDeviceSignIn.mock.calls[0]).toEqual([AUTH, window]);
+            expect(manager.finishDeviceSignIn.mock.calls[0]).toEqual([window]);
+            expect(manager.cancelDeviceSignIn.mock.calls[0]).toEqual([window]);
+        });
+    });
+
+    /**
+     * Taking a server off the machine and asking one what it is now are done where the servers are
+     * listed with no project behind them: the launcher and Settings. Neither handler asked who the
+     * window was, so a window running a project's own scripts could wipe a sign-in the author made,
+     * every project's answer about it included, or have this machine go and ask a server.
+     *
+     * Narrower than the windows that add a server: a workspace adds one from its Team panel, and
+     * manages none.
+     */
+    describe("managing the servers this machine knows", () => {
+        const ORIGIN = "lore://team.example.lan:41337";
+        const doors = [
+            {
+                name: "vcs.forgetServer",
+                run: (window: AppWindowLike) => new VcsForgetServerHandler().handle(window, { remoteOrigin: ORIGIN }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.forgetServer,
+            },
+            {
+                name: "vcs.refreshServer",
+                run: (window: AppWindowLike) => new VcsRefreshServerHandler().handle(window, { remoteOrigin: ORIGIN }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.refreshServer,
+            },
+        ] as const;
+
+        for (const door of doors) {
+            it(`${door.name} answers the launcher and Settings`, async () => {
+                for (const type of [WindowAppType.Launcher, WindowAppType.Settings]) {
+                    const { window, manager } = makeServerWindow(undefined, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: true, data: { servers: [] } });
+                    expect(door.called(manager).mock.calls, type).toEqual([[ORIGIN]]);
+                }
+            });
+
+            it(`${door.name} is refused to every other kind of window, a workspace included`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.DevMode, mine],
+                    [WindowAppType.Workspace, mine],
+                    [WindowAppType.ProjectWizard, undefined],
+                    [WindowAppType.ServerTrustPrompt, undefined],
+                    [WindowAppType.ProjectTrustPrompt, undefined],
+                    [WindowAppType.ServerSessionPrompt, undefined],
+                    [WindowAppType.AgentAccessPrompt, undefined],
+                    [WindowAppType.PluginPermissionPrompt, undefined],
+                    [WindowAppType.Raw, undefined],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                    expect(door.called(manager), type).not.toHaveBeenCalled();
+                    // Refused before anything else happens: the session with the server is not ended.
+                    expect(manager.endTeamSession, type).not.toHaveBeenCalled();
+                }
+            });
+        }
+
+        it("vcs.forgetServer ends the session with the server before the record goes", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsForgetServerHandler().handle(window, { remoteOrigin: ORIGIN });
+
+            expect(manager.endTeamSession.mock.calls).toEqual([[ORIGIN]]);
+            expect(manager.endTeamSession.mock.invocationCallOrder[0])
+                .toBeLessThan(manager.forgetServer.mock.invocationCallOrder[0]!);
+        });
+    });
+
+    /**
+     * Installing an authority is sent by the trust window when the author presses the button, and
+     * by nothing else. Every other window - the ones that add servers included - asking for it is
+     * a window installing a root certificate nobody was asked about.
+     */
+    describe("vcs.trustAuthority", () => {
+        const CERTIFICATE = "/userData/vcs-authorities/abcdef01.crt";
+
+        it("goes to the manager from the trust window, which is told which window it was", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.ServerTrustPrompt);
+
+            const result = await new VcsTrustAuthorityHandler().handle(window, { certificatePath: CERTIFICATE });
+
+            expect(result).toMatchObject({ success: true, data: { installed: true } });
+            expect(manager.trustAuthority.mock.calls[0]).toEqual([CERTIFICATE, window]);
+        });
+
+        it("is refused to every other kind of window", async () => {
+            for (const [type, project] of [
+                [WindowAppType.Launcher, undefined],
+                [WindowAppType.Settings, undefined],
+                [WindowAppType.Workspace, mine],
+                [WindowAppType.DevMode, mine],
+                [WindowAppType.ProjectWizard, undefined],
+                [WindowAppType.ProjectTrustPrompt, undefined],
+                [WindowAppType.ServerSessionPrompt, undefined],
+                [WindowAppType.AgentAccessPrompt, undefined],
+                [WindowAppType.PluginPermissionPrompt, undefined],
+                [WindowAppType.Raw, undefined],
+            ] as const) {
+                const { window, manager } = makeServerWindow(project, [], type);
+
+                const result = await new VcsTrustAuthorityHandler().handle(window, { certificatePath: CERTIFICATE });
+
+                expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                expect(manager.trustAuthority, type).not.toHaveBeenCalled();
+            }
+        });
+    });
 
     describe("vcs.push", () => {
         it("pushes the window's own project, under either spelling", async () => {
@@ -400,41 +658,6 @@ describe("the handlers that reach a server", () => {
             expect(result.success).toBe(false);
             expect(result.code).toBe(WINDOW_PROJECT_MISMATCH_CODE);
             expect(manager.push).not.toHaveBeenCalled();
-        });
-    });
-
-    describe("vcs.signIn", () => {
-        it("signs in against the window's own project", async () => {
-            const { window, manager } = makeServerWindow(mine);
-
-            const result = await new VcsSignInHandler().handle(window, {
-                projectPath: mine + path.sep,
-                authUrl: "https://auth.example",
-                token: "t",
-            });
-
-            expect(result.success).toBe(true);
-            expect(manager.signIn.mock.calls[0][0]).toBe(mine);
-        });
-
-        /**
-         * The refusal has to stay a FAILED call. A sign-in refused by the server travels as a
-         * successful one carrying a coded problem, and the panel draws a sentence per code; a
-         * mismatch folded into that shape would be drawn as a transport failure the author is
-         * invited to fix, when what happened is a renderer naming a project it does not have.
-         */
-        it("refuses a project this window does not have open, without presenting the token", async () => {
-            const { window, manager } = makeServerWindow(mine);
-
-            const result = await new VcsSignInHandler().handle(window, {
-                projectPath: theirs,
-                authUrl: "https://auth.example",
-                token: "t",
-            });
-
-            expect(result.success).toBe(false);
-            expect(result.code).toBe(WINDOW_PROJECT_MISMATCH_CODE);
-            expect(manager.signIn).not.toHaveBeenCalled();
         });
     });
 
@@ -477,6 +700,31 @@ describe("the handlers that reach a server", () => {
 
             expect(result.success).toBe(false);
             expect(result.code).toBe(WINDOW_PROJECT_MISMATCH_CODE);
+            expect(manager.publishProject).not.toHaveBeenCalled();
+        });
+
+        it("puts a project the launcher remembers on a server, by its row and only while nothing has it open", async () => {
+            const { window, manager } = makeServerWindow(undefined, []);
+            const publishLocalProject = vi.fn().mockResolvedValue({ ok: true });
+            Object.assign(manager, { publishLocalProject });
+            const launcher = window as unknown as { getWindowType: () => string; app: Record<string, unknown> };
+            launcher.getWindowType = () => "launcher";
+            let open: unknown = null;
+            Object.assign(launcher.app, {
+                globalState: { recentlyOpened: { list: () => [{ name: "Mine", path: mine, openedAt: 0 }] } },
+                findWorkspaceForProject: () => open,
+                projectHeldElsewhere: () => false,
+            });
+            const publish = (projectPath: string) => new VcsPublishProjectHandler()
+                .handle(window, { projectPath, remoteOrigin: "lore://server.example:7000", name: "" });
+
+            expect((await publish(mine)).success).toBe(true);
+            expect(publishLocalProject).toHaveBeenCalledWith(mine, "lore://server.example:7000");
+
+            expect((await publish(theirs)).success).toBe(false);
+            open = {};
+            expect((await publish(mine)).code).toBe("recent-project-open");
+            expect(publishLocalProject).toHaveBeenCalledTimes(1);
             expect(manager.publishProject).not.toHaveBeenCalled();
         });
 

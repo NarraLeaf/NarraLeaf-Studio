@@ -1,6 +1,6 @@
 // Electron
 import { app, dialog, nativeTheme } from "electron/main";
-import { crashReporter } from "electron";
+import { crashReporter, session as electronSession } from "electron";
 
 // Utils
 import fs from "fs";
@@ -21,9 +21,11 @@ import { MenuManager } from "./managers/menuManager";
 import { TrayManager } from "./managers/trayManager";
 import { WINDOW_ICON_KEY, WindowIconEntry, resolveWindowIcon } from "@shared/constants/windowIcon";
 import { ONBOARDING_STATE_KEY, needsOnboarding } from "@shared/constants/onboarding";
+import { TUTORIAL_SESSION_KEY } from "@shared/constants/tutorial";
 import { LAUNCHER_HOME_SIZE, applyLauncherWindowSize } from "./launcherWindow";
 import { FirstRunSetupGate } from "./firstRunSetupGate";
 import type { AppWindow } from "./managers/window/appWindow";
+import { windowsToldOfState } from "./utils/windowStateReach";
 import { ProtocolManager } from "./managers/protocolManager";
 import { StorageManager } from "./managers/storageManager";
 import { WindowManager } from "./managers/windowManager";
@@ -63,12 +65,15 @@ import {
 } from "@shared/types/experimental";
 import { applyThemeMode, getWindowBackgroundColor } from "./theme";
 import { createCrashSequence, type CrashSaveOutcome, type CrashSequence } from "./crashSequence";
+import { studioRelaunchOptions } from "./relaunch";
 import { describeFatalErrorForCommandLine, endCommandLineRunOnFailure } from "./commandLineRunEnd";
 import { decideStartupExtras, type StartupExtras } from "./startupExtras";
-import { markSessionRunning } from "./sessionMarker";
+import { claimProfileAndMarkSession } from "./sessionMarker";
 import { StudioDebugServer } from "./managers/debug/studioDebugServer";
 import { installFileLogSink } from "./logging/fileLogSink";
 import { getMainTranslator } from "./i18n";
+import { disableChromiumSpellchecker, disableChromiumSpellcheckerForAllSessions } from "./chromiumSpellcheck";
+import { guardSessionPermissions } from "./managers/window/sessionPermissions";
 import { APP_DISPLAY_NAME } from "@shared/constants/app";
 
 export interface AppDependencies {
@@ -200,6 +205,9 @@ export class BaseApp {
         if (sweptKeys.length > 0) {
             this.logger.info(`[App] Removed ${sweptKeys.length} retired setting(s): ${sweptKeys.join(", ")}`);
         }
+        // A live tutorial belongs to the run that started it. Clearing it before any window opens
+        // means a crash mid-tour never resumes uninvited on the next launch; Help can start it again.
+        this.globalState.delete(TUTORIAL_SESSION_KEY);
         // A profile from before the store source choice: the retired "China mirror" address goes,
         // and a typed registry address becomes the `custom` choice. A no-op once the choice exists.
         const storeMigration = storeSourceMigration(this.globalState.raw());
@@ -268,8 +276,8 @@ export class BaseApp {
     }
 
     /**
-     * Persist a global-state value, fan it out to every open window, and run the
-     * main-process side effects the key carries.
+     * Persist a global-state value, fan it out to every open window that is told this
+     * key (`windowStateReach.ts`), and run the main-process side effects the key carries.
      *
      * The one write path for global state: the Settings window arrives here over
      * IPC, and the zoom shortcuts call it directly. Keeping it in one place is
@@ -278,10 +286,7 @@ export class BaseApp {
     public setGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K, value: GlobalStateValue<K>): void {
         this.globalState.set(key, value);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value });
             } catch (error) {
@@ -306,10 +311,7 @@ export class BaseApp {
     public deleteGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K): void {
         this.globalState.delete(key);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value: undefined });
             } catch (error) {
@@ -378,6 +380,9 @@ export class BaseApp {
         if (key === ONBOARDING_STATE_KEY) {
             // The agent handlers that let setup through stop doing so here, with the same signal.
             this.firstRunSetupGate.noteMarker(value);
+            // The home menu's New/Open/Tutorial items are disabled while a setup window is open;
+            // once setup is answered the launcher is home and they become available.
+            this.menuManager.updateMenu();
         }
         if (key === ONBOARDING_STATE_KEY && !needsOnboarding(value)) {
             for (const window of this.windowManager.getWindows()) {
@@ -671,12 +676,35 @@ export class BaseApp {
      * instance starting before the old one has finished exiting would lose the lock and quit -
      * a dev loop that dies at random, in exchange for behaviour that only an installed app has
      * any use for.
+     *
+     * Once the profile is this process's, a file is left behind for as long as the session runs, so
+     * the next launch can tell a session that died apart from one that quit. The whole of it,
+     * including why a command-line run leaves none, is in `sessionMarker.ts`.
      */
     public acquireSingleInstanceLock(): boolean {
-        if (!this.electronApp.isPackaged) {
-            return true;
-        }
-        return this.electronApp.requestSingleInstanceLock();
+        return claimProfileAndMarkSession(
+            () => !this.electronApp.isPackaged || this.electronApp.requestSingleInstanceLock(),
+            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
+            {
+                exists: file => fs.existsSync(file),
+                write: (file, text) => {
+                    fs.mkdirSync(path.dirname(file), { recursive: true });
+                    fs.writeFileSync(file, text, "utf-8");
+                },
+                remove: file => fs.rmSync(file, { force: true }),
+                warn: (message, error) => {
+                    if (error === undefined) {
+                        this.logger.warn(message);
+                    } else {
+                        this.logger.warn(message, error);
+                    }
+                },
+                onWillQuit: handler => {
+                    this.electronApp.on("will-quit", handler);
+                },
+                now: () => new Date(),
+            },
+        );
     }
 
     /**
@@ -747,7 +775,7 @@ export class BaseApp {
                 }
                 return this.askToRestartAfterCrash(message, outcome);
             },
-            relaunch: () => this.electronApp.relaunch(),
+            relaunch: () => this.electronApp.relaunch(studioRelaunchOptions()),
             exit: () => this.electronApp.exit(1),
             warn: (text, warnError) => {
                 if (warnError === undefined) {
@@ -772,17 +800,6 @@ export class BaseApp {
     }
 
     /**
-     * The native prompt behind {@link crash}. Returns whether to come back up.
-     *
-     * Synchronous, because by this point the process is on its way out and there is nothing left to
-     * await in. Only the first line of the failure is shown: the rest is a stack trace, which
-     * belongs in the log this names rather than wrapped across a message box.
-     *
-     * The line about unwritten changes reuses the crash screen's own wording rather than restating
-     * it: an author who sees both must not be told two different things about whether their last
-     * edits survived.
-     */
-    /**
      * Where the log a fatal error is written to lives, for the sentence that points at it. Best
      * effort: the profile may be exactly what failed.
      */
@@ -794,28 +811,41 @@ export class BaseApp {
         }
     }
 
+    /**
+     * The native prompt behind {@link crash}. Returns whether to come back up.
+     *
+     * Synchronous, because by this point the process is on its way out and there is nothing left to
+     * await in. Only the first line of the failure is shown: the rest is a stack trace, which
+     * belongs in the log this names rather than wrapped across a message box.
+     *
+     * The line about unwritten changes reuses the crash screen's own wording rather than restating
+     * it: an author who sees both must not be told two different things about whether their last
+     * edits survived.
+     */
     private askToRestartAfterCrash(message: string, outcome: CrashSaveOutcome): boolean {
-        const logsDir = path.join(this.getUserDataDir(), "logs");
+        // Through the guarded lookup: the failure being reported may be the profile itself, and a
+        // throw here would replace the prompt with a second, unexplained crash.
+        const logsDir = this.logsDirForCrash();
         const headline = message.split("\n", 1)[0] ?? message;
         let title = `${APP_DISPLAY_NAME}: Fatal Error`;
         let body = headline;
         let saveLine = outcome === "saved"
             ? "Unsaved changes were written to disk."
             : "Unsaved changes could not be written to disk.";
-        let detail = `The report is in ${logsDir}.`;
+        let detail = logsDir ? `The report is in ${logsDir}.` : "";
         let buttons = ["Restart", "Quit"];
         try {
             const { t } = getMainTranslator(this);
             title = t("crash.fatal.title");
             body = `${t("crash.fatal.message")}\n\n${headline}`;
             saveLine = outcome === "saved" ? t("crash.screen.saved") : t("crash.screen.saveFailed");
-            detail = t("crash.fatal.detail", { path: logsDir });
+            detail = logsDir ? t("crash.fatal.detail", { path: logsDir }) : "";
             buttons = [t("crash.fatal.restart"), t("crash.fatal.quit")];
         } catch (translationError) {
             this.logger.warn("[App] Could not translate the fatal error prompt:", translationError);
         }
         if (outcome !== "none") {
-            detail = `${saveLine}\n\n${detail}`;
+            detail = detail ? `${saveLine}\n\n${detail}` : saveLine;
         }
 
         const choice = dialog.showMessageBoxSync({
@@ -1122,37 +1152,6 @@ export class BaseApp {
                 + `${details.reason} (exit code ${details.exitCode})`,
             );
         });
-        this.markSessionRunning();
-    }
-
-    /**
-     * Leave a file behind for as long as this session is running, so the next launch can tell a
-     * session that died apart from one that quit. The whole of it, including why a command-line
-     * run leaves none, is in `sessionMarker.ts`.
-     */
-    private markSessionRunning(): void {
-        markSessionRunning(
-            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
-            {
-                exists: file => fs.existsSync(file),
-                write: (file, text) => {
-                    fs.mkdirSync(path.dirname(file), { recursive: true });
-                    fs.writeFileSync(file, text, "utf-8");
-                },
-                remove: file => fs.rmSync(file, { force: true }),
-                warn: (message, error) => {
-                    if (error === undefined) {
-                        this.logger.warn(message);
-                    } else {
-                        this.logger.warn(message, error);
-                    }
-                },
-                onWillQuit: handler => {
-                    this.electronApp.on("will-quit", handler);
-                },
-                now: () => new Date(),
-            },
-        );
     }
 
     /**
@@ -1351,7 +1350,15 @@ export class BaseApp {
             this.startDebugServer();
         }
 
+        // Chromium's built-in spellchecker would fetch its dictionaries from Google on Windows and
+        // Linux; Studio checks spelling itself. Installed before ready so the default session is
+        // covered as it is created, and applied to it again below in case it already existed.
+        disableChromiumSpellcheckerForAllSessions(this.electronApp);
         await this.electronApp.whenReady();
+        disableChromiumSpellchecker(electronSession.defaultSession);
+        // Before any window: a plugin's frame is granted no browser permission, and a game's window
+        // what a built game is, from the first request on. See `sessionPermissions.ts`.
+        guardSessionPermissions(electronSession.defaultSession);
 
         // Resolve the persisted theme before any window exists, so the first
         // window already paints (backgroundColor + prefers-color-scheme) in

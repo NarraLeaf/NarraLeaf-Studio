@@ -41,7 +41,7 @@ export type AgentErrorCode =
     | "paused"
     /** The project is frozen for writing (a version-control operation, a recovery, a reload). */
     | "frozen"
-    /** A Team live session is running; agent writes would race the room. */
+    /** The project is a Team project in which the author's role is read-only. (Named for the live sessions it outlived.) */
     | "live_session"
     /** The page or scene changed since the agent read it - read it again and redo the edit. */
     | "stale_revision"
@@ -62,6 +62,13 @@ export type AgentErrorCode =
     | "untrusted"
     /** The call is valid but the operation is not possible in this state. */
     | "unavailable"
+    /**
+     * The author did not allow this call to run: they declined it, or the question went unanswered
+     * because the conversation was stopped, the window closed or the wait ran out. Nothing was
+     * changed. Separate from `unavailable` so a refused write reads as not run rather than as a
+     * failure - it is an answer, not a fault.
+     */
+    | "declined"
     /** Something broke that is not the agent's fault. */
     | "internal";
 
@@ -84,6 +91,7 @@ const AGENT_ERROR_CODE_SET: Record<AgentErrorCode, true> = {
     path_not_allowed: true,
     untrusted: true,
     unavailable: true,
+    declined: true,
     internal: true,
 };
 
@@ -170,7 +178,7 @@ export const AGENT_INTERNAL_TOOL_TEST = "__test";
  * Build the project in a workspace that already has it open, through its own `BuildService` - the
  * pipeline the Build menu runs, checks and all. Main has already refused an untrusted project.
  *
- * Args: `{ target: "current" | "windows" | "macos" | "linux" | "web"; output?: string }`. Answer: an
+ * Args: `{ target: "current" | "windows" | "macos" | "linux" | "web" | "player"; output?: string }`. Answer: an
  * ordinary {@link AgentCallResult}; `structured` should carry `{ outputDir, artifacts }` on success.
  */
 export const AGENT_INTERNAL_TOOL_BUILD = "__build";
@@ -253,6 +261,15 @@ export type AgentFolderAccessAnswer = {
 export type AgentWorkspaceState = {
     paused: boolean;
     follow: boolean;
+    /**
+     * Set when the project is a Team project kept in step with its server: every edit is sent to the
+     * server and lands only when the server applies it. Absent for a personal project.
+     */
+    team?: {
+        state: "starting" | "syncing" | "online" | "offline";
+        /** False for a read-only role: every write is refused. */
+        mayEdit: boolean;
+    };
 };
 
 export function agentText(text: string, structured?: Record<string, unknown>): AgentCallResult {
@@ -261,6 +278,23 @@ export function agentText(text: string, structured?: Record<string, unknown>): A
 
 export function agentRefusal(code: AgentErrorCode, message: string, hint?: string): AgentCallResult {
     return { ok: false, error: { code, message, hint } };
+}
+
+/**
+ * A refusal as the model is told about it: one piece of text naming the code, the sentence and
+ * the hint.
+ *
+ * Shared so that every way a call can reach an agent says the same thing in the same words. A
+ * client that finds `structuredContent` may show the model that alone, so nothing here is data
+ * about the answer: the text carries all of it.
+ */
+export function agentRefusalText(error: AgentError): string {
+    return `${error.code}: ${error.message}${error.hint ? `\nHint: ${error.hint}` : ""}`;
+}
+
+/** The one content piece a refusal is answered with. */
+export function agentRefusalContent(result: Extract<AgentCallResult, { ok: false }>): AgentContent[] {
+    return [{ type: "text", text: agentRefusalText(result.error) }];
 }
 
 /** MCP protocol revision this server speaks. Older clients that ask for 2025-03-26 are answered in it too. */

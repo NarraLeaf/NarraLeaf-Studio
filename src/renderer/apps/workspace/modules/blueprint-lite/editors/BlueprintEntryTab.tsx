@@ -13,7 +13,7 @@ import { useIsDetachedHost } from "@/lib/components/layout";
 import { EditorComponentProps } from "../../types";
 import { useWorkspace } from "../../../context";
 import { Services } from "@/lib/workspace/services/services";
-import { useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
+import { useCanvasDeleteKeys, useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
 import { isDeferredWriteAllowed, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useRegistry } from "@/apps/workspace/registry";
 import type { EditorLayout } from "@/apps/workspace/registry/types";
@@ -91,12 +91,6 @@ import {
 } from "@/lib/workspace/services/ui-editor/blueprint/graphEditing";
 import { buildBlueprintGraphContext } from "@/lib/ui-editor/behavior-graph/nodeEditorCatalog";
 import { useBlueprintDocumentRevision } from "../hooks/useBlueprintDocumentRevision";
-import {
-    BlueprintGraphAddressProvider,
-    UINodeClaimsProvider,
-    useUINodeClaimHold,
-} from "../blueprintLiveSession";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
 import {
     normalizeBlueprintMinimapPreference,
     type BlueprintMinimapPreference,
@@ -180,6 +174,7 @@ import {
 } from "@/lib/workspace/services/ui-editor/blueprint/fnCatalog";
 import { readBlueprintElementRefParams } from "@/lib/ui-editor/blueprint-nodes/built-in/elementRefUtils";
 import { UISurfaceEditorTab } from "@/apps/workspace/modules/ui-editor/editors/UISurfaceEditorTab";
+import { showUiSurfaceEditorTab } from "@/apps/workspace/modules/ui-editor/openUiSurfaceEditorTab";
 import { FileCode2, PanelsTopLeft, SquareArrowOutUpRight } from "lucide-react";
 import {
     clearElementBindingCompletion,
@@ -210,17 +205,23 @@ import {
 import {
     graphClipboardSourceStamp,
     importForeignGraphAssets,
+    isGraphPasteRefusal,
     publishGraphClipboard,
+    publishGraphText,
     readGraphClipboardEnvironment,
     reportForeignGraphPaste,
+    reportGraphTextPaste,
+    reportRefusedGraphTextPaste,
     resolveGraphPasteSource,
     type ForeignGraphPasteReport,
 } from "@/lib/workspace/services/ui-editor/blueprint/graphClipboardBridge";
+import { printBlueprintGraphText } from "@/lib/workspace/services/ui-editor/blueprint/graphTextCopy";
+import { readBlueprintTextPaste } from "@/lib/workspace/services/ui-editor/blueprint/graphTextPaste";
 import {
     BLUEPRINT_FRAME_TARGET_SURFACE_OPTIONS_SOURCE,
     listBlueprintSetFramePageTargetOptions,
 } from "@/lib/ui-editor/blueprint-nodes/frameTargetSurfaceOptions";
-import { interfaceDocumentFreezeScope, useLiveUndoOverride } from "../../ui-editor/uiLiveSession";
+import { interfaceDocumentFreezeScope } from "../../ui-editor/uiFreezeScope";
 
 function getActiveIr(bp: Blueprint, view: BlueprintEditorGraphView | null): BlueprintGraphIr | null {
     if (!view) {
@@ -588,7 +589,7 @@ export function BlueprintEntryTab(props: EditorComponentProps<BlueprintEntryTabP
     return <BlueprintEntryTabInner key={props.payload.blueprintId} {...props} />;
 }
 
-function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<BlueprintEntryTabPayload | undefined>) {
+function BlueprintEntryTabInner({ tabId, payload, active }: EditorComponentProps<BlueprintEntryTabPayload | undefined>) {
     const { t, locale } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab } = useRegistry();
@@ -599,11 +600,6 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     // The canvas and its cards carry their own clamp (`BlueprintFlowCanvas`, `BlueprintFlowNode`);
     // what is left in this file is the keyboard, the empty state and one on-open normalisation.
     const freeze = useFreezeGuard(interfaceDocumentFreezeScope());
-    const undoOverride = useLiveUndoOverride();
-    const live = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
 
     if (!isInitialized || !context || !payload?.blueprintId) {
         return (
@@ -816,25 +812,6 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     );
 
     const editor = useBlueprintEditorState(payload, { eventIds, functionIds });
-    /**
-     * Which graph the canvas is drawing, for the cards to resolve their own claims against.
-     *
-     * Node ids are not unique across the document - the seeded entry nodes use fixed ids, and
-     * `global.appBoot` is in every project - so a card asking "is anybody in me" has to name the
-     * blueprint and the graph as well as itself.
-     */
-    const graphAddress = useMemo(
-        () => (editor.graphView ? { blueprintId: payload.blueprintId, graphId: editor.graphView.graphId } : null),
-        [editor.graphView, payload.blueprintId],
-    );
-    // One node, the first of a selection: a rubber-band over forty cards is a gesture about their
-    // arrangement rather than about anything written in them. Silent outside a session.
-    useUINodeClaimHold({
-        service: live,
-        blueprintId: graphAddress?.blueprintId ?? null,
-        graphId: graphAddress?.graphId ?? null,
-        nodeId: editor.selectedNodeIds.length === 1 ? editor.selectedNodeIds[0] : null,
-    });
     const assetNameGaps = useAssetNameGaps(context);
     const diagnostics = useBlueprintDiagnostics(doc, payload.blueprintId, revision + registryRevision + nodeCatalogRevision, {
         assetNameGaps,
@@ -970,9 +947,9 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
      * fragment to another project's window.
      */
     const fillGraphClipboard = useCallback(
-        (activeIr: BlueprintGraphIr): BlueprintGraphClipboardPayload | null => {
+        (activeIr: BlueprintGraphIr, nodeIds: readonly string[] = editor.selectedNodeIds): BlueprintGraphClipboardPayload | null => {
             const environment = readGraphClipboard();
-            const clipboard = buildBlueprintGraphClipboardPayload(activeIr, editor.selectedNodeIds, {
+            const clipboard = buildBlueprintGraphClipboardPayload(activeIr, nodeIds, {
                 copyId: uuid.generate(),
                 ...(environment ? { source: graphClipboardSourceStamp(environment) } : {}),
             });
@@ -998,7 +975,36 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
         }
     }, [fillGraphClipboard]);
 
-    const cutSelectedGraphNodes = useCallback(() => {
+    /**
+     * Put `nodeIds` on the clipboard as blueprint text, the format a paste here reads back.
+     *
+     * Only the platform clipboard is written. The in-window copy is left as it was: a paste reads
+     * the text ahead of it, and a Ctrl+C after this replaces both the usual way.
+     */
+    const copyGraphNodesAsText = useCallback(
+        (nodeIds: readonly string[]) => {
+            const activeIr = activeIrRef.current;
+            const copied = activeIr ? buildBlueprintGraphClipboardPayload(activeIr, nodeIds) : null;
+            if (!copied) {
+                return;
+            }
+            const blueprint = localBp.getBlueprintDocument().blueprints[payload.blueprintId];
+            const text = printBlueprintGraphText(copied, blueprint?.members?.variables);
+            if (text) {
+                void publishGraphText(uiService, text, copied.nodeIds.length);
+            }
+        },
+        [localBp, payload.blueprintId, uiService],
+    );
+
+    const copySelectedGraphNodesAsText = useCallback(() => {
+        if (isTypingInField()) {
+            return;
+        }
+        copyGraphNodesAsText(editor.selectedNodeIds);
+    }, [copyGraphNodesAsText, editor.selectedNodeIds]);
+
+    const cutSelectedGraphNodes = useCallback((nodeIds?: readonly string[]) => {
         if (isTypingInField()) {
             return;
         }
@@ -1006,7 +1012,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
         if (!activeIr) {
             return;
         }
-        const clipboard = fillGraphClipboard(activeIr);
+        const clipboard = fillGraphClipboard(activeIr, nodeIds);
         if (!clipboard) {
             return;
         }
@@ -1026,16 +1032,70 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
      * are refused at the file-system boundary, and are gone again at the thaw. The graph is read
      * from the ref rather than captured, so the paste lands on what the editor holds now.
      */
+    /**
+     * Copies of the selection beside it, without going through either clipboard - Ctrl+D leaves what
+     * the author copied where it was. One commit, so one undo step, and the copies are selected.
+     */
+    const duplicateSelectedGraphNodes = useCallback((nodeIds?: readonly string[]) => {
+        if (isTypingInField()) {
+            return;
+        }
+        const activeIr = activeIrRef.current;
+        const ids = nodeIds ?? editor.selectedNodeIds;
+        if (!activeIr || ids.length === 0) {
+            return;
+        }
+        const copied = buildBlueprintGraphClipboardPayload(activeIr, ids, { copyId: uuid.generate() });
+        if (!copied) {
+            return;
+        }
+        const pasted = pasteBlueprintGraphClipboardPayload({
+            ir: activeIr,
+            payload: copied,
+            generateId: () => uuid.generate(),
+            targetBlueprintId: payload.blueprintId,
+        });
+        if (!pasted) {
+            return;
+        }
+        commitIr(pasted.ir);
+        editor.setSelectedNodeIds(pasted.newNodeIds);
+    }, [commitIr, editor, payload.blueprintId, uuid]);
+
     const pasteGraphNodes = useCallback(() => {
         if (isTypingInField()) {
             return;
         }
         void (async () => {
             const environment = readGraphClipboard();
-            const source = await resolveGraphPasteSource(environment);
-            if (!source || environment?.isFrozen()) {
+            // Blueprint text on the clipboard is compiled for this graph as it is when the author
+            // pastes: the owner decides which nodes may go here, the open graph which kind it is.
+            const readText = (text: string) => {
+                const blueprint = localBp.getBlueprintDocument().blueprints[payload.blueprintId];
+                const elements = blueprintDocumentService.getDocument();
+                const graphView = editor.graphView;
+                if (!blueprint || !graphView) {
+                    return { kind: "none" as const };
+                }
+                const elementId = anchorElementId(blueprint.owner) !== null ? payload.elementId : undefined;
+                return readBlueprintTextPaste(text, {
+                    owner: blueprint.owner,
+                    graphKind: graphView.kind === "function" ? "function" : "event",
+                    variables: blueprint.members?.variables,
+                    widgetElementType: elementId ? elements.elements[elementId]?.type : undefined,
+                    uiElements: elements.elements,
+                    uiStructs: elements.structs,
+                });
+            };
+            const resolved = await resolveGraphPasteSource(environment, readText);
+            if (!resolved || environment?.isFrozen()) {
                 return;
             }
+            if (isGraphPasteRefusal(resolved)) {
+                reportRefusedGraphTextPaste(resolved);
+                return;
+            }
+            const source = resolved;
             let imported: ForeignGraphPasteReport = { imported: 0, frozen: false };
             if (source.foreign) {
                 imported = await importForeignGraphAssets(source);
@@ -1060,9 +1120,11 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
             editor.setSelectedNodeIds(pasted.newNodeIds);
             if (source.foreign) {
                 reportForeignGraphPaste(source, imported);
+            } else if (source.text) {
+                reportGraphTextPaste(source, pasted.newNodeIds.length);
             }
         })();
-    }, [commitIr, editor, readGraphClipboard, uuid, payload.blueprintId]);
+    }, [blueprintDocumentService, commitIr, editor, localBp, readGraphClipboard, uuid, payload.blueprintId, payload.elementId]);
 
     // A keystroke has no button to grey out, so `freeze.run` is how these are refused: undo, redo,
     // cut and paste all rewrite the graph, and on a frozen project they moved nodes about on screen
@@ -1079,13 +1141,6 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                     if (isTypingInField()) {
                         return;
                     }
-                    if (undoOverride) {
-                        // A live session owns undo. This editor's own stack holds whole-blueprint
-                        // snapshots of a document only this author ever had, so restoring one would
-                        // delete every node anybody else has added since. See `useLiveUndoOverride`.
-                        undoOverride.undo();
-                        return;
-                    }
                     localBp.undoBlueprint(payload.blueprintId);
                 }),
             },
@@ -1094,10 +1149,6 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                 key: "mod+shift+z",
                 handler: freeze.run(() => {
                     if (isTypingInField()) {
-                        return;
-                    }
-                    if (undoOverride) {
-                        undoOverride.redo();
                         return;
                     }
                     localBp.redoBlueprint(payload.blueprintId);
@@ -1109,24 +1160,59 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                 handler: copySelectedGraphNodes,
             },
             {
+                id: "copy-as-text",
+                key: "mod+shift+c",
+                handler: copySelectedGraphNodesAsText,
+            },
+            {
                 id: "cut",
                 key: "mod+x",
-                handler: freeze.run(cutSelectedGraphNodes),
+                handler: freeze.run(() => cutSelectedGraphNodes()),
             },
             {
                 id: "paste",
                 key: "mod+v",
                 handler: freeze.run(pasteGraphNodes),
             },
+            {
+                id: "duplicate",
+                key: "mod+d",
+                handler: freeze.run(() => duplicateSelectedGraphNodes()),
+            },
+            {
+                id: "select-all",
+                key: "mod+a",
+                handler: () => {
+                    if (isTypingInField()) {
+                        return;
+                    }
+                    const ids = Object.keys(activeIrRef.current?.nodes ?? {});
+                    if (ids.length > 0) {
+                        editor.setSelectedNodeIds(ids);
+                    }
+                },
+            },
+            {
+                id: "deselect",
+                key: "escape",
+                handler: () => {
+                    if (isTypingInField() || editor.selectedNodeIds.length === 0) {
+                        return;
+                    }
+                    editor.setSelectedNodeIds([]);
+                },
+            },
         ],
         [
+            duplicateSelectedGraphNodes,
+            editor,
             copySelectedGraphNodes,
+            copySelectedGraphNodesAsText,
             cutSelectedGraphNodes,
             freeze,
             localBp,
             pasteGraphNodes,
             payload.blueprintId,
-            undoOverride,
         ],
     );
 
@@ -1403,7 +1489,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
             const tabPayload = isComponentDefinitionGraph && payload.componentId
                 ? { componentId: payload.componentId }
                 : { surfaceId: surface.id };
-            openEditorTab({
+            showUiSurfaceEditorTab({
                 id: isComponentDefinitionGraph && payload.componentId ? getComponentTabId(payload.componentId) : getSurfaceTabId(surface.id),
                 title: surface.name,
                 icon: <PanelsTopLeft className="w-4 h-4" />,
@@ -1411,7 +1497,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                 payload: tabPayload,
                 closable: true,
                 modified: false,
-            });
+            }, openEditorTab);
         },
         [
             blueprintDocumentService,
@@ -2397,6 +2483,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     }, [freeze.frozen, historyService, localBp, payload.blueprintId]);
 
     const [memberPanelFocusContained, setMemberPanelFocusContained] = useState(false);
+    const deleteKeys = useCanvasDeleteKeys(tabId);
 
     useEffect(() => {
         setMemberPanelState(
@@ -2477,7 +2564,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
 
     const canvas =
         activeScriptLayer ? (
-            <ScriptSourceView scriptRef={activeScriptLayer.scriptRef} />
+            <ScriptSourceView scriptRef={activeScriptLayer.scriptRef} active={active} />
         ) : editor.graphView && ir ? (
             <BlueprintBreakpointScope
                 projectPath={context.project.getConfig().projectPath}
@@ -2512,7 +2599,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                         dragConnectCreate={dragConnectCreate}
                         onAddNodeAtFlowPositionAndConnect={onAddGraphNodeAtFlowPositionAndConnect}
                         paletteContext={paletteContext}
-                        deleteKeyCode={memberPanelFocusContained ? null : undefined}
+                        deleteKeyCode={memberPanelFocusContained ? null : deleteKeys}
                         dynamicSelectOptions={dynamicSelectOptions}
                         dynamicSelectOptionsByNodeId={dynamicSelectOptionsByNodeId}
                         diagnostics={diagnostics}
@@ -2526,6 +2613,17 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                         currentBlueprintId={payload.blueprintId}
                         resolveCallableFnSignature={resolveCallableFnSignature}
                         onCreateGroupFrame={onCreateGroupFrame}
+                        onCopyNodesAsText={copyGraphNodesAsText}
+                        onNodeMenuCommand={(command, nodeIds) => {
+                            const activeIr = activeIrRef.current;
+                            if (command === "copy") {
+                                if (activeIr) fillGraphClipboard(activeIr, nodeIds);
+                            } else if (command === "cut") {
+                                freeze.run(() => cutSelectedGraphNodes(nodeIds))();
+                            } else {
+                                freeze.run(() => duplicateSelectedGraphNodes(nodeIds))();
+                            }
+                        }}
                         structTypeContext={structTypeContext}
                     />
                 </div>
@@ -2549,10 +2647,12 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
         );
 
     return (
-        <UINodeClaimsProvider>
-        <BlueprintGraphAddressProvider value={graphAddress}>
         <div
             className="h-full min-h-0"
+            data-tour="blueprint-editor"
+            data-blueprint-id={payload.blueprintId}
+            data-blueprint-event-id={editor.graphView?.kind === "event" ? editor.graphView.graphId : ""}
+            data-blueprint-owner-kind={payload.ownerKind}
             onMouseDownCapture={focusBlueprintEditor}
             onFocusCapture={focusBlueprintEditor}
         >
@@ -2604,7 +2704,5 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                 addDisabledReason={freeze.frozen ? freeze.reason : undefined}
             />
         </div>
-        </BlueprintGraphAddressProvider>
-        </UINodeClaimsProvider>
     );
 }
