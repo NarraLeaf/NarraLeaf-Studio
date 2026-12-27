@@ -102,7 +102,7 @@ export const build = {
     },
     content: {
         protection: "資產保護",
-        protectionOn: "打包後的遊戲會加密資產",
+        protectionOn: "桌面端建置會加密資產",
         protectionOff: "資產以明文隨包發佈",
         plugins: "隨包外掛",
         pluginsNone: "沒有外掛會隨遊戲發佈",
@@ -310,6 +310,7 @@ export const build = {
         "sidecar-target-missing": "{plugin} 沒有為 {platform} 提供 {sidecar} 程式，它所支撐的功能在這份產物裡不會生效",
         "sidecar-crossbuild-exec-bit": "{plugin} 的 {sidecar} 程式進入 {platform} 產物後將無法執行；請在 {targetPlatform} 機器上建置該目標",
         "web-unprotected": "資產保護對 Web 匯出不生效，其檔案以明文發佈",
+        "player-unprotected": "資產保護對 Player 遊戲包不生效",
         "mobile-unprotected": "資產保護對 Android 與 iOS 包不生效",
         "distribution-key-missing": "尚未建立分發金鑰；本次建置產出的遊戲以後不接受修補程式",
         "progress-carry-unsupported": "{blueprints} 會在版本之間繼承進度，而 {platform} 建置不支援；兩個節點都會走失敗分支",

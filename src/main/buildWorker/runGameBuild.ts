@@ -13,6 +13,7 @@ import {
     type GameBuildFormat,
 } from "@shared/types/gameBuild";
 import { writeArtifactDigests } from "./artifactDigests";
+import { electronDistFromReleases } from "./electronRelease";
 import { tidyElectronStage } from "./electronRuntimeFiles";
 import {
     describeMacSigning,
@@ -70,13 +71,21 @@ const BUILDER_ARCHS: Record<GameBuildArch, Arch> = {
     universal: Arch.universal,
 };
 
-/** The electron-builder configuration for one desktop target. Exported for its own test. */
+/**
+ * The electron-builder configuration for one desktop target. Exported for its own test.
+ *
+ * `releaseArchive` is the verified Electron release for a target the host's own Electron cannot
+ * serve, in the form `electronDistFromReleases` gives it. The configuration always names the
+ * runtime - the host's installation or that archive - and never carries `electronDownload`.
+ */
 export function builderConfiguration(
     config: GameBuildWorkerConfig,
     target: GameBuildWorkerTarget,
     log: GameBuildLogger,
+    releaseArchive?: string,
 ): Configuration {
     const extraFiles = extraFilesFor(config, target.platform);
+    const electronDist = target.electronDist || releaseArchive;
     return {
         // Each platform's options are gated on the target's own platform, not
         // just on the block being present: a stray block would otherwise put a
@@ -92,10 +101,11 @@ export function builderConfiguration(
         appId: config.appId,
         productName: config.productName,
         electronVersion: config.electronVersion,
-        ...(target.electronDist ? { electronDist: target.electronDist } : {}),
+        ...(electronDist ? { electronDist } : {}),
         // Runs once the Electron runtime is unpacked and before anything of the game's joins it,
         // whichever way the runtime arrived. A copied installation carries whatever its machine
         // left in it and a macOS one would lose its licences; see electronRuntimeFiles.ts.
+        // `sourceDist` is that installation only: an extracted archive has its licences with it.
         afterExtract: async context => {
             const { removedLitter } = await tidyElectronStage({
                 appOutDir: context.appOutDir,
@@ -124,9 +134,6 @@ export function builderConfiguration(
         // What "maximum" chooses for a disk image, said explicitly: the compression level
         // set by withArchiveCompressionLevel would otherwise switch a dmg from bzip2 to zlib.
         ...(target.platform === "macos" ? { dmg: { format: "UDBZ" as const } } : {}),
-        ...(config.electronMirror
-            ? { electronDownload: { mirror: config.electronMirror } }
-            : {}),
         directories: {
             output: config.outputDir,
         },
@@ -373,7 +380,22 @@ async function packageDesktopTargets(config: GameBuildWorkerConfig, log: GameBui
         // what goes into the zip once it has signed what it signs.
         const zipsItself = studioWritesZip(target);
         const builderFormats = zipsItself ? target.formats.filter(format => format !== "zip") : target.formats;
-        const configuration = builderConfiguration(runConfig, target, log);
+        // electron-builder is always told where the runtime is: the host's own installation for a
+        // target it serves, and for any other the release archive, fetched and verified here.
+        const releaseArchive = target.electronDist
+            ? undefined
+            : await electronDistFromReleases({
+                version: runConfig.electronVersion,
+                platform: target.platform,
+                arch: target.arch,
+                ...(runConfig.electronMirror ? { mirror: runConfig.electronMirror } : {}),
+                log,
+            });
+        const configuration = builderConfiguration(runConfig, target, log, releaseArchive);
+        // electron-builder downloads a runtime itself when it is given none; it is always given one.
+        if (typeof configuration.electronDist !== "string" || configuration.electronDist.length === 0) {
+            throw new Error(`No Electron runtime was resolved for the ${target.platform} ${target.arch} package.`);
+        }
         // A holder rather than a plain local: it is set inside the hook, which the compiler cannot follow.
         const laidOut: { appOutDir: string | null; app: string | null } = { appOutDir: null, app: null };
         const ownAfterPack = configuration.afterPack;

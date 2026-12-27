@@ -113,7 +113,7 @@ export const build = {
     },
     content: {
         protection: "资产保护",
-        protectionOn: "打包后的游戏会加密资产",
+        protectionOn: "桌面端构建会加密资产",
         protectionOff: "资产以明文随包发布",
         plugins: "随包插件",
         pluginsNone: "没有插件会随游戏发布",
@@ -349,6 +349,7 @@ export const build = {
             "{plugin} 的 {sidecar} 程序进入 {platform} 产物后将无法运行；"
             + "请在 {targetPlatform} 机器上构建该目标",
         "web-unprotected": "资产保护对 Web 导出不生效，其文件以明文发布",
+        "player-unprotected": "资产保护对 Player 游戏包不生效",
         "mobile-unprotected": "资产保护对 Android 与 iOS 包不生效",
         // 旁边有「创建」按钮，所以句子只说后果，补救交给按钮。
         "distribution-key-missing": "尚未创建分发密钥；本次构建产出的游戏以后不接受补丁",

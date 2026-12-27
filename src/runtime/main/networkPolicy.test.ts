@@ -65,7 +65,7 @@ describe("isNetworkBlockedUrl", () => {
 /**
  * The entry document's `<head>`, verbatim from `runtimeHtml()` in
  * project/build/build-runtime.js. The import map is the whole reason the policy carries a nonce:
- * without one it is an inline script under `script-src 'self' nlgame:`, the browser refuses it, and
+ * without one it is an inline script under a `script-src` that names no inline source, the browser refuses it, and
  * every plugin runtime entry then dies on `Failed to resolve module specifier
  * "narraleaf-studio/runtime"` while the game around it runs normally.
  */
@@ -118,7 +118,27 @@ describe("injectRuntimeCsp", () => {
             const scriptSrc = buildRuntimeCsp(allowHttp, undefined, "abc123")
                 .split("; ")
                 .find(directive => directive.startsWith("script-src "));
-            expect(scriptSrc).toBe("script-src 'self' nlgame: 'nonce-abc123'");
+            expect(scriptSrc).toBe("script-src 'self' nlgame://runtime nlgame://plugin-api 'nonce-abc123'");
+        }
+    });
+
+    /*
+     * The scheme has a host that answers assets, and an asset is bytes somebody else may have
+     * supplied. A scheme-wide source made every one of them a place the page could load code from.
+     */
+    it("takes code from the hosts that serve code, and from nowhere else on the scheme", () => {
+        for (const allowHttp of [false, true]) {
+            const directives = buildRuntimeCsp(allowHttp, undefined, "abc123").split("; ");
+            for (const name of ["script-src", "worker-src"]) {
+                const sources = directives.find(directive => directive.startsWith(`${name} `))!.split(" ").slice(1);
+                expect(sources, name).not.toContain("nlgame:");
+                expect(sources, name).toContain("nlgame://runtime");
+                expect(sources.some(source => /^(https?|wss?):/.test(source)), name).toBe(false);
+            }
+            // Everything that is not code still reaches the asset host.
+            for (const name of ["img-src", "media-src", "font-src", "connect-src"]) {
+                expect(directives.find(directive => directive.startsWith(`${name} `)), name).toContain(" nlgame: ");
+            }
         }
     });
 

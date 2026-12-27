@@ -4,6 +4,7 @@ import { GameBuildErrorCode } from "@shared/types/gameBuild";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import { readBuildPayloadInWorker } from "../../build/readBuildPayloadInWorker";
+import { refuseDistrustedWindow } from "../../../utils/projectTrustGate";
 import { requireWindowProject } from "../../../utils/windowProject";
 import { dialogTranslator, showOpenDialog, showSaveDialog } from "../fileDialog";
 import { AppWindow } from "../appWindow";
@@ -268,6 +269,13 @@ export class GameBuildSelectPatchBaselineHandler extends IPCHandler<IPCEventType
  * Read in the compile worker, which has exited by the time this answers: the folder is usually the
  * one the author builds into next, and a build read in this process would stay held - and that
  * folder unbuildable - until Studio exited.
+ *
+ * Asked of the trust ledger first, like the export it is the first step of. A grant says this window
+ * may read the folder, and a project's window is granted the project's folder whole - so a build
+ * kept inside a project is readable whoever the project came from, and the dialog reads the folder
+ * a project names as soon as it opens. Reading one that is sealed loads the reader the folder
+ * carries, which is running what the project supplied; a project Studio does not run does not get
+ * that by having a build of its own beside it.
  */
 export class GameBuildReadPatchBaselineHandler extends IPCHandler<IPCEventType.gameBuildReadPatchBaseline> {
     readonly name = IPCEventType.gameBuildReadPatchBaseline;
@@ -278,6 +286,10 @@ export class GameBuildReadPatchBaselineHandler extends IPCHandler<IPCEventType.g
         { path: target }: IPCEvents[IPCEventType.gameBuildReadPatchBaseline]["data"],
     ): Promise<RequestStatus<IPCEvents[IPCEventType.gameBuildReadPatchBaseline]["response"]>> {
         return this.tryUse(async () => {
+            const distrusted = refuseDistrustedWindow(window, "patch export");
+            if (distrusted) {
+                throw new Error(distrusted);
+            }
             const { pack } = await readBuildPayloadInWorker(
                 window.getApp(),
                 await readableBaselineDir(window, target),

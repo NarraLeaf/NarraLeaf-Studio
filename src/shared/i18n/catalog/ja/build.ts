@@ -113,7 +113,7 @@ export const build = {
     },
     content: {
         protection: "アセットの保護",
-        protectionOn: "パッケージしたゲームの中で、アセットは暗号化される",
+        protectionOn: "デスクトップ向けのビルドで、アセットは暗号化される",
         protectionOff: "アセットは暗号化せずに配布される",
         plugins: "同梱するプラグイン",
         pluginsNone: "このゲームに同梱されるプラグインはない",
@@ -366,6 +366,7 @@ export const build = {
             "{plugin} の {sidecar} プログラムは、実行できない状態のまま {platform} の成果物に入る。"
             + "{targetPlatform} 向けのビルドは {targetPlatform} の端末で行う",
         "web-unprotected": "Web 書き出しにアセットの保護は効かない。そのファイル群は保護されずに配布される",
+        "player-unprotected": "Player ゲームパッケージにアセットの保護は効かない",
         "mobile-unprotected": "Android と iOS のパッケージにアセットの保護は効かない",
         // 横に「作成」ボタンがあるので、文は結果だけを述べ、対処はボタンに任せる。
         "distribution-key-missing": "配布キーが未作成。このビルドで作られるゲームは今後パッチを受け入れない",

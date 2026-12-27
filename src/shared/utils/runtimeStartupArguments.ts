@@ -464,7 +464,17 @@ export type DebuggableBuildFacts = {
  * this does not produce a protected build with a debugger; it produces a build with no content.
  */
 export function honoursDebuggableMarker(build: DebuggableBuildFacts): boolean {
-    return build.marker && !(build.sealed && build.packaged);
+    return build.marker && !isShippedSealedBuild(build);
+}
+
+/**
+ * Whether this is the shipped form of a protected build: sealed content in a packaged application.
+ *
+ * The one form in which nothing the loose app manifest says about the kind of build is acted on.
+ * Every question answered before the pack is open asks it here, so they all draw the same line.
+ */
+export function isShippedSealedBuild(build: Pick<DebuggableBuildFacts, "sealed" | "packaged">): boolean {
+    return build.sealed && build.packaged;
 }
 
 /** Whether this command line asked for a debugger. */

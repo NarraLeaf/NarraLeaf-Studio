@@ -132,15 +132,23 @@ export function buildRuntimeCsp(
         : sources === null
             ? " http: https: ws: wss:"
             : sources.length > 0 ? ` ${sources.join(" ")}` : "";
+    /*
+     * Code comes from two hosts and is named by them, not by the scheme. The scheme also has a host
+     * that answers the game's assets, and an asset is data: bytes a patch may replace, typed by what
+     * they look like. Under a scheme-wide source any of them was a script the page could be pointed
+     * at, so the list of places code may come from was every file in the game.
+     */
+    const runtimeHost = `${scheme}//runtime`;
+    const pluginApiHost = `${scheme}//plugin-api`;
     return [
         `default-src 'self' ${scheme} data: blob:${remote}`,
-        `script-src 'self' ${scheme} 'nonce-${nonce}'`,
+        `script-src 'self' ${runtimeHost} ${pluginApiHost} 'nonce-${nonce}'`,
         `style-src 'self' ${scheme} 'unsafe-inline'`,
         `img-src 'self' ${scheme} data: blob:${remote}`,
         `media-src 'self' ${scheme} data: blob:${remote}`,
         `font-src 'self' ${scheme} data: blob:${remote}`,
         `connect-src 'self' ${scheme} data: blob:${remote}`,
-        `worker-src 'self' ${scheme} blob:`,
+        `worker-src 'self' ${runtimeHost} blob:`,
         "object-src 'none'",
         `base-uri 'self' ${scheme}`,
         "form-action 'none'",
