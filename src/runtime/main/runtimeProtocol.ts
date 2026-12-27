@@ -74,10 +74,39 @@ export async function resolveModelBundleKey(
     return entryDir ? `${id}/${entryDir}/${assetId.slice(slash + 1)}` : null;
 }
 
+/**
+ * Media types under which a browser runs what it is given, or lays it out as a page.
+ *
+ * Every JavaScript spelling the platform still honours, and the two document types. SVG is absent
+ * on purpose: it is an image wherever the game uses one, and an image element does not run it.
+ */
+const ACTIVE_MEDIA_TYPE = /^(?:(?:text|application)\/(?:x-)?(?:java|ecma|j|live)script[\d.]*|text\/html|application\/xhtml\+xml)$/;
+
+/**
+ * What the asset host says about an answer: its type, and that the type is the whole story.
+ *
+ * An asset is data. Its bytes are whatever the project imported, or whatever a patch put in their
+ * place, and its type is read off those bytes or off its name - so neither is something the host
+ * can vouch for as code. Two statements keep the page from treating it as code anyway: a type that
+ * would run is answered as plain bytes, and the browser is told not to work out a better type by
+ * looking. Everything the game does with an asset - draw it, play it, set text in it, fetch and
+ * parse it - reads the bytes and is unaffected by either.
+ */
+export function assetHostHeaders(contentType: string): Record<string, string> {
+    const essence = contentType.split(";")[0].trim().toLowerCase();
+    return {
+        "Content-Type": ACTIVE_MEDIA_TYPE.test(essence) ? "application/octet-stream" : contentType,
+        "X-Content-Type-Options": "nosniff",
+    };
+}
+
 export function resolveRuntimeStaticPath(appDir: string, requestPath: string): string {
     const cleanPath = requestPath === "/" || requestPath === "" ? "index.html" : requestPath;
     return resolveInsideRoot(appDir, cleanPath);
 }
+
+/** The page itself, as the store and the app directory name it. */
+const RUNTIME_ENTRY_DOCUMENT = "index.html";
 
 /**
  * The entry name a `<scheme>://runtime/<path>` request may be answered with, or null when the path
@@ -92,6 +121,10 @@ export function resolveRuntimeStaticPath(appDir: string, requestPath: string): s
  * Normalised first and judged after, so a prefix cannot be borrowed to climb out of it:
  * `plugins/../assets.bin` is judged as `assets.bin`. A path that climbs above the root names
  * nothing either.
+ *
+ * The entry document is not answered from here under any spelling. It has one address, and the
+ * caller serves it there with the page's policy written into it; a second path that reached the
+ * same file through this list would be the same document without one.
  */
 export function resolveRuntimeHostFile(pathname: string): string | null {
     const raw = gameRuntimeBundleRuntimeEntry(pathname);
@@ -100,6 +133,9 @@ export function resolveRuntimeHostFile(pathname: string): string | null {
     }
     const name = path.posix.normalize(raw);
     if (name === ".." || name.startsWith("../") || name.startsWith("/")) {
+        return null;
+    }
+    if (name === RUNTIME_ENTRY_DOCUMENT) {
         return null;
     }
     if (isSealedShellFile(name)) {

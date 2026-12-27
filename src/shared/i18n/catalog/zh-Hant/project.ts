@@ -408,7 +408,7 @@ export const project = {
         },
         encryptAssetsTitle: "加密資產",
         encryptAssetsDescription: "在桌面端的打包及預覽建置中加密資產、外掛程式碼與劇本資料，不影響開發模式",
-        encryptAssetsWebHint: "Web、Android 與 iOS 建置始終不加密資產",
+        encryptAssetsWebHint: "Web、Player、Android 與 iOS 建置始終不加密資產",
         signingDescription: "為每個平台指定簽章憑證。憑證與密碼僅儲存在本機，專案中僅記錄所選憑證",
         imageModeTitle: "圖像壓縮方式",
         imageWebpQualityTitle: "WebP 品質",

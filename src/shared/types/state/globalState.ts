@@ -382,10 +382,10 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "dashboard.openOnWorkspaceOpen": boolean;
     /**
-     * Base URL electron-builder downloads the Electron dist from during a game build;
-     * "" = official source. A *source*, not a rewrite: electron-builder composes
-     * `<mirror><version>/<file>` onto it, so it cannot be expressed as a prefix
-     * substitution (see `network.downloadRewrites`).
+     * Base URL a game build downloads the Electron dist from; "" = official source. A
+     * *source*, not a rewrite: the build composes `<mirror>v<version>/<file>` onto it
+     * (`planElectronRelease`), so it cannot be expressed as a prefix substitution (see
+     * `network.downloadRewrites`). Must be https.
      */
     "build.electronMirror": string;
     /**

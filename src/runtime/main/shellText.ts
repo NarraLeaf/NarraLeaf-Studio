@@ -45,8 +45,9 @@ interface ShellStrings {
     /** `{files}` - the patch or DLC files the game left unapplied, by name. */
     contentNotApplied: string;
     /**
-     * The game's page loaded and none of its scripts ran: a file of the game missing or damaged. Said
-     * by this process because the page, which draws every other failure, is the part that did not run.
+     * A file of the game is missing or damaged, so it did not start: its page loaded and none of its
+     * scripts ran, or - in a shipped game - its content would not open. Said by this process because
+     * the page, which draws every other failure, is the part that did not run.
      */
     pageDidNotStart: string;
     /**

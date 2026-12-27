@@ -1532,9 +1532,10 @@ export const AppSettings: AppSettingDefinition[] = [
         availability: customStoreSourceAvailability,
     },
     {
-        // Read by the main-process GameBuildManager (readElectronMirror) and
-        // passed to electron-builder as electronDownload.mirror for cross-platform
-        // game builds. Empty = official Electron download source.
+        // Read by the main-process GameBuildManager (readElectronMirror) and handed to the
+        // packaging worker, which downloads Electron from it for cross-platform game builds
+        // (buildWorker/electronRelease.ts). Empty = official Electron download source. Only an
+        // https address is accepted; the build refuses any other when it starts.
         key: "build.electronMirror",
         category: "network",
         scope: SettingScope.Global,

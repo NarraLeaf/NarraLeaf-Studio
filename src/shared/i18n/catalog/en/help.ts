@@ -1500,7 +1500,7 @@ export const help = {
                 "With asset protection enabled, the images, audio, story text and plugin code inside a packaged "
                 + "game are encrypted. The player's saves are not. Dev Mode is unaffected.\n"
                 + "\n"
-                + "- Web, Android and iOS builds always ship without it.\n"
+                + "- Web, Player, Android and iOS builds always ship without it.\n"
                 + "- It prevents the files from being opened with ordinary tools. Reading them from the running "
                 + "game is still possible.\n"
                 + "- Whether the game may use the network is set by Network policy, in the same group of project "

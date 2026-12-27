@@ -117,7 +117,7 @@ export const build = {
     },
     content: {
         protection: "Asset protection",
-        protectionOn: "Assets are encrypted in the packaged game.",
+        protectionOn: "Assets are encrypted in desktop builds.",
         protectionOff: "Assets ship unencrypted.",
         plugins: "Bundled plugins",
         pluginsNone: "No plugins are bundled with this game.",
@@ -398,6 +398,7 @@ export const build = {
             "{plugin}'s {sidecar} program ships into the {platform} artifact unable to run. Build the "
             + "{targetPlatform} target on a {targetPlatform} machine.",
         "web-unprotected": "Asset protection does not apply to the web export; its files ship unprotected.",
+        "player-unprotected": "Asset protection does not apply to a NarraLeaf Player game.",
         "mobile-unprotected": "Asset protection does not apply to Android or iOS packages.",
         // Shown beside a Create button, so the sentence states the consequence and leaves the
         // remedy to the button.

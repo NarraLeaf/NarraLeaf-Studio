@@ -65,6 +65,26 @@ const SEMVER_PATTERN =
  */
 export const MIN_ICON_SIZE = MIN_ICON_SOURCE_EDGE;
 
+/**
+ * The findings for the targets asset protection does not reach, for a project that has it on.
+ *
+ * Desktop builds are the protected ones. The web export, a Player game package and the mobile
+ * packages carry the same site, so each is named when it is among the targets.
+ */
+export function unprotectedTargetCodes(platforms: readonly GameBuildPlatform[]): BuildPreflightCode[] {
+    const codes: BuildPreflightCode[] = [];
+    if (platforms.includes("web")) {
+        codes.push("web-unprotected");
+    }
+    if (platforms.includes("player")) {
+        codes.push("player-unprotected");
+    }
+    if (platforms.includes("android") || platforms.includes("ios")) {
+        codes.push("mobile-unprotected");
+    }
+    return codes;
+}
+
 export function isValidProjectVersion(version: string): boolean {
     return SEMVER_PATTERN.test(version);
 }

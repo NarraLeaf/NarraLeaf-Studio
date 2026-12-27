@@ -25,9 +25,21 @@ import {
     signingExpiryCode,
     signingPlatformForTarget,
     signingReachesNetwork,
+    unprotectedTargetCodes,
 } from "./preflight";
 
 const config = (app: unknown): ProjectConfigData => ({ app, metadata: {} } as ProjectConfigData);
+
+describe("unprotectedTargetCodes", () => {
+    it("names every target protection does not reach, and no desktop one", () => {
+        expect(unprotectedTargetCodes(["windows", "macos", "linux"])).toEqual([]);
+        expect(unprotectedTargetCodes(["windows", "web"])).toEqual(["web-unprotected"]);
+        expect(unprotectedTargetCodes(["player"])).toEqual(["player-unprotected"]);
+        expect(unprotectedTargetCodes(["ios"])).toEqual(["mobile-unprotected"]);
+        expect(unprotectedTargetCodes(["web", "player", "android", "ios", "windows"]))
+            .toEqual(["web-unprotected", "player-unprotected", "mobile-unprotected"]);
+    });
+});
 
 describe("readMobileOrientation", () => {
     it("reads each configured orientation", () => {

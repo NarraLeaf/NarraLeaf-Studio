@@ -3,10 +3,10 @@ import type { DownloadProgressEvent } from "@shared/types/downloadProgress";
 /**
  * Reads electron-builder's own output for the downloads it starts without telling anybody.
  *
- * A production build fetches things Studio never asked for by name: the Electron distribution for a
- * cross-platform target, the NSIS and AppImage tooling, the code-signing helpers, 7za. On a machine
- * that has none of them cached those are the longest minutes of the build, and until now they were
- * also the quietest - the packaging phase simply stopped for a while.
+ * A production build fetches things Studio never asked for by name: the NSIS and AppImage tooling,
+ * the code-signing helpers, 7za. On a machine that has none of them cached those are the longest
+ * minutes of the build, and until now they were also the quietest - the packaging phase simply
+ * stopped for a while.
  *
  * ## Why this is a parser and not a callback
  *
