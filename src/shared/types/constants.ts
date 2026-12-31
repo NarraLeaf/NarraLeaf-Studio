@@ -38,6 +38,15 @@ export enum UserDataNamespace {
      */
     PluginIcons = "plugin-icons",
     /**
+     * Avatars the main process read for Team accounts, one picture per account.
+     *
+     * Kept so a face already seen stays drawable while its server is away or the sign-in has
+     * lapsed: a server serves avatars only to a signed-in caller, so without this the account
+     * falls back to its monogram the moment the session is gone. Deleting it costs one
+     * re-download per account the next time its server answers.
+     */
+    TeamAvatars = "team-avatars",
+    /**
      * The machine's code-signing credential vault: sealed passwords and the key
      * material copied in at import. Machine-level, never inside a project - a
      * project is version controlled and would carry the keys with it.

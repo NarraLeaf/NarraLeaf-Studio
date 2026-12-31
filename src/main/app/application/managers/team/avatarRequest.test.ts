@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fetchAvatar, isAvatarPath, isCommentPicturePath, sniffAvatarType } from "./avatarRequest";
+import { avatarPathParts, fetchAvatar, isAvatarPath, isCommentPicturePath, sniffAvatarType } from "./avatarRequest";
 
 const HASH = "a".repeat(64);
 
@@ -33,6 +33,18 @@ describe("isCommentPicturePath", () => {
         expect(isCommentPicturePath(`/api/team/v1/projects/../attachments/${ID}`)).toBe(false);
         expect(isCommentPicturePath(`/api/team/v1/projects/p/attachments/${ID}/x`)).toBe(false);
         expect(isCommentPicturePath(`/api/team/v1/projects/p/attachments/${ID}?x=1`)).toBe(false);
+    });
+});
+
+describe("avatarPathParts", () => {
+    it("names the account and the extension an avatar path carries", () => {
+        expect(avatarPathParts(`/api/team/v1/avatars/a%20b/${HASH}.webp`)).toEqual({ username: "a%20b", extension: "webp" });
+        expect(avatarPathParts(`/api/team/v1/avatars/lightdust/${HASH}.png`)).toEqual({ username: "lightdust", extension: "png" });
+    });
+
+    it("reads nothing out of a path that is not an avatar's", () => {
+        expect(avatarPathParts("/api/team/v1/projects")).toBeNull();
+        expect(avatarPathParts(`/api/team/v1/avatars/x/${HASH}.svg`)).toBeNull();
     });
 });
 

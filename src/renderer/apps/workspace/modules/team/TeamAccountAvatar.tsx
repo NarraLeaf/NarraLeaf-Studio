@@ -25,8 +25,9 @@ import { teamPersonName, useTeamProfiles } from "./teamProfiles";
  * on one; otherwise the server signed in to last, so a local project still shows who the author is
  * on Team. With no sign-in at all it draws nothing. **A server that is not answering still shows
  * the account**, from what was recorded at sign-in: dimmed, with the card saying it is not
- * connected and no online list, and with its monogram unless its avatar was already read in this
- * window. Where there is an account, the author may still hide it (`ui.teamAvatar.visible`).
+ * connected and no online list, and with the avatar read for it last (from the cache) or its
+ * monogram when there is none. Where there is an account, the author may still hide it
+ * (`ui.teamAvatar.visible`).
  *
  * **A ring for a team project.** The project followed through its server (`TeamDocumentsService`)
  * is the one place the account is *in* something with other people, so the face in the title bar

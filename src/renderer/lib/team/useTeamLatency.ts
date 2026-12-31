@@ -56,6 +56,26 @@ export function isTeamReconnecting(connection: Pick<TeamConnection, "state" | "p
 }
 
 /**
+ * Whether a session for one server that was up is on its way back, followed for the screen.
+ *
+ * `wasReady` is kept per server: a server this window was never connected to is connecting for the
+ * first time rather than reconnecting, and one whose token was refused is not coming back on its
+ * own. A connection still describing the previous server does not count for the new one.
+ */
+export function useTeamReconnecting(remoteOrigin: string | null, connection: TeamConnection): boolean {
+    const current = remoteOrigin !== null && connection.remoteOrigin === remoteOrigin;
+    const ready = current && connection.state === "ready";
+    const wasReady = useRef(false);
+    const lastKey = useRef(remoteOrigin);
+    if (lastKey.current !== remoteOrigin) {
+        lastKey.current = remoteOrigin;
+        wasReady.current = false;
+    }
+    if (ready) wasReady.current = true;
+    return current && isTeamReconnecting(connection, wasReady.current);
+}
+
+/**
  * The round trip to one server, `"reconnecting"` while a session that was up is being re-opened,
  * or null where there is nothing to show: no server, not connected yet, switched off, or a server
  * that does not answer `server.ping`.
