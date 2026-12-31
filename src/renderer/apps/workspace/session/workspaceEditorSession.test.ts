@@ -1,12 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument } from "@shared/types/ui-editor/document";
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
 import type { EditorGroup, EditorLayout } from "@/apps/workspace/registry/types";
 import { EDITOR_SPLIT_RATIO_EPSILON } from "@/lib/workspace/services/ui/UIStore";
+import { UIService } from "@/lib/workspace/services/core/UIService";
+import * as windows from "@/lib/components/layout/DetachedWindow";
+import { detachEditor, readDetachedEditors, releaseDetachedEditor } from "../detached/detachedEditors";
+import { createBlueprintEntryEditorTab } from "../modules/blueprint-lite/openBlueprintEditorTab";
+import { createStorySceneEditorTab } from "../modules/story/scene-editor/openStorySceneEditorTab";
+import { clearClosedTabs, recordClosedTabs, reopenLastClosedTab } from "./workspaceClosedTabsStore";
 // The real sentinel, not a copy of its current value: globalMain stores this in `surfaceId`, and a
 // rename must fail here rather than quietly turn these tests into a test of a stale string.
 import { GLOBAL_MAIN_OWNER_KEY } from "@/lib/workspace/services/ui-editor/blueprint/ownerKeys";
 import {
+    buildTabDefinition,
     getWorkspaceEditorSessionSettingsKey,
     parseWorkspaceEditorSession,
     restoreWorkspaceEditorSession,
@@ -71,7 +78,12 @@ function createDocument(): UIDocument {
     };
 }
 
-function createRestoreHarness(options: { blueprints?: Record<string, unknown>; storyExists?: boolean; motionExists?: boolean } = {}) {
+function createRestoreHarness(options: {
+    blueprints?: Record<string, unknown>;
+    storyExists?: boolean;
+    scenes?: Record<string, unknown>;
+    motionExists?: boolean;
+} = {}) {
     const document = createDocument();
     const services = {
         get: vi.fn((service: Services) => {
@@ -88,6 +100,7 @@ function createRestoreHarness(options: { blueprints?: Record<string, unknown>; s
             if (service === Services.Story) {
                 return {
                     getStoryEntry: () => (options.storyExists ? { id: "story-1", name: "Story" } : undefined),
+                    getLoadedStoryDocument: () => options.scenes ? { scenes: options.scenes } : undefined,
                     listAnimationAssets: () => options.motionExists
                         ? [{ id: "motion-1", name: "Motion", targetKind: "image", updatedAt: "2026-07-01T00:00:00.000Z" }]
                         : [],
@@ -129,6 +142,51 @@ function restoredGroups(store: Parameters<typeof restoredLayout>[0]): EditorGrou
 }
 
 describe("workspace editor session", () => {
+    it.each([true, false])("reopens a blueprint without duplicating a detached editor (window alive: %s)", alive => {
+        const { context } = createRestoreHarness({ blueprints: { bp: {} } });
+        const ui = new UIService();
+        const tab = createBlueprintEntryEditorTab({ blueprintId: "bp", ownerKind: "globalMain", title: "Logic" });
+        const focus = vi.spyOn(windows, "focusDetachedWindow").mockReturnValue(alive);
+        onTestFinished(() => {
+            focus.mockRestore();
+            releaseDetachedEditor(tab.id);
+            clearClosedTabs();
+        });
+        recordClosedTabs([{ tab, index: 0 }], "main");
+        const payload = { ...tab.payload!, focusEventId: "new-layer" };
+        detachEditor({ kind: "blueprint", tabId: tab.id, title: tab.title, tabTitle: tab.title, payload });
+
+        expect(reopenLastClosedTab(context, ui)).toBe(true);
+        expect(focus).toHaveBeenCalledWith(tab.id);
+        expect(ui.editor.isOpen(tab.id)).toBe(!alive);
+        expect(readDetachedEditors().find(item => item.tabId === tab.id)?.payload).toEqual(alive ? payload : undefined);
+    });
+
+    it("skips a deleted scene on reopen and goes on to the next valid tab", () => {
+        const { context } = createRestoreHarness({ storyExists: true, scenes: { kept: {} } });
+        const ui = new UIService();
+        onTestFinished(clearClosedTabs);
+        const kept = createStorySceneEditorTab({ storyId: "story-1", sceneId: "kept" }, "Kept");
+        const gone = createStorySceneEditorTab({ storyId: "story-1", sceneId: "gone" }, "Gone");
+        recordClosedTabs([{ tab: kept, index: 0 }, { tab: gone, index: 1 }], "main");
+
+        expect(reopenLastClosedTab(context, ui)).toBe(true);
+        expect(ui.editor.getAll().map(tab => tab.id)).toEqual([kept.id]);
+        expect(reopenLastClosedTab(context, ui)).toBe(false);
+    });
+
+    it("keeps a cold scene but never replays a flow-map gesture, even from an older session", () => {
+        const { context } = createRestoreHarness({ storyExists: true });
+        const address = { storyId: "story-1", sceneId: "scene-1", activeBlockId: "row" };
+        const payload = { ...address, draftJump: { targetSceneId: "scene-2", token: 42 } };
+        const tab = createStorySceneEditorTab(payload, "Scene");
+        const session = serializeEditorSession({ id: "main", tabs: [tab], focus: tab.id });
+        expect(session.layout).toMatchObject({ kind: "group", tabs: [{ kind: "storyScene", payload: address }] });
+        expect(JSON.stringify(session)).not.toContain("draftJump");
+        expect(tab.payload?.draftJump).toBe(payload.draftJump);
+        expect(buildTabDefinition(context, { kind: "storyScene", title: "Scene", payload })?.payload).toEqual(address);
+    });
+
     it("uses a project-scoped settings key", () => {
         const first = getWorkspaceEditorSessionSettingsKey({
             projectIdentifier: "com.example.same",

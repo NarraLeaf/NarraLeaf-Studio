@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Services } from "../services";
 import { DebouncedSaver } from "./DebouncedSaver";
+import { SaveStatusService } from "./SaveStatusService";
 import { flushPendingSaves } from "./flushPendingSaves";
 
 /**
@@ -23,6 +24,24 @@ function contextWith(services: Partial<Record<Services, unknown>>) {
 }
 
 describe("flushPendingSaves", () => {
+    it("reports a stalled editor without skipping the other stores", async () => {
+        vi.useFakeTimers();
+        try {
+            const status = new SaveStatusService();
+            status.registerPendingEdit(() => new Promise<boolean>(() => undefined));
+            const flushOwedWrites = vi.fn(async () => undefined);
+            const saving = flushPendingSaves(contextWith({
+                [Services.SaveStatus]: status,
+                [Services.Assets]: { flushOwedWrites },
+            }), { timeoutMs: 50 });
+            await vi.advanceTimersByTimeAsync(50);
+            expect((await saving).flushed).toBe(false);
+            expect(flushOwedWrites).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("asks the asset library to write what it still owes", async () => {
         const flushOwedWrites = vi.fn(async () => undefined);
         const result = await flushPendingSaves(contextWith({ [Services.Assets]: { flushOwedWrites } }));

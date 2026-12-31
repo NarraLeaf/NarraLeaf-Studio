@@ -22,6 +22,8 @@ import {
     ARCHIVE_READER_FILENAME,
 } from "@narraleaf/bindings/read";
 import { GAME_RUNTIME_PACK_SCHEMA_VERSION } from "@shared/types/gameRuntime";
+import { BRAND_SCHEMA_VERSION } from "@shared/types/brand";
+import { FALLBACK_FONT_ASSET_ID, FALLBACK_FONT_PATH } from "@shared/types/typography";
 import { PACK_DELTA_VERSION } from "@shared/utils/packDelta";
 import { UI_DOCUMENT_SCHEMA_VERSION } from "@shared/types/ui-editor/document";
 import { UI_GRAPH_DOCUMENT_SCHEMA_VERSION } from "@shared/types/ui-editor/graph";
@@ -94,6 +96,57 @@ describe("game runtime artifact compiler", () => {
                 }
                 throw error;
             }
+        }
+    });
+
+    it.each([
+        { target: "preview", defaults: [], widget: null, expected: true },
+        { target: "desktop", defaults: ["builtin:font:serif"], widget: null, expected: true },
+        { target: "web", defaults: [ASSET_ID], widget: "builtin:font:consolas", expected: true },
+        { target: "web", defaults: [ASSET_ID], widget: ASSET_ID, expected: false },
+    ])("ships the fallback face and licence on demand ($target, $defaults, $widget)", async ({
+        target, defaults, widget, expected,
+    }) => {
+        const projectPath = path.join(tempDir, "project");
+        const runtimeDistDir = path.join(tempDir, "runtime-dist");
+        await createRuntimeDist(runtimeDistDir);
+        await fs.writeFile(path.join(runtimeDistDir, "web.js"), "// web");
+        await fs.writeFile(path.join(runtimeDistDir, "player.js"), "// player");
+        await createMinimalProject(projectPath, { assets: {} });
+        await writeProjectIcon(projectPath, "configured icon bytes");
+        await fs.writeFile(path.join(projectPath, "editor", "brand.json"), JSON.stringify({
+            schemaVersion: BRAND_SCHEMA_VERSION, colors: [], fonts: defaults.map(assetId => ({ assetId })),
+        }));
+        await fs.writeFile(path.join(projectPath, "assets", "assets.metadata.font.json"), JSON.stringify({
+            [ASSET_ID]: { id: ASSET_ID, name: "custom.otf", ext: "otf", source: "local" },
+        }));
+        await writeAsset(projectPath, ASSET_ID, "custom font");
+        const docPath = path.join(projectPath, "editor", "ui", "uidoc.json");
+        const doc = JSON.parse(await fs.readFile(docPath, "utf-8"));
+        doc.elements.root.props = { fontAssetId: widget, text: "builtin:font:arial" };
+        await fs.writeFile(docPath, JSON.stringify(doc));
+        const fallbackFontPath = path.resolve("resources", FALLBACK_FONT_PATH);
+        const result = await compileGameRuntimeArtifact({
+            ...(target === "preview"
+                ? previewCompileInput(projectPath, runtimeDistDir, 47321)
+                : packagedCompileInput(projectPath, runtimeDistDir, [])),
+            shell: target === "web" ? "web" : "electron",
+            fallbackFontPath,
+        });
+        const pack = JSON.parse(await fs.readFile(result.packPath, "utf-8"));
+        const font = pack.assets.items[FALLBACK_FONT_ASSET_ID];
+        const licence = path.join(result.appDir, "OFL.txt");
+        if (expected) {
+            expect(pack.fallbackFontAssetId).toBe(FALLBACK_FONT_ASSET_ID);
+            expect(font.type).toBe("font");
+            const copied = await fs.stat(path.join(result.appDir, font.relativePath));
+            expect(copied.size).toBe((await fs.stat(fallbackFontPath)).size);
+            expect(await fs.readFile(licence, "utf-8")).toContain("SIL OPEN FONT LICENSE");
+        } else {
+            expect(pack.fallbackFontAssetId).toBeUndefined();
+            expect(font).toBeUndefined();
+            expect(await fs.readdir(path.join(result.appDir, "assets"))).toEqual([`${ASSET_ID}.otf`]);
+            await expect(fs.access(licence)).rejects.toMatchObject({ code: "ENOENT" });
         }
     });
 

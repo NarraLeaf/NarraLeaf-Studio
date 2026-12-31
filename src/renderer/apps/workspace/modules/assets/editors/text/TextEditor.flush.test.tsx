@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextEncodingId } from "@shared/types/textEncoding";
 import type { TextDocumentCommands } from "@/lib/workspace/services/ui/textDocumentStatus";
 import { TextDocumentStatusService } from "@/lib/workspace/services/ui/TextDocumentStatusService";
+import { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
+import { flushPendingSaves } from "@/lib/workspace/services/autosave/flushPendingSaves";
 import { TextEncodingEntry } from "../../../status-bar/textDocumentEntries";
 import { getTextEditorTabId } from "./textEditorTabId";
 import { decodeTextBytes, encodeTextBytes } from "../../../../../../../main/utils/textCodec";
@@ -16,6 +18,7 @@ import { takeUnsavedText } from "./unsavedTextBuffers";
 import { TextEditor } from "./TextEditor";
 
 const textStatus = new TextDocumentStatusService();
+const saveStatus = new SaveStatusService();
 
 const env = vi.hoisted(() => {
     const state: {
@@ -68,13 +71,17 @@ const env = vi.hoisted(() => {
     const patchAssetExtras = vi.fn();
     const setModified = vi.fn();
     const showNotification = vi.fn();
+    const flushOwedWrites = vi.fn(async () => undefined);
     const services = {
         get: (id: string) => {
+            if (id === "saveStatus") return saveStatus;
+            if (id === "character") return { flushPendingChanges: async () => undefined };
             if (id === "fileSystem") return {
                 readRaw,
                 read,
             };
             if (id === "assets") return {
+                flushOwedWrites,
                 writeAssetTextContent: write,
                 getAssets: () => ({}),
                 patchAssetExtras,
@@ -89,7 +96,7 @@ const env = vi.hoisted(() => {
         },
     };
     return {
-        state, editor, createModel, write, read, readRaw, patchAssetExtras, setModified, showNotification,
+        state, editor, createModel, write, read, readRaw, patchAssetExtras, setModified, showNotification, flushOwedWrites,
         context: { services, project: { resolve: () => "asset" } },
     };
 });
@@ -146,6 +153,42 @@ afterEach(() => {
 });
 
 describe("text editor autosave", () => {
+    it("waits for a live text edit before flushing asset metadata, even before the debounce", async () => {
+        const view = await openEditor("before");
+        let finish!: (result: { success: boolean }) => void;
+        env.write.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        act(() => env.editor.getModel()!.setValue("latest edit"));
+        await act(async () => {
+            const saving = flushPendingSaves(env.context as never);
+            expect(env.write).toHaveBeenCalledWith(asset, "latest edit", "utf8");
+            expect(env.flushOwedWrites).not.toHaveBeenCalled();
+            finish({ success: true });
+            expect(await saving).toEqual({ flushed: true, failures: [] });
+        });
+        expect(env.flushOwedWrites).toHaveBeenCalledOnce();
+        view.unmount();
+        expect(env.write).toHaveBeenCalledOnce();
+    });
+
+    it("reports a rejected text write and retries it on the next workspace flush", async () => {
+        await openEditor("before");
+        env.write.mockResolvedValueOnce({ success: false });
+        act(() => env.editor.getModel()!.setValue("draft"));
+        await act(async () => {
+            expect((await flushPendingSaves(env.context as never)).flushed).toBe(false);
+            expect((await flushPendingSaves(env.context as never)).flushed).toBe(true);
+        });
+        expect(env.write).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports an edited lossy decode without writing it on a workspace flush", async () => {
+        env.read.mockResolvedValueOnce({ ok: true, data: "\uFFFD" });
+        await openEditor("\uFFFD");
+        act(() => env.editor.getModel()!.setValue("draft"));
+        expect((await flushPendingSaves(env.context as never)).flushed).toBe(false);
+        expect(env.write).not.toHaveBeenCalled();
+    });
+
     it("writes a pending edit when the tab closes before the debounce", async () => {
         const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
@@ -203,6 +246,24 @@ describe("text editor autosave", () => {
 });
 
 describe("text editor hidden release", () => {
+    it("retries a failed write from the retained model while the tab is still hidden", async () => {
+        const view = await openEditor("before");
+        env.write.mockResolvedValue({ success: false });
+        act(() => env.editor.getModel()!.setValue("hidden draft"));
+        vi.useFakeTimers();
+        view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active={false} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+        expect(env.editor.dispose).toHaveBeenCalledOnce();
+        env.write.mockResolvedValue({ success: true });
+        await act(async () => {
+            expect((await flushPendingSaves(env.context as never)).flushed).toBe(true);
+        });
+        expect(env.write).toHaveBeenLastCalledWith(asset, "hidden draft", "utf8");
+        expect(env.setModified).toHaveBeenLastCalledWith("text", false);
+        view.unmount();
+        expect(takeUnsavedText(asset.id)).toBeUndefined();
+    });
+
     it("keeps a dirty buffer and view state through the hidden grace period, releases Monaco, and rebuilds on return", async () => {
         const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));

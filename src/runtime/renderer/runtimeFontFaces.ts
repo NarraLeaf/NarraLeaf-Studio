@@ -20,6 +20,8 @@
 
 import { loadFontFaceFromUrl } from "@/lib/ui-editor/fonts/fontFaceFromUrl";
 import { getGameRuntimeBridge } from "@/lib/ui-editor/runtime/gameRuntimeBridge";
+import { FALLBACK_FONT_ASSET_ID } from "@shared/types/typography";
+import { FALLBACK_FONT_FAMILY } from "@shared/typography/projectFonts";
 
 /** Asset ids whose face is registered on the document, and the family it went in under. */
 const registered = new Map<string, string>();
@@ -35,6 +37,9 @@ const inFlight = new Map<string, Promise<string | null>>();
  * refused in a font slot (see `@shared/build/uiAssetSlots`): one id has to mean one face.
  */
 export function runtimeFontCssFamily(assetId: string): string {
+    if (assetId === FALLBACK_FONT_ASSET_ID) {
+        return FALLBACK_FONT_FAMILY;
+    }
     return `nlRuntimeFont_${assetId.replace(/[^a-zA-Z0-9]/g, "_")}`;
 }
 

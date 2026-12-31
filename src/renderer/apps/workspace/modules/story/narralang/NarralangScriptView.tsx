@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { StoryScene } from "@shared/types/story";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { useWorkspace } from "../../../context";
+import { Services } from "@/lib/workspace/services/services";
+import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import { useTextEditorViewOptions } from "../../assets/editors/text/useTextEditorViewOptions";
 // Type-only, and it has to stay that way: the module it names loads Monaco, whose own body reads
 // `window` while it runs. A value import here fails every node-environment suite that can reach the
@@ -104,6 +107,7 @@ type RetainedEditor = {
 
 export function NarralangScriptView(props: NarralangScriptViewProps) {
     const { t, tn } = useTranslation();
+    const { context } = useWorkspace();
     const active = props.active ?? true;
     const hostRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<NarralangMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -404,21 +408,34 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
         };
     }, [released]);
 
-    // Releasing a hidden editor deliberately keeps an uncommitted draft in memory. If the tab is
-    // closed while still hidden, make the same best-effort commit a live editor unmount would make.
-    useEffect(() => () => {
+    // A hidden editor can outlive its Monaco view. Settle its draft on a workspace flush as well
+    // as a tab close, and remember the new base so restoring the view does not commit it again.
+    const flushRetained = useCallback(() => {
         const retained = retainedRef.current;
+        if (!retained || (!retained.retry && retained.text === retained.settled.text)) return true;
+        if (!editableRef.current) return false;
+        const outcome = commitRef.current(retained.text, retained.settled.base);
+        if (outcome.kind !== "committed" && outcome.kind !== "unchanged") return false;
+        retained.settled = { text: retained.text, base: outcome.base ?? retained.settled.base };
+        retained.retry = false;
+        if (outcome.kind === "committed") retained.pendingPrint = null;
+        return true;
+    }, []);
+
+    useEffect(() => context?.services.get<SaveStatusService>(Services.SaveStatus).registerPendingEdit(
+        () => retainedRef.current ? flushRetained() : props.flushRef.current?.(),
+    ), [context, flushRetained, props.flushRef]);
+
+    useEffect(() => () => {
         const retainedModel = retainedModelRef.current;
         retainedModelRef.current = null;
-        if (retained && editableRef.current && retained.text !== retained.settled.text) {
-            try {
-                commitRef.current(retained.text, retained.settled.base);
-            } catch {
-                // Closing a live editor already discards a refused commit; keep the same boundary here.
-            }
+        try {
+            flushRetained();
+        } catch {
+            // Closing a live editor already discards a refused commit; keep the same boundary here.
         }
         retainedModel?.dispose();
-    }, []);
+    }, [flushRetained]);
 
     // A fresh print replaces the text in place rather than swapping the model: the author is reading,
     // and the scroll position is the thing they would lose. Whether it may replace anything at all is

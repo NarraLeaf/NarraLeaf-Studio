@@ -187,7 +187,10 @@ export function PluginsPanel({ panelId, payload }: PanelComponentProps<PluginsPa
     const restartWorkspace = useCallback(() => {
         if (!context) return;
         void catalog.runTask(t("plugins.workspace.restarting"), async () => {
-            await flushPendingSaves(context);
+            const result = await flushPendingSaves(context);
+            if (!result.flushed) {
+                throw new Error(t("workspace.shell.save.failedTitle", { name: result.failures.join(", ") }));
+            }
             window.location.reload();
         });
     }, [catalog, context, t]);

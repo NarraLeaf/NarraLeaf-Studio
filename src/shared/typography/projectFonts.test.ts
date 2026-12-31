@@ -4,12 +4,14 @@ import {
     getActiveProjectFonts,
     getActiveProjectFontsRevision,
     getActiveProjectLocale,
+    needsFontFallback,
     resolveFontStackIds,
     resolveFontStackIdsForLocale,
     setActiveProjectFonts,
     setActiveProjectLocale,
     subscribeActiveProjectFonts,
     subscribeActiveProjectLocale,
+    withFontFallback,
 } from "./projectFonts";
 
 afterEach(() => {
@@ -52,6 +54,48 @@ describe("setActiveProjectFonts", () => {
     });
 });
 
+describe("bundled font fallback", () => {
+    const fallback = '"NarraLeaf Source Han Sans SC"';
+
+    it("covers an empty default stack, including a widget with its own font", () => {
+        expect(needsFontFallback([])).toBe(true);
+        expect(needsFontFallback(["display"])).toBe(true);
+        expect(withFontFallback(null)).toBe(`system-ui, ${fallback}, sans-serif`);
+        expect(withFontFallback("display")).toBe(`display, ${fallback}`);
+    });
+
+    it("skips project assets alone but covers a built-in on the widget or the project", () => {
+        setActiveProjectFonts([{assetId: "body"}]);
+        expect(needsFontFallback(resolveFontStackIds("display"))).toBe(false);
+        expect(needsFontFallback(resolveFontStackIds("builtin:font:consolas"))).toBe(true);
+        setActiveProjectFonts([{assetId: "builtin:font:trebuchet"}]);
+        expect(needsFontFallback(resolveFontStackIds(null))).toBe(true);
+    });
+
+    it("updates on language changes without treating a filtered stack as an unset project", () => {
+        setActiveProjectFonts([{assetId: "builtin:font:arial", locales: ["en"]}]);
+        setActiveProjectLocale("ja");
+        const filtered = getActiveProjectFontIds();
+        expect(needsFontFallback(filtered)).toBe(false);
+        setActiveProjectLocale("en");
+        expect(getActiveProjectFontIds()).not.toBe(filtered);
+        expect(needsFontFallback(getActiveProjectFontIds())).toBe(true);
+        setActiveProjectLocale("ja");
+        const empty = getActiveProjectFontIds();
+        setActiveProjectFonts([]);
+        expect(getActiveProjectFontIds()).not.toBe(empty);
+        expect(needsFontFallback(getActiveProjectFontIds())).toBe(true);
+    });
+
+    it("keeps named fonts ahead of the fallback and generic tails behind it", () => {
+        expect(withFontFallback('Consolas, "Courier New", monospace, body')).toBe(
+            `Consolas, "Courier New", body, ${fallback}, monospace`,
+        );
+        expect(withFontFallback('"Trebuchet MS", sans-serif')).toBe(`"Trebuchet MS", ${fallback}, sans-serif`);
+        expect(withFontFallback("monospace")).toBe(`monospace, ${fallback}`);
+    });
+});
+
 describe("resolveFontStackIds", () => {
     it("is the project's stack when nothing was chosen", () => {
         setActiveProjectFonts([{assetId: "a"}, {assetId: "b"}]);
@@ -71,7 +115,7 @@ describe("resolveFontStackIds", () => {
         expect(resolveFontStackIds("b")).toEqual(["b", "a"]);
     });
 
-    /** A project with no default font renders exactly as it did before the feature existed. */
+    /** The bundled fallback never adds an id to the author's stack. */
     it("is the chosen font alone when the project has no stack", () => {
         expect(resolveFontStackIds("z")).toEqual(["z"]);
         expect(resolveFontStackIds(null)).toEqual([]);

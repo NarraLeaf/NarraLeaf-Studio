@@ -228,10 +228,18 @@ export async function openPayload(target: string): Promise<PayloadReader> {
             const pack = JSON.parse(
                 (await sealed.read(GAME_RUNTIME_BUNDLE_PACK_ENTRY)).toString("utf-8"),
             ) as GameRuntimePackV1;
+            // The font lives in the store, but its licence always sits beside it. A patch
+            // introducing the font must carry both, just like a full build.
+            const names = sealed.names().slice();
+            if (pack.fallbackFontAssetId) {
+                names.push("OFL.txt");
+            }
             return {
                 pack,
-                names: sealed.names().slice().sort((a, b) => a.localeCompare(b)),
-                read: name => sealed.read(name),
+                names: names.sort((a, b) => a.localeCompare(b)),
+                read: name => name === "OFL.txt" && pack.fallbackFontAssetId
+                    ? files.readFile(path.join(location.path, name))
+                    : sealed.read(name),
                 close: () => sealed.close(),
             };
         } catch (error) {
@@ -242,6 +250,9 @@ export async function openPayload(target: string): Promise<PayloadReader> {
 
     const pack = JSON.parse(await files.readFile(path.join(location.path, PACK_FILE), "utf-8")) as GameRuntimePackV1;
     const names = [GAME_RUNTIME_BUNDLE_PACK_ENTRY];
+    if (pack.fallbackFontAssetId) {
+        names.push("OFL.txt");
+    }
     for (const item of Object.values(pack.assets?.items ?? {})) {
         names.push(item.relativePath);
     }

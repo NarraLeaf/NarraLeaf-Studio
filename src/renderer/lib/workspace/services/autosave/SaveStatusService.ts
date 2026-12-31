@@ -51,6 +51,8 @@ type RegisteredSaver = {
     unsubscribe: () => void;
 };
 
+type PendingEdit = () => void | boolean | Promise<boolean>;
+
 /**
  * Codes that describe a condition outside the app which can clear while it stays open: the volume
  * fills up, a lock is released, an IPC round trip is lost during teardown. Everything else is a
@@ -199,7 +201,7 @@ type FailureNotice = {
 export class SaveStatusService extends Service<SaveStatusService> {
     private readonly savers = new Map<string, RegisteredSaver>();
     /** Open editors holding words the documents have not been told about. See {@link registerPendingEdit}. */
-    private readonly pendingEdits = new Set<() => void>();
+    private readonly pendingEdits = new Set<PendingEdit>();
     private readonly reloadPreparations = new Set<() => Promise<void>>();
     private readonly failures = new Map<string, SaveFailure>();
     /**
@@ -289,7 +291,7 @@ export class SaveStatusService extends Service<SaveStatusService> {
      *
      * Returns the deregistration, to be called when the editor closes.
      */
-    public registerPendingEdit(settle: () => void): () => void {
+    public registerPendingEdit(settle: PendingEdit): () => void {
         this.pendingEdits.add(settle);
         return () => {
             this.pendingEdits.delete(settle);
@@ -303,26 +305,25 @@ export class SaveStatusService extends Service<SaveStatusService> {
     }
 
     /**
-     * Move every open editor's held edit into its document. Synchronous, and safe to call when
-     * there is nothing to move - a settle with no change writes nothing.
+     * Move every open editor's held edit into its document. Start them all synchronously, then
+     * wait for editors that write their own files. A refused draft returns false.
      *
      * One editor that throws does not stop the others. The returned value lets callers report an
      * incomplete flush while continuing to save every document they can.
      */
-    public settlePendingEdits(): boolean {
-        let settled = true;
-        for (const settle of [...this.pendingEdits]) {
+    public async settlePendingEdits(): Promise<boolean> {
+        const results = await Promise.all([...this.pendingEdits].map(async settle => {
             try {
-                settle();
+                return (await settle()) !== false;
             } catch (error) {
-                settled = false;
                 this.logStorage("error", translate("workspace.shell.save.flushFailed", {
                     label: translate("workspace.shell.save.stores.openEditors"),
                     error: String((error as Error)?.message ?? error),
                 }));
+                return false;
             }
-        }
-        return settled;
+        }));
+        return results.every(Boolean);
     }
 
     /** Worst state across every registered saver, with any write failure taking precedence. */

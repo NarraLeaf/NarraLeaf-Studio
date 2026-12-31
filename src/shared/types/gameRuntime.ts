@@ -373,6 +373,8 @@ export type GameRuntimePackV1 = {
     };
     entry: GameRuntimeLaunchEntry;
     bundle: DevModeBundle;
+    /** Studio's fallback face, only when this pack carries it. */
+    fallbackFontAssetId?: string;
     /**
      * What the pack says about its assets - which is as close to nothing as each build can manage.
      *

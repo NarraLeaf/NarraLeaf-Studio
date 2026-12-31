@@ -33,6 +33,35 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+describe("pasting a folder", () => {
+    it("reports the missing entries by path when the folder itself was copied", async () => {
+        const assets = {
+            duplicateGroup: async () => ({ success: false, failedItems: [{ name: "night/sky.png" }] }),
+            transaction: async (run: (service: unknown) => Promise<void>) => run(assets),
+        };
+        const context = {
+            services: { get: (id: string) => id === "ui" ? { showAlert: io.showAlert } : assets },
+        };
+        const hook = renderHook(() => useAssetActions({
+            context: context as never,
+            inputDialog: null,
+            assets: createEmptyAssetCategoryRecord(),
+            groups: createEmptyAssetCategoryRecord(),
+            selectedItems: new Set(),
+            clipboard: { type: "copy", assets: [], groups: [
+                { id: "bg", name: "Backgrounds", category: AssetCategory.Image, createdAt: 0, updatedAt: 0 },
+            ] },
+            contextMenuTarget: null,
+            focusedItemId: null,
+            onActionComplete: () => undefined,
+            setClipboard: () => undefined,
+        }));
+
+        await act(async () => hook.result.current.handlePaste());
+        expect(io.showAlert).toHaveBeenCalledWith("assets.paste.someFailedTitle", "- Backgrounds/night/sky.png");
+    });
+});
+
 describe("importing converted assets", () => {
     it("removes the conversion scratch directory when the import throws", async () => {
         io.bucket.mockRejectedValueOnce(new Error("import failed"));

@@ -24,7 +24,7 @@ import { JSONService } from "../assets/JSONService";
 import { ModelService } from "../assets/ModelService";
 import { AssetOrderManager } from "../assets/mgr/AssetOrderManager";
 import { AssetsMetadataManager, type UnreadableAssetShard } from "../assets/mgr/AssetsMetadataManager";
-import { GroupAssetsManager } from "../assets/mgr/GroupAssetsManager";
+import { GroupAssetsManager, type DuplicateGroupResult } from "../assets/mgr/GroupAssetsManager";
 import { LocalAssetsManager, type CreateLocalAssetFromBytesOptions, type CreateLocalBundleAssetOptions, type ImportFromPathsOptions } from "../assets/mgr/LocalAssetsManager";
 import { RemoteAssetsManager } from "../assets/mgr/RemoteAssetsManager";
 import { OtherService } from "../assets/OtherService";
@@ -1604,14 +1604,22 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
      * out of that, since its refusal is deliberate and already on screen.
      */
     public async flushOwedWrites(): Promise<void> {
-        if (!this.assetsMetadataManager || (this.dirtyTypes.size === 0 && this.dirtyOrderCategories.size === 0)) {
+        if (!this.assetsMetadataManager) {
             return;
         }
+        // Both queues give up their entries before the write answers. An empty queue can still
+        // have a write in flight, including one requested while we were waiting for the first.
         await this.flushPendingWrites();
+        while (this.queuedFlush || this.runningFlush) {
+            await (this.queuedFlush ?? this.runningFlush);
+        }
         const unreadable = this.assetsMetadataManager.getUnreadableShards();
         const owed = Array.from(this.dirtyTypes).filter(type => !unreadable.has(type));
-        if (owed.length > 0) {
-            throw new Error(`asset library sections not written: ${owed.join(", ")}`);
+        const orders = Array.from(this.dirtyOrderCategories)
+            .filter(category => !ASSET_CATEGORY_TYPES[category].some(type => unreadable.has(type)))
+            .map(category => `${category} order`);
+        if (owed.length || orders.length) {
+            throw new Error(`asset library sections not written: ${[...owed, ...orders].join(", ")}`);
         }
     }
 
@@ -1634,6 +1642,8 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 if (!result.ok) {
                     this.dirtyTypes.add(type);
                     console.warn(`[AssetsService] failed to write ${type} metadata: ${result.error.message}`);
+                } else if (result.refused) {
+                    this.dirtyTypes.add(type);
                 }
             }
         }
@@ -2370,6 +2380,12 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         newParentGroupId?: string,
         options?: AssetFolderWriteOptions,
     ): Promise<RequestStatus<AssetGroup>> {
+        if (this.opSink) {
+            const rejected = this.getGroupAssetsManager().checkGroupTarget(category, groupId, newParentGroupId);
+            if (rejected) {
+                return { success: false, error: rejected };
+            }
+        }
         return this.stateFolderChange(category, groupId, folder => ({
             ...folder,
             parentGroupId: newParentGroupId,
@@ -2454,7 +2470,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
         category: AssetCategory,
         groupId: string,
         newParentGroupId?: string
-    ): Promise<RequestStatus<AssetGroup>> {
+    ): Promise<DuplicateGroupResult> {
         // ⚠ Left as the compound it is: it makes a folder and then duplicates every file into it,
         // and inside a session each of those states its own operation. So this is the one gesture in
         // the panel that is more than one step on the undo stack - a folder and its copies, rather
