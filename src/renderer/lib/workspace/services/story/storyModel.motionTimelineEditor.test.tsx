@@ -5,6 +5,7 @@ import { StoryMotionEditorTab } from "@/apps/workspace/modules/story-motion/Stor
 import { HistoryService } from "../history/HistoryService";
 import { storyMotionHistoryScope } from "../history/historyScopes";
 import { Services } from "../services";
+import { UIStore } from "../ui/UIStore";
 import { FocusArea } from "../ui/types";
 import { StoryService } from "./StoryService";
 
@@ -64,10 +65,11 @@ describe("story motion editor with an empty timeline", () => {
         vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
         const history = new HistoryService();
         const story = new StoryService();
+        const store = new UIStore();
         const ui = {
             editor: { update: vi.fn() },
             focus: { getFocus: () => ({ area: FocusArea.Editor, targetId: "motion-tab" }), setFocus: vi.fn(), onFocusChange: () => () => undefined },
-            getStore: () => ({ getSelection: () => ({ type: null, data: null }), setSelection: vi.fn() }),
+            getStore: () => store,
             panels: { show: vi.fn() },
         };
         const fs = {
