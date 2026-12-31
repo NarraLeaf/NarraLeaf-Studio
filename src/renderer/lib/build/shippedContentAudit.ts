@@ -298,7 +298,8 @@ export async function auditShippedContent(input: {
     // Every entry asked about at once and answered in demand order: the reader decides how many it
     // works on together, and the failures read the same however the answers arrive.
     const outcomes = await Promise.all(demands.map(async (demand): Promise<ShippedContentAuditFailure | null> => {
-        if (checked.has(demand.assetId)) {
+        // Built-in fonts resolve to CSS font stacks and have no file in the package.
+        if (demand.assetId.startsWith("builtin:font:") || checked.has(demand.assetId)) {
             return null;
         }
         checked.add(demand.assetId);

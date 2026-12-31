@@ -86,6 +86,27 @@ describe("auditShippedContent", () => {
         expect(result.checkedAssetCount).toBe(3);
     });
 
+    it("does not require files for built-in fonts on UI elements", async () => {
+        const built = pack(present);
+        const elements = built.bundle.ui.uidoc.elements;
+        elements.root = element("root", { fontAssetId: "builtin:font:consolas" }, ["child"]);
+        elements.child = element("child", { fontAssetId: "builtin:font:trebuchet" });
+
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([]);
+        expect(result.checkedAssetCount).toBe(2);
+    });
+
+    it("skips built-in project fonts but still checks a missing font file in the same stack", async () => {
+        const built = pack(present);
+        const missing = "44444444-4444-4444-8444-444444444444";
+        (built.bundle as { fonts?: unknown }).fonts = [{ assetId: "builtin:font:consolas" }, { assetId: missing }];
+
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([{ assetId: missing, origin: "Project design", reason: "missing" }]);
+        expect(result.checkedAssetCount).toBe(4);
+    });
+
     it("fails an asset the manifest does not list", async () => {
         const { [FONT]: _dropped, ...withoutFont } = present;
         const result = await auditShippedContent({
