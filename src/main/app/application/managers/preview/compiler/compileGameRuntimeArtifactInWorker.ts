@@ -6,6 +6,7 @@ import type {
     ShippedContentAuditReport,
 } from "@/buildWorker/compileWorkerProtocol";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
+import { FALLBACK_FONT_PATH } from "@shared/types/typography";
 import { DownloadTaskBridge } from "../../tasks/downloadTasks";
 import { bakeWeatherClipsForPack } from "../../weather/weatherClipsForPack";
 import { screenEffectBakeThreads } from "../../weather/screenEffectQuality";
@@ -16,7 +17,7 @@ import type {
 
 type CompileWorkerHostApp = Pick<
     App,
-    "getDistDir" | "getDefaultGameIconPath" | "getWeatherBakeManager" | "globalState" | "getTaskScheduler"
+    "getDistDir" | "resolveResource" | "getDefaultGameIconPath" | "getWeatherBakeManager" | "globalState" | "getTaskScheduler"
 >;
 
 export type CompileWorkerHooks = {
@@ -101,6 +102,7 @@ export async function compileGameRuntimeArtifactInWorker(
     }
     const withDefaults: GameRuntimeArtifactCompileInput = {
         ...input,
+        fallbackFontPath: app.resolveResource(FALLBACK_FONT_PATH),
         ...(weatherClips.length > 0 ? { weatherClips } : {}),
         ...(input.defaultIcon || !defaultIconPath
             ? {}

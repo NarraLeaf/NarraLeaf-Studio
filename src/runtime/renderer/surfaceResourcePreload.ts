@@ -35,9 +35,13 @@ function packManifestIds(pack: GameRuntimePackV1): Set<string> | null {
 }
 
 function packSource(pack: GameRuntimePackV1): SurfaceWarmupSource {
+    const fontAssetIds = (pack.bundle.fonts ?? []).map(entry => entry.assetId);
+    if (pack.fallbackFontAssetId) {
+        fontAssetIds.push(pack.fallbackFontAssetId);
+    }
     return {
         uidoc: pack.bundle.ui.uidoc,
-        fontAssetIds: (pack.bundle.fonts ?? []).map(entry => entry.assetId),
+        fontAssetIds,
         letterboxAssetIds: letterboxAssetIds(pack.bundle.letterbox),
         manifestIds: packManifestIds(pack),
         blueprintDocument: pack.bundle.ui.localBlueprints,
@@ -76,7 +80,10 @@ export function preloadRuntimePackAssets(input: {
         source: packSource(input.pack),
         firstSurfaceId: input.firstSurface.id,
         assetUrl: input.assetUrl,
-        entryFor: assetId => input.pack.assets.items[assetId],
+        // Protected packages have no manifest to identify the fallback as a font.
+        entryFor: assetId => assetId === input.pack.fallbackFontAssetId
+            ? { type: "font" }
+            : input.pack.assets.items[assetId],
         loadFont: loadRuntimeFontFace,
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.onProgress ? { onProgress: input.onProgress } : {}),

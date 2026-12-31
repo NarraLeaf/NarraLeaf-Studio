@@ -2,6 +2,8 @@ import type { EditorTabDefinition } from "@/apps/workspace/registry/types";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { WorkspaceContext } from "@/lib/workspace/services/services";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
+import { focusDetachedWindow } from "@/lib/components/layout/DetachedWindow";
+import { isEditorDetached, releaseDetachedEditor } from "../detached/detachedEditors";
 import type { SerializedTab } from "./workspaceEditorSession";
 import { buildTabDefinition, trySerializeTab } from "./workspaceEditorSession";
 
@@ -97,6 +99,14 @@ export function reopenLastClosedTab(ctx: WorkspaceContext, uiService: UIService)
         const tab = buildTabDefinition(ctx, record.entry);
         if (!tab) {
             continue;
+        }
+        // The editor may have been opened in a window since the tab closed. Its live layer
+        // takes precedence over the one on the closed-tab stack.
+        if (isEditorDetached(tab.id)) {
+            if (focusDetachedWindow(tab.id)) {
+                return true;
+            }
+            releaseDetachedEditor(tab.id);
         }
         const store = uiService.getStore();
         const layout = store.getEditorLayout();

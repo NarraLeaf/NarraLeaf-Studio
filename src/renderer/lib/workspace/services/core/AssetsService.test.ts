@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FsRejectErrorCode } from "@shared/types/os";
 import { AssetsService } from "./AssetsService";
+import { AssetOrderManager } from "../assets/mgr/AssetOrderManager";
 import { AssetsMetadataManager } from "../assets/mgr/AssetsMetadataManager";
 import { GroupAssetsManager } from "../assets/mgr/GroupAssetsManager";
 import { AssetCategory, AssetType } from "../assets/assetTypes";
@@ -149,7 +151,7 @@ interface HarnessOptions {
     notifications?: unknown[];
 }
 
-function createHarness(assets: Asset<AssetType, AssetSource.Local>[], options: HarnessOptions = {}) {
+function createHarness(assets: Asset[], options: HarnessOptions = {}) {
     const calls: string[] = [];
     const metadata = emptyAssetsMap();
     for (const asset of assets) {
@@ -274,6 +276,7 @@ function createHarness(assets: Asset<AssetType, AssetSource.Local>[], options: H
     (service as any).assetsMetadataManager = metadataManager;
     (service as any).localAssetsManager = localAssetsManager;
     (service as any).groupAssetsManager = groupAssetsManager;
+    (service as any).assetOrderManager = new AssetOrderManager(context as any);
 
     vi.spyOn(service, "clearThumbnailCache").mockImplementation(async (assetId?: string) => {
         calls.push(`clear-thumbnail:${assetId}`);
@@ -646,7 +649,86 @@ describe("AssetsService deletion undo", () => {
     });
 });
 
+describe("AssetsService folder paste", () => {
+    it.each(["parent", "nested"])("rejects copying or moving a folder into %s before any write", async target => {
+        const { service, groupMap } = createHarness([], {
+            groups: [imageGroup("parent"), imageGroup("child", "parent"), imageGroup("nested", "child")],
+        });
+        // Stop a regression at the first write instead of letting a copy consume its own output.
+        const create = vi.spyOn(service.getGroupAssetsManager(), "createGroup")
+            .mockResolvedValue({ success: false, error: "unexpected write" });
+        expect((await service.duplicateGroup(AssetCategory.Image, "parent", target)).success).toBe(false);
+        expect(create).not.toHaveBeenCalled();
+        expect((await service.moveGroupToParent(AssetCategory.Image, "parent", target)).success).toBe(false);
+        expect(groupMap.image.parent.parentGroupId).toBeUndefined();
+
+        const handle = vi.fn(() => true);
+        service.setOperationSink({ handle });
+        expect((await service.moveGroupToParent(AssetCategory.Image, "parent", target)).success).toBe(false);
+        expect(handle).not.toHaveBeenCalled();
+    });
+
+    it("names failed copies and moves inside a folder and still copies its other children", async () => {
+        const { service, groupMap } = createHarness([
+            { ...imageAsset("remote", { groupId: "child" }), source: AssetSource.Remote },
+            imageAsset("local", { groupId: "parent" }),
+        ], { groups: [imageGroup("parent"), imageGroup("child", "parent"), imageGroup("sibling", "parent")] });
+        // The new file has disappeared by the time it is filed.
+        vi.spyOn(service, "duplicateAsset").mockResolvedValueOnce({ success: true, data: imageAsset("missing") });
+        const result = await service.duplicateGroup(AssetCategory.Image, "parent");
+        expect(result.success).toBe(false);
+        expect(result.failedItems?.map(item => item.name)).toEqual(["local.png", "child/remote.png"]);
+        expect(Object.values(groupMap.image).map(group => group.name)).toContain("sibling Copy");
+    });
+});
+
 describe("AssetsService owed library writes", () => {
+    it("keeps metadata owed when the write gate answered success without writing", async () => {
+        const { service } = createHarness([imageAsset("asset-1")]);
+        const write = vi.spyOn(service as any, "writeAssetsMetadata")
+            .mockResolvedValue({ ok: true, data: undefined, refused: true });
+        await service.transaction(() => service.markDirty(AssetType.Image));
+        await expect(service.flushOwedWrites()).rejects.toThrow(/sections not written: image$/);
+        expect(write).toHaveBeenCalledTimes(2);
+        write.mockRestore();
+        await service.flushOwedWrites();
+    });
+
+    it("waits for the in-flight order file and reports a failed retry even without metadata debt", async () => {
+        const { service } = createHarness([imageAsset("asset-1")]);
+        const order = service.getAssetOrderManager();
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const write = vi.spyOn(order, "write").mockImplementation(async () => {
+            await pending;
+            return { ok: true, data: undefined, refused: true };
+        });
+        service.markOrderDirty(AssetCategory.Image);
+        expect(write).toHaveBeenCalledOnce();
+        const closing = service.flushOwedWrites();
+        release();
+        await expect(closing).rejects.toThrow(/image order/);
+        expect(write).toHaveBeenCalledTimes(2);
+
+        write.mockRestore();
+        await service.flushOwedWrites();
+        expect(order.getAssetIds(AssetCategory.Image)).toEqual(["asset-1"]);
+    });
+
+    it("reports an order write error after the metadata was saved", async () => {
+        const { service } = createHarness([imageAsset("asset-1")]);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            vi.spyOn(service.getAssetOrderManager(), "write").mockResolvedValue({
+                ok: false, error: { code: FsRejectErrorCode.PERMISSION_DENIED, message: "refused" },
+            });
+            await service.transaction(() => service.markDirty(AssetType.Image));
+            await expect(service.flushOwedWrites()).rejects.toThrow(/sections not written: image order/);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it("writes a shard the disk refused once more when the workspace closes", async () => {
         let refusing = true;
         const written: string[] = [];

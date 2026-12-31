@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { auditShippedContent, collectSurfaceAssetDemands } from "./shippedContentAudit";
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
+import { FALLBACK_FONT_ASSET_ID } from "@shared/types/typography";
 import type { UIDocument } from "@shared/types/ui-editor/document";
 
 const IMAGE = "11111111-1111-4111-8111-111111111111";
@@ -84,6 +85,35 @@ describe("auditShippedContent", () => {
         const result = await auditShippedContent({ pack: pack(present), reader: readsEverything });
         expect(result.failures).toEqual([]);
         expect(result.checkedAssetCount).toBe(3);
+    });
+
+    it("does not require files for built-in fonts on UI elements", async () => {
+        const built = pack(present);
+        const elements = built.bundle.ui.uidoc.elements;
+        elements.root = element("root", { fontAssetId: "builtin:font:consolas" }, ["child"]);
+        elements.child = element("child", { fontAssetId: "builtin:font:trebuchet" });
+
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([]);
+        expect(result.checkedAssetCount).toBe(2);
+    });
+
+    it("skips built-in project fonts but still checks a missing font file in the same stack", async () => {
+        const built = pack(present);
+        const missing = "44444444-4444-4444-8444-444444444444";
+        (built.bundle as { fonts?: unknown }).fonts = [{ assetId: "builtin:font:consolas" }, { assetId: missing }];
+
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([{ assetId: missing, origin: "Project design", reason: "missing" }]);
+        expect(result.checkedAssetCount).toBe(4);
+    });
+
+    it("requires the real fallback file when a pack advertises it", async () => {
+        const built = { ...pack(present), fallbackFontAssetId: FALLBACK_FONT_ASSET_ID };
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([
+            { assetId: FALLBACK_FONT_ASSET_ID, origin: "Fallback font", reason: "missing" },
+        ]);
     });
 
     it("fails an asset the manifest does not list", async () => {

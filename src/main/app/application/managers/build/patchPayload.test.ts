@@ -73,6 +73,28 @@ describe("patch payload", () => {
         return appDir;
     }
 
+    it("carries the fallback font licence only when the patch introduces it", async () => {
+        const appDir = await writeLooseApp("with-font", {});
+        await fs.writeFile(path.join(appDir, "OFL.txt"), "font licence");
+        const before = await openPayload(appDir);
+        expect(before.names).not.toContain("OFL.txt");
+        const baseline = await digestPayload(before);
+        await before.close();
+        await fs.writeFile(path.join(appDir, "assets", "font.otf"), "font bytes");
+        await fs.writeFile(path.join(appDir, "pack.json"), JSON.stringify({
+            ...fixturePack({ font: "assets/font.otf" }), fallbackFontAssetId: "font",
+        }));
+        const after = await openPayload(appDir);
+        const next = await digestPayload(after);
+        await after.close();
+        for (const name of ["OFL.txt", "assets/font.otf"]) {
+            const digest = next.get(name)!;
+            expect(digest).toBeDefined();
+            expect(patchCarriesEntry(name, digest, baseline)).toBe(true);
+            expect(patchCarriesEntry(name, digest, next)).toBe(false);
+        }
+    });
+
     it("reads a loose payload as the manifest names it, and nothing else", async () => {
         const appDir = await writeLooseApp("loose", { "asset-1": "one", "asset-2": "two" });
         const payload = await openPayload(appDir);

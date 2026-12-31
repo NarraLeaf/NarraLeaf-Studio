@@ -26,8 +26,8 @@ import { TEAM_ATTACHMENT_MAX_BYTES } from "@shared/types/team";
 import { trustedCertificates } from "../vcs/authorityTrust";
 import { endpointOf } from "./TeamClient";
 
-/** The one shape an avatar is served under. The file is `<sha256>.<ext>`. */
-const AVATAR_PATH = /^\/api\/team\/v1\/avatars\/[^/?#]+\/[0-9a-f]{64}\.(png|jpg|webp)$/;
+/** The one shape an avatar is served under: the username, then the file `<sha256>.<ext>`. */
+const AVATAR_PATH = /^\/api\/team\/v1\/avatars\/([^/?#]+)\/[0-9a-f]{64}\.(png|jpg|webp)$/;
 
 /** Bigger than any avatar a server stores (it caps uploads at 2 MB before re-encoding). */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
@@ -42,13 +42,28 @@ export function isAvatarPath(path: string): boolean {
     return AVATAR_PATH.test(path);
 }
 
+/** What an avatar path names, or null for a path that is not one. */
+export function avatarPathParts(path: string): { username: string; extension: string } | null {
+    const matched = AVATAR_PATH.exec(path);
+    return matched === null ? null : { username: matched[1], extension: matched[2] };
+}
+
 /** Whether a path is one a picture beside a comment is served under. */
 export function isCommentPicturePath(path: string): boolean {
     return COMMENT_PICTURE_PATH.test(path);
 }
 
+/** The three image types a picture off a Team server may be. */
+export type AvatarImageType = "image/png" | "image/jpeg" | "image/webp";
+
+/** One picture's bytes and the type they say they are. */
+export interface AvatarImage {
+    readonly bytes: Buffer;
+    readonly type: AvatarImageType;
+}
+
 /** The image type the bytes themselves say they are, or null for anything else. */
-export function sniffAvatarType(bytes: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
+export function sniffAvatarType(bytes: Buffer): AvatarImageType | null {
     if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
         return "image/png";
     }
@@ -73,8 +88,13 @@ export interface AvatarTarget {
     readonly path: string;
 }
 
-/** Read one picture. Null for a path of the wrong shape, a refusal, or anything that is not an image. */
-export async function fetchAvatar(target: AvatarTarget): Promise<string | null> {
+/** A picture as a `data:` URL, which an `<img>` can draw with nothing else granted. */
+export function avatarDataUrl(bytes: Buffer, type: AvatarImageType): string {
+    return `data:${type};base64,${bytes.toString("base64")}`;
+}
+
+/** Read one picture's bytes. Null for a path of the wrong shape, a refusal, or anything that is not an image. */
+export async function fetchAvatarImage(target: AvatarTarget): Promise<AvatarImage | null> {
     const largest = isAvatarPath(target.path)
         ? AVATAR_MAX_BYTES
         : isCommentPicturePath(target.path) ? TEAM_ATTACHMENT_MAX_BYTES : null;
@@ -135,5 +155,11 @@ export async function fetchAvatar(target: AvatarTarget): Promise<string | null> 
         return null;
     }
     const type = sniffAvatarType(bytes);
-    return type === null ? null : `data:${type};base64,${bytes.toString("base64")}`;
+    return type === null ? null : { bytes, type };
+}
+
+/** Read one picture as a `data:` URL. Null for a path of the wrong shape, a refusal, or anything that is not an image. */
+export async function fetchAvatar(target: AvatarTarget): Promise<string | null> {
+    const image = await fetchAvatarImage(target);
+    return image === null ? null : avatarDataUrl(image.bytes, image.type);
 }

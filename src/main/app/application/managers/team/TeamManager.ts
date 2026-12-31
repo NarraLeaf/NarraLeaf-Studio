@@ -50,7 +50,8 @@ import { readSessionUses, sessionStanding, SESSION_USES_KEY } from "../vcs/serve
 import { keptTokenIsFor } from "../vcs/tokenAddress";
 import { recallServerToken } from "../vcs/serverTokens";
 import { installationId, machineLabel, studioAgent } from "./clientInstance";
-import { fetchAvatar, isAvatarPath, isCommentPicturePath } from "./avatarRequest";
+import { avatarDataUrl, fetchAvatar, fetchAvatarImage, isAvatarPath, isCommentPicturePath } from "./avatarRequest";
+import { readCachedAvatar, storeCachedAvatar } from "./avatarCache";
 import {
     pictureOfDataUrl,
     uploadAttachmentBytes,
@@ -264,30 +265,31 @@ export class TeamManager {
      * One account's avatar or one picture beside a comment, as a `data:` URL, or null.
      *
      * Read with the session's token because a server serves both only to a signed-in caller.
-     * A failed read is not remembered, so a server that was briefly away is asked again next time.
+     * An avatar is also kept on disk (see `avatarCache.ts`), so a face that was read once stays
+     * drawable while the server is away or the token has gone: a failed network read falls back to
+     * what was kept. A failed read is not remembered in memory, so a server that was briefly away
+     * is asked again next time.
      */
     avatar(remoteOrigin: string, path: string): Promise<string | null> {
         const comment = isCommentPicturePath(path);
         if (!comment && !isAvatarPath(path)) return Promise.resolve(null);
         const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
         const token = server === undefined ? null : this.tokenFor(remoteOrigin);
-        if (server === undefined || token === null) return Promise.resolve(null);
 
         // A comment's picture is far larger than a face and is asked for once per window, which keeps
         // what it reads; only avatars are kept here.
         if (comment) {
+            if (server === undefined || token === null) return Promise.resolve(null);
             return fetchAvatar({ authUrl: server.authUrl, token, userDataDir: this.app.getUserDataDir(), path }).catch(() => null);
         }
 
         const key = `${remoteOrigin}\n${path}`;
         const held = this.avatars.get(key);
         if (held !== undefined) return held;
-        const reading = fetchAvatar({ authUrl: server.authUrl, token, userDataDir: this.app.getUserDataDir(), path })
-            .catch(() => null)
-            .then((dataUrl) => {
-                if (dataUrl === null) this.avatars.delete(key);
-                return dataUrl;
-            });
+        const reading = this.readAvatar(remoteOrigin, path, server, token).then((dataUrl) => {
+            if (dataUrl === null) this.avatars.delete(key);
+            return dataUrl;
+        });
         this.avatars.set(key, reading);
         while (this.avatars.size > AVATAR_CACHE_LIMIT) {
             const oldest = this.avatars.keys().next().value;
@@ -295,6 +297,27 @@ export class TeamManager {
             this.avatars.delete(oldest);
         }
         return reading;
+    }
+
+    /**
+     * One avatar: fetched from its server where the session can be used, and read back from the
+     * cache on disk when it cannot or the answer is not a picture.
+     */
+    private async readAvatar(
+        remoteOrigin: string,
+        path: string,
+        server: VcsServerSession | undefined,
+        token: string | null,
+    ): Promise<string | null> {
+        const userDataDir = this.app.getUserDataDir();
+        if (server !== undefined && token !== null) {
+            const image = await fetchAvatarImage({ authUrl: server.authUrl, token, userDataDir, path }).catch(() => null);
+            if (image !== null) {
+                await storeCachedAvatar(userDataDir, remoteOrigin, path, image).catch(() => undefined);
+                return avatarDataUrl(image.bytes, image.type);
+            }
+        }
+        return readCachedAvatar(userDataDir, remoteOrigin, path);
     }
 
     /**

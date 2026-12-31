@@ -17,6 +17,11 @@ import {
     type AssetFolderWriteOptions,
 } from "../assetLibraryWrite";
 
+/** A folder may have been created even when some of its contents could not be pasted. */
+export type DuplicateGroupResult = RequestStatus<AssetGroup> & {
+    failedItems?: { name: string; code?: string; error?: string }[];
+};
+
 /** An empty group map — one record per category, in sidebar order. */
 function emptyGroupMap(): AssetGroupMap {
     const map = {} as AssetGroupMap;
@@ -285,6 +290,24 @@ export class GroupAssetsManager {
         };
     }
 
+    /** A move would close a cycle here, and a copy would start copying its own output. */
+    public checkGroupTarget(category: AssetCategory, groupId: string, parentId?: string): string | null {
+        this.assertGroups();
+        const seen = new Set([groupId]);
+        while (parentId) {
+            if (seen.has(parentId)) {
+                return `Circular folder destination: ${parentId}`;
+            }
+            seen.add(parentId);
+            const parent: AssetGroup | undefined = this.assetsGroups[category][parentId];
+            if (!parent) {
+                return `Parent group not found: ${parentId}`;
+            }
+            parentId = parent.parentGroupId;
+        }
+        return null;
+    }
+
     public async moveGroupToParent(
         category: AssetCategory,
         groupId: string,
@@ -301,12 +324,9 @@ export class GroupAssetsManager {
             };
         }
 
-        // Verify new parent group exists if provided
-        if (newParentGroupId && !this.assetsGroups![category][newParentGroupId]) {
-            return {
-                success: false,
-                error: `Parent group not found: ${newParentGroupId}`,
-            };
+        const rejected = this.checkGroupTarget(category, groupId, newParentGroupId);
+        if (rejected) {
+            return { success: false, error: rejected };
         }
 
         const previousParentGroupId = group.parentGroupId;
@@ -379,7 +399,7 @@ export class GroupAssetsManager {
         groupId: string,
         newParentGroupId?: string,
         options?: AssetFolderWriteOptions,
-    ): Promise<RequestStatus<AssetGroup>> {
+    ): Promise<DuplicateGroupResult> {
         this.assertGroups();
 
         const originalGroup = this.assetsGroups![category][groupId];
@@ -390,12 +410,18 @@ export class GroupAssetsManager {
             };
         }
 
+        const rejected = this.checkGroupTarget(category, groupId, newParentGroupId);
+        if (rejected) {
+            return { success: false, error: rejected };
+        }
+
         // Create new group with the same name (with " Copy" suffix)
         const newGroupResult = await this.createGroup(category, `${originalGroup.name} Copy`, newParentGroupId, options);
         if (!newGroupResult.success || !newGroupResult.data) {
             return newGroupResult;
         }
         const newGroup = newGroupResult.data;
+        const failedItems: NonNullable<DuplicateGroupResult["failedItems"]> = [];
 
         // Duplicate all assets in this group
         const assetsInGroup = this.categoryAssets(category).filter(
@@ -404,8 +430,9 @@ export class GroupAssetsManager {
 
         for (const asset of assetsInGroup) {
             const dupResult = await this.assetsService.duplicateAsset(asset);
-            if (dupResult.success && dupResult.data) {
-                await this.moveAssetToGroup(dupResult.data, newGroup.id);
+            const result = dupResult.success ? await this.moveAssetToGroup(dupResult.data, newGroup.id) : dupResult;
+            if (!result.success) {
+                failedItems.push({ name: asset.name, error: result.error, code: result.code });
             }
         }
 
@@ -415,7 +442,18 @@ export class GroupAssetsManager {
         );
 
         for (const childGroup of childGroups) {
-            await this.duplicateGroup(category, childGroup.id, newGroup.id, options);
+            const result = await this.duplicateGroup(category, childGroup.id, newGroup.id, options);
+            if (result.failedItems) {
+                for (const item of result.failedItems) {
+                    failedItems.push({ ...item, name: `${childGroup.name}/${item.name}` });
+                }
+            } else if (!result.success) {
+                failedItems.push({ name: childGroup.name, error: result.error, code: result.code });
+            }
+        }
+
+        if (failedItems.length) {
+            return { success: false, failedItems, error: "Some folder contents could not be copied" };
         }
 
         return {

@@ -42,7 +42,9 @@ export function TeamAvatar({ remoteOrigin, name, avatarUrl, className }: {
 /**
  * Avatars, remembered for as long as the window is open.
  *
- * An avatar's path is its content hash, so a remembered image can never be out of date.
+ * An avatar's path is its content hash, so a remembered image can never be out of date. The main
+ * process keeps a copy on disk too (see `avatarCache.ts`), so a face read before this window opened
+ * can still be drawn while its server is away.
  */
 const avatarImages = new Map<string, Promise<string | null>>();
 

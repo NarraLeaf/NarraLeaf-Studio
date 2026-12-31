@@ -6,6 +6,8 @@ import type { StoryDocument, StoryNoteBlock } from "@shared/types/story";
 import { applyProjectOp, projectDocumentPath } from "@shared/authority/project";
 import { createEmptyStoryDocument, createEmptyStoryLibraryIndex, createStoryLibraryEntry } from "@shared/story/storyModel";
 import { Services } from "@/lib/workspace/services/services";
+import { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
+import { flushPendingSaves } from "@/lib/workspace/services/autosave/flushPendingSaves";
 import { StoryService } from "@/lib/workspace/services/story/StoryService";
 import { HistoryService } from "@/lib/workspace/services/history/HistoryService";
 import { StorySceneEditorTab } from "../scene-editor/StorySceneEditorTab";
@@ -85,6 +87,7 @@ let story: StoryDocument;
 let sceneId: string;
 let service: StoryService;
 let history: HistoryService;
+let saveStatus: SaveStatusService;
 let pending: boolean;
 const ops: LiveStoryOp[] = [];
 const context = {
@@ -95,7 +98,9 @@ const context = {
                 case Services.Story: return service;
                 case Services.History: return history;
                 case Services.LocalBlueprint: return { listSavedVariables: () => [], listPersistentVariables: () => [] };
-                case Services.Character: return { listCharacter: () => [] };
+                case Services.SaveStatus: return saveStatus;
+                case Services.Assets: return { flushOwedWrites: async () => undefined };
+                case Services.Character: return { listCharacter: () => [], flushPendingChanges: async () => undefined };
                 case Services.Console: return { registerChannel: () => undefined };
                 default: return null;
             }
@@ -130,6 +135,7 @@ beforeEach(async () => {
     scene.rootBlockIds = ["a", "b"];
     scene.blocks = { a: note("a", "alpha"), b: note("b", "bravo") };
     service = new StoryService();
+    saveStatus = new SaveStatusService();
     history = new HistoryService();
     history.setContext(context as never);
     service.setContext(context as never);
@@ -150,6 +156,23 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("closing the scene script", () => {
+    it("reports a refused script, then sends the corrected draft on a workspace flush without blur", async () => {
+        const original = text;
+        edit(original + "\n  wait 一会儿");
+        await act(async () => {
+            expect((await flushPendingSaves(context as never)).flushed).toBe(false);
+        });
+        expect(ops).toEqual([]);
+        expect(text).toContain("wait 一会儿");
+        edit(original.replace("alpha", "mine"));
+        await act(async () => {
+            expect((await flushPendingSaves(context as never)).flushed).toBe(true);
+        });
+        expect(ops).toEqual([update("a", "mine")]);
+        close();
+        expect(ops).toHaveLength(1);
+    });
+
     it("sends the focused draft exactly once before closing without blur", () => {
         edit(text.replace("alpha", "mine"));
         close();

@@ -12,9 +12,12 @@ import { resolveDevModeAssetUrl } from "@/lib/ui-editor/runtime/devModeAssetUrls
 import { loadFontFaceFromUrl } from "@/lib/ui-editor/fonts/fontFaceFromUrl";
 import {
     getActiveProjectFontIds,
+    needsFontFallback,
     resolveFontStackIds,
     subscribeActiveProjectFonts,
+    withFontFallback,
 } from "@shared/typography/projectFonts";
+import { useStudioFallbackFont } from "@/lib/ui-editor/fonts/useStudioFallbackFont";
 
 export type EditorFontFamilyState = {
     cssFamily: string | null;
@@ -183,7 +186,12 @@ export function useEditorFontFamily(
         };
     }, [stackKey, assetId, context, hasWorkspace]);
 
-    return state;
+    const fallback = followProjectDefault && needsFontFallback(stackIds);
+    useStudioFallbackFont(fallback);
+    return useMemo(
+        () => fallback ? { ...state, cssFamily: withFontFallback(state.cssFamily) } : state,
+        [fallback, state],
+    );
 }
 
 /** The chosen font alone, for a caller that has opted out of the project stack. */

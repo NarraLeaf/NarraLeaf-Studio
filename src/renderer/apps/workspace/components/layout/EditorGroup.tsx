@@ -395,6 +395,12 @@ export function EditorGroup({ group }: EditorGroupProps) {
         setSelectedTabIds(prev => (prev.size === 0 ? prev : new Set()));
     }, [group.focus]);
 
+    const selectSingleTab = (tabId: string) => {
+        setSelectedTabIds(new Set([tabId]));
+        rangeAnchorTabIdRef.current = tabId;
+        activateTabFromStrip(tabId);
+    };
+
     const handleTabClick = (tabId: string, e: React.MouseEvent) => {
         e.stopPropagation();
 
@@ -428,9 +434,7 @@ export function EditorGroup({ group }: EditorGroupProps) {
             return;
         }
 
-        setSelectedTabIds(new Set([tabId]));
-        rangeAnchorTabIdRef.current = tabId;
-        activateTabFromStrip(tabId);
+        selectSingleTab(tabId);
     };
 
     const handleEditorBodyClick = () => {
@@ -546,7 +550,7 @@ export function EditorGroup({ group }: EditorGroupProps) {
                             else if (e.key === "End") next = group.tabs.length - 1;
                             if (next !== null) {
                                 e.preventDefault();
-                                activateTabFromStrip(group.tabs[next].id);
+                                selectSingleTab(group.tabs[next].id);
                             }
                         }}
                         onWheel={(e) => {

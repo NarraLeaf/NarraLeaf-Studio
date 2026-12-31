@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROPERTIES_PANEL_ID } from "@/apps/workspace/modules/properties/propertiesPanelId";
 import { SEARCH_PANEL_ID } from "@/apps/workspace/modules/search/searchPanelId";
+import { useHistoryScope } from "../../hooks/useHistoryScope";
 import { HistoryService } from "@/lib/workspace/services/history/HistoryService";
 import { projectHistoryScope, searchReplaceHistoryScope } from "@/lib/workspace/services/history/historyScopes";
 import { Services } from "@/lib/workspace/services/services";
@@ -24,7 +25,7 @@ const fixture = vi.hoisted(() => ({
     t: (key: string, params?: { step?: string }) => params?.step ? `${key}: ${params.step}` : key,
 }));
 
-vi.mock("../../context", () => ({ useWorkspace: () => ({ context: fixture.context }) }));
+vi.mock("../../context", () => ({ useWorkspace: () => ({ context: fixture.context, isInitialized: true }) }));
 vi.mock("../../registry", () => ({ useRegistry: () => fixture.registry }));
 vi.mock("@/lib/i18n", () => ({ useTranslation: () => ({ t: fixture.t }) }));
 vi.mock("@/lib/app/platform", () => ({ isMacPlatform: () => false }));
@@ -59,6 +60,7 @@ const SECOND_SCOPE = "ui-surface:second";
 describe("workspace history while the inspector has focus", () => {
     let history: HistoryService;
     let focus: FocusManager;
+    let store: UIStore;
     let keybindings: KeybindingService;
     let undoFirst: ReturnType<typeof vi.fn>;
     let undoSecond: ReturnType<typeof vi.fn>;
@@ -67,7 +69,7 @@ describe("workspace history while the inspector has focus", () => {
     beforeEach(() => {
         history = new HistoryService();
         focus = new FocusManager();
-        const store = new UIStore();
+        store = new UIStore();
         keybindings = new KeybindingService(focus, store);
         const ui = { focus, keybindings, getStore: () => store };
         fixture.context = {
@@ -115,6 +117,42 @@ describe("workspace history while the inspector has focus", () => {
         expect(history.canRedo(SECOND_SCOPE)).toBe(true);
         fireEvent.keyDown(document.body, { key: "z", ctrlKey: true, shiftKey: true });
         expect(redoSecond).toHaveBeenCalledOnce();
+    });
+
+    it("undoes the scene under the focused strip, including after its neighbour closes", () => {
+        function Scene({ tabId, scopeId }: { tabId: string; scopeId: string }) {
+            useHistoryScope({
+                tabId, scopeId, label: { key: "workspace.history.scope.storyScene" },
+                capture: () => 1, apply: () => {},
+            });
+            return null;
+        }
+        const undoProject = vi.fn();
+        history.pushCommand(projectHistoryScope(), {
+            label: { key: "workspace.history.entry.edit" }, undo: undoProject, redo: () => {},
+        });
+        store.restoreEditorLayout({
+            id: "main", focus: "b",
+            tabs: ["a", "b"].map(id => ({ id, title: id, component: () => null })),
+        });
+        render(<>
+            <WorkspaceUndoKeybindings />
+            <Scene tabId="a" scopeId={FIRST_SCOPE} />
+            <Scene tabId="b" scopeId={SECOND_SCOPE} />
+        </>);
+        act(() => {
+            focus.setFocus(FocusArea.Editor, "b");
+            focus.setFocus(FocusArea.EditorTabs, "main");
+        });
+        fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+        expect(undoSecond).toHaveBeenCalledOnce();
+        fireEvent.keyDown(document.body, { key: "z", ctrlKey: true, shiftKey: true });
+        expect(redoSecond).toHaveBeenCalledOnce();
+
+        act(() => { store.closeEditorTabInGroup("b", "main"); });
+        fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+        expect(undoFirst).toHaveBeenCalledOnce();
+        expect(undoProject).not.toHaveBeenCalled();
     });
 
     it("updates the Edit menu when the current editor scope changes", () => {

@@ -37,7 +37,11 @@ import {
     restrictRecordToAssetIds,
 } from "@shared/build/variantPayload";
 import { withoutLibraryTables } from "@shared/build/imageResizeEligibility";
+import { forEachUiAssetIdSlot } from "@shared/build/uiAssetSlots";
+import { blueprintDocumentGraphs } from "@shared/build/blueprintAssetSets";
+import { forEachBlueprintAssetSlot } from "@shared/build/blueprintAssetSlots";
 import type { DevModeBundle } from "@shared/types/devMode";
+import { FALLBACK_FONT_ASSET_ID } from "@shared/types/typography";
 import { resolveLaunchEntrySurface } from "@shared/types/ui-editor/entrySurface";
 import { sidecarTargetForPlatform, type NormalizedPluginManifestV2 } from "@shared/types/plugins";
 import { readProjectIconSet, resolveIconFile, resolveIconSource } from "@shared/types/projectIcons";
@@ -188,6 +192,8 @@ export type GameRuntimeArtifactCompileInput = {
     entry: GameRuntimeLaunchEntry;
     runtimeDistDir: string;
     runtimeVersion: string;
+    /** Resolved by the host alongside the default icon. The licence lives beside the font. */
+    fallbackFontPath?: string;
     /**
      * Where the project stood in version control when this compile was asked for.
      *
@@ -959,6 +965,21 @@ export async function compileGameRuntimeArtifact(
             target,
             manifest: assetManifest,
         });
+        const fallbackFontPath = input.fallbackFontPath && needsFallbackFont(bundle)
+            ? input.fallbackFontPath
+            : undefined;
+        if (fallbackFontPath) {
+            const id = FALLBACK_FONT_ASSET_ID;
+            const relativePath = target.kind === "sealed" ? gameRuntimeBundleAssetEntry(id) : `assets/${id}.otf`;
+            if (target.kind === "sealed") {
+                await target.writer.add(relativePath, await fs.readFile(fallbackFontPath));
+            } else {
+                await fs.copyFile(fallbackFontPath, path.join(appDir, relativePath));
+            }
+            assetManifest[id] = { id, type: "font", relativePath, ext: "otf", mimeType: "font/otf" };
+            // Keep the licence readable even when the game seals its assets.
+            await fs.copyFile(path.join(path.dirname(fallbackFontPath), "OFL.txt"), path.join(appDir, "OFL.txt"));
+        }
         // The desktop icon set feeds the window/dock; a web site instead gets
         // a favicon (best-effort - only a configured PNG qualifies).
         const projectIcon = shell === "web"
@@ -1033,6 +1054,7 @@ export async function compileGameRuntimeArtifact(
             // the document this game is: not the caller's copy from before the compile.
             entry: resolveLaunchEntrySurface(input.entry, bundle.ui.uidoc),
             bundle,
+            ...(fallbackFontPath ? { fallbackFontAssetId: FALLBACK_FONT_ASSET_ID } : {}),
             assets: shippedAssetManifest(assetManifest, mode, target.kind === "sealed"),
             plugins: packPlugins,
             ...(packPuppetRuntimes.length > 0 ? { puppetRuntimes: packPuppetRuntimes } : {}),
@@ -1828,6 +1850,30 @@ function shippedBundle(bundle: DevModeBundle, mode: "preview" | "production"): D
         return bundle;
     }
     return { ...bundle, storyLibrary: { ...bundle.storyLibrary, assetNames: {} } };
+}
+
+function needsFallbackFont(bundle: DevModeBundle): boolean {
+    if (!bundle.fonts?.length || bundle.fonts.some(entry => entry.assetId.startsWith("builtin:font:"))) {
+        return true;
+    }
+    let found = false;
+    forEachUiAssetIdSlot(bundle.ui.uidoc, slot => {
+        if (slot.key === "fontAssetId" && slot.read()?.startsWith("builtin:font:")) {
+            found = true;
+        }
+    });
+    // A literal wired to a font pin can also supply the font at runtime.
+    for (const graph of blueprintDocumentGraphs(bundle.ui.localBlueprints)) {
+        if (found) {
+            break;
+        }
+        forEachBlueprintAssetSlot(graph, slot => {
+            if (slot.kind === "font" && slot.read()?.startsWith("builtin:font:")) {
+                found = true;
+            }
+        });
+    }
+    return found;
 }
 
 /**

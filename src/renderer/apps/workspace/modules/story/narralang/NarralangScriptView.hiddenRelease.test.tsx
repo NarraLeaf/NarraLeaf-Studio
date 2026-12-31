@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
+import { flushPendingSaves } from "@/lib/workspace/services/autosave/flushPendingSaves";
 import { NarralangScriptView } from "./NarralangScriptView";
+
+const saveStatus = new SaveStatusService();
+const context = { services: { get: (id: string) => {
+    if (id === "saveStatus") return saveStatus;
+    throw new Error(`No service ${id}`);
+} } };
+vi.mock("../../../context", () => ({ useWorkspace: () => ({ context }) }));
 
 const fixture = vi.hoisted(() => {
     type TestModel = {
@@ -85,7 +94,7 @@ afterEach(() => {
 const committed = { kind: "committed" as const, diagnostics: [], renameIgnored: false };
 
 describe("NarralangScriptView hidden release", () => {
-    it("releases the editor view, keeps the model and draft, restores it on return, then commits a hidden close", async () => {
+    it.each(["flush", "close"])("keeps a hidden draft and commits it once on %s", async action => {
         const flushRef = { current: null as (() => boolean) | null };
         const commit = vi.fn(() => committed);
         const view = render(
@@ -168,8 +177,13 @@ describe("NarralangScriptView hidden release", () => {
             />,
         );
         act(() => vi.advanceTimersByTime(45_000));
+        if (action === "flush") {
+            expect((await flushPendingSaves(context as never)).flushed).toBe(true);
+            expect(commit).toHaveBeenCalledOnce();
+        }
         view.unmount();
         expect(commit).toHaveBeenCalledWith("say a\ndraft", null);
+        expect(commit).toHaveBeenCalledOnce();
         expect(model.dispose).toHaveBeenCalledTimes(1);
     });
 });

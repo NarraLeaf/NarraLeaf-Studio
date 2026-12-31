@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssetOrderManager } from "./AssetOrderManager";
 import { AssetsMetadataManager } from "./AssetsMetadataManager";
 import { AssetsService } from "../../core/AssetsService";
-import { AssetType } from "../assetTypes";
+import { AssetCategory, AssetType } from "../assetTypes";
 import { Services } from "../../services";
 import { clearWorkspaceAnomalies, getWorkspaceAnomalies } from "@/lib/workspace/recovery/anomalyLog";
 import { i18nStore } from "@/lib/i18n";
@@ -277,6 +277,10 @@ describe("a metadata shard that cannot be read", () => {
         (harness.service as any).dirtyTypes.add(AssetType.Image);
         await harness.service["flushPendingWrites"]();
         expect((harness.service as any).dirtyTypes.has(AssetType.Image)).toBe(true);
+
+        // The unreadable section and its order stay untouched without blocking shutdown.
+        harness.service.markOrderDirty(AssetCategory.Image);
+        await expect(harness.service.flushOwedWrites()).resolves.toBeUndefined();
     });
 
     it("leaves the sibling shards writable", async () => {

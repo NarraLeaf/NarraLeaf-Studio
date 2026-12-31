@@ -3,6 +3,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FocusManager } from "@/lib/workspace/services/ui/FocusManager";
+import { KeybindingService } from "@/lib/workspace/services/ui/KeybindingService";
 import { UIStore } from "@/lib/workspace/services/ui/UIStore";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { EditorGroup as EditorGroupType, EditorLayout } from "../../registry/types";
@@ -15,10 +16,10 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock("../../context", () => ({ useWorkspace: () => ({ context: fixture.context, recovery: true }) }));
 vi.mock("../../registry", () => ({ useRegistry: () => fixture.registry }));
-vi.mock("../../hooks", () => ({
-    useKeybinding: () => {},
-    contextual: (predicate: unknown) => predicate,
-    whenEditorTabsFocused: () => () => true,
+vi.mock("@/lib/app/platform", () => ({ isMacPlatform: () => false }));
+vi.mock("../../hooks", async () => ({
+    ...await import("../../hooks/keybinding/useKeybinding"),
+    ...await import("../../hooks/keybinding/conditions"),
     useMaxActiveEditors: () => 3,
 }));
 vi.mock("../../hooks/useShortcutLabels", () => ({ useShortcutLabels: () => ({ forBinding: () => undefined }) }));
@@ -65,7 +66,7 @@ describe("editor group focus", () => {
         const layout: EditorLayout = { id: "split", direction: "horizontal", ratio: 0.5, first: left, second: right };
         store.restoreEditorLayout(layout);
         focus.setFocus(FocusArea.Editor, "tab-right");
-        const ui = { focus, getStore: () => store };
+        const ui = { focus, keybindings: new KeybindingService(focus, store), getStore: () => store };
         fixture.context = { services: { get: () => ui } };
         fixture.registry = {
             editorLayout: layout,
@@ -90,5 +91,48 @@ describe("editor group focus", () => {
         fireEvent.click(screen.getByText("Left editor"));
         expect(changed).not.toHaveBeenCalled();
         unsubscribe();
+    });
+
+    it.each([
+        { key: "ArrowRight", shiftKey: false },
+        { key: "End", shiftKey: true },
+    ])("closes the tab reached with $key instead of the old selection", ({ key, shiftKey }) => {
+        vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+        const focus = new FocusManager();
+        const store = new UIStore();
+        const keybindings = new KeybindingService(focus, store);
+        const ui = { focus, keybindings, getStore: () => store };
+        fixture.context = { services: { get: () => ui } };
+        const group: EditorGroupType = {
+            id: "main", focus: "A",
+            tabs: ["A", "B", "C"].map(id => ({ id, title: id, component: () => null })),
+        };
+        store.restoreEditorLayout(group);
+        const closed: string[] = [];
+        fixture.registry = {
+            editorLayout: group,
+            closeEditorTab: (id: string) => closed.push(id),
+            closeEditorTabs: (ids: string[]) => closed.push(...ids),
+            setActiveEditorTab: (tabId: string) => {
+                store.setActiveEditorTabInGroup(tabId, group.id);
+                focus.setFocus(FocusArea.Editor, tabId);
+            },
+        };
+        keybindings.start();
+        try {
+            const view = render(<EditorGroup group={group} />);
+            fireEvent.click(screen.getByText("A"));
+            fireEvent.click(screen.getByText("B"), { shiftKey });
+            const current = () => store.getEditorLayout() as EditorGroupType;
+            view.rerender(<EditorGroup group={current()} />);
+            const strip = screen.getByText("B").closest("[tabindex]")!;
+            fireEvent.keyDown(strip, { key });
+            view.rerender(<EditorGroup group={current()} />);
+            expect(current().focus).toBe("C");
+            fireEvent.keyDown(strip, { key: "w", ctrlKey: true });
+            expect(closed).toEqual(["C"]);
+        } finally {
+            keybindings.stop();
+        }
     });
 });

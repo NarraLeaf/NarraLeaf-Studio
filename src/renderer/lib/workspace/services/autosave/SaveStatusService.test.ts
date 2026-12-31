@@ -296,11 +296,11 @@ describe("SaveStatusService while the workspace is frozen", () => {
             const settle = vi.fn();
 
             const deregister = service.registerPendingEdit(settle);
-            service.settlePendingEdits();
+            expect(await service.settlePendingEdits()).toBe(true);
             expect(settle).toHaveBeenCalledTimes(1);
 
             deregister();
-            service.settlePendingEdits();
+            expect(await service.settlePendingEdits()).toBe(true);
             expect(settle).toHaveBeenCalledTimes(1);
         });
 
@@ -313,7 +313,7 @@ describe("SaveStatusService while the workspace is frozen", () => {
 
             // Never throws: the callers block a window close on this, and a window that will not
             // close is a worse answer than a line that did not settle.
-            expect(() => service.settlePendingEdits()).not.toThrow();
+            expect(await service.settlePendingEdits()).toBe(false);
             expect(working).toHaveBeenCalledTimes(1);
             expect(log).toHaveBeenCalled();
         });
