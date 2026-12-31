@@ -50,6 +50,10 @@
 
 import { isValidLocaleCode, localeMatchesTag, type LocaleCode } from "./localization";
 
+/** Studio supplies this face outside the project's asset library. Its id stays stable across patches. */
+export const FALLBACK_FONT_ASSET_ID = "9e807304-00f1-4fcc-8e6e-11de3b51b819";
+export const FALLBACK_FONT_PATH = "fonts/SourceHanSansSC-Regular.otf";
+
 /**
  * One rung of the stack.
  *

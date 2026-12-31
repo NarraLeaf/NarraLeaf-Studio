@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { auditShippedContent, collectSurfaceAssetDemands } from "./shippedContentAudit";
 import type { GameRuntimePackV1 } from "@shared/types/gameRuntime";
+import { FALLBACK_FONT_ASSET_ID } from "@shared/types/typography";
 import type { UIDocument } from "@shared/types/ui-editor/document";
 
 const IMAGE = "11111111-1111-4111-8111-111111111111";
@@ -105,6 +106,14 @@ describe("auditShippedContent", () => {
         const result = await auditShippedContent({ pack: built, reader: readsEverything });
         expect(result.failures).toEqual([{ assetId: missing, origin: "Project design", reason: "missing" }]);
         expect(result.checkedAssetCount).toBe(4);
+    });
+
+    it("requires the real fallback file when a pack advertises it", async () => {
+        const built = { ...pack(present), fallbackFontAssetId: FALLBACK_FONT_ASSET_ID };
+        const result = await auditShippedContent({ pack: built, reader: readsEverything });
+        expect(result.failures).toEqual([
+            { assetId: FALLBACK_FONT_ASSET_ID, origin: "Fallback font", reason: "missing" },
+        ]);
     });
 
     it("fails an asset the manifest does not list", async () => {

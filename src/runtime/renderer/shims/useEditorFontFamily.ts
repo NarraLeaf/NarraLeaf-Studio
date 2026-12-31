@@ -3,8 +3,10 @@ import { resolveGameRuntimeAssetUrl } from "@/lib/ui-editor/runtime/gameRuntimeB
 import { loadRuntimeFontFace, registeredRuntimeFontCssFamily } from "../runtimeFontFaces";
 import {
     getActiveProjectFontIds,
+    needsFontFallback,
     resolveFontStackIds,
     subscribeActiveProjectFonts,
+    withFontFallback,
 } from "@shared/typography/projectFonts";
 
 export type EditorFontFamilyState = {
@@ -169,7 +171,11 @@ export function useEditorFontFamily(
         };
     }, [stackKey, assetId]);
 
-    return state;
+    const fallback = followProjectDefault && needsFontFallback(stackIds);
+    return useMemo(
+        () => fallback ? { ...state, cssFamily: withFontFallback(state.cssFamily) } : state,
+        [fallback, state],
+    );
 }
 
 /** The chosen font alone, for a caller that has opted out of the project stack. */

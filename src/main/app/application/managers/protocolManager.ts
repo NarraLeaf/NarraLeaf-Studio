@@ -6,6 +6,7 @@ import { createProjectCodePolicy } from "./protocol/projectCodePolicy";
 import { APP_SCHEME_PRIVILEGES, ProtocolHandler, ProtocolManager as IProtocolManager } from "./protocol/types";
 import { App } from "@/app/app";
 import { AppHost, AppProtocol } from "@shared/types/constants";
+import { FALLBACK_FONT_PATH } from "@shared/types/typography";
 import path from "path";
 import { pathToFileURL } from "url";
 import { resolveWindowIcon } from "@shared/constants/windowIcon";
@@ -150,6 +151,13 @@ export class ProtocolManager implements IProtocolManager {
             AppHost.Windows,
             this.app.isDevMode()
         );
+        windowsHandler.addRule({
+            include: requested => new URL(requested).pathname === `/${FALLBACK_FONT_PATH}`,
+            handler: () => ({
+                path: pathToFileURL(this.app.resolveResource(FALLBACK_FONT_PATH)).toString(),
+                noCache: false,
+            }),
+        });
         // The head detector's model and runtime, ahead of the bundle rule below - which would
         // otherwise look for them in dist/windows. See mlAssets.ts.
         windowsHandler.addRule({

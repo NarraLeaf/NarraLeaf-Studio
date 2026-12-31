@@ -110,7 +110,8 @@ function addResolvedAssetId(ctx: CollectContext, assetId: string): void {
     // anyway: this walk is keyed on exact property names, and the manifest check only ever caught
     // references to assets that had been removed. Those now fail their own fetch instead, which
     // costs one 404 and reports through the same failure list.
-    if (ctx.manifestIds && !ctx.manifestIds.has(assetId)) {
+    // A protected pack has no manifest to filter out CSS-only font stacks.
+    if (assetId.startsWith("builtin:font:") || (ctx.manifestIds && !ctx.manifestIds.has(assetId))) {
         return;
     }
     ctx.assetIds.add(assetId);
@@ -303,7 +304,7 @@ export function collectBlueprintWarmupAssets(source: SurfaceWarmupSource): { ass
     for (const graph of blueprintDocumentGraphs(source.blueprintDocument)) {
         forEachBlueprintAssetSlot(graph, slot => {
             const stored = slot.read();
-            if (!stored) {
+            if (!stored || stored.startsWith("builtin:font:")) {
                 return;
             }
             const members = slot.node.assetVariants?.[stored];

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GAME_RUNTIME_PACK_SCHEMA_VERSION, type GameRuntimePackV1 } from "@shared/types/gameRuntime";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument } from "@shared/types/ui-editor/document";
 import { UI_FRAME_ELEMENT_TYPE } from "@shared/types/ui-editor/frame";
+import { FALLBACK_FONT_ASSET_ID } from "@shared/types/typography";
+import { FALLBACK_FONT_FAMILY } from "@shared/typography/projectFonts";
 import {
     collectRuntimeBlueprintAssets,
     collectRuntimePackAssetIds,
@@ -464,6 +466,16 @@ describe("the project's default fonts", () => {
         return pack;
     }
 
+    it("warms the fallback file, not the CSS stack, even without a manifest", () => {
+        const pack = packWithDefaultFonts();
+        pack.fallbackFontAssetId = FALLBACK_FONT_ASSET_ID;
+        pack.assets.items = {};
+        const home = pack.bundle.ui.uidoc.surfaces.find(surface => surface.id === "home")!;
+        const ids = collectRuntimeSurfaceAssetIds(pack, home);
+        expect(ids).toContain(FALLBACK_FONT_ASSET_ID);
+        expect(ids).not.toContain("builtin:font:serif");
+    });
+
     it("warms with the first surface, ahead of what that surface names", () => {
         const pack = packWithDefaultFonts();
         const home = pack.bundle.ui.uidoc.surfaces.find(surface => surface.id === "home")!;
@@ -544,6 +556,11 @@ describe("deciding what an asset is", () => {
 
     it("registers a warmed font where the widgets will look for it", async () => {
         const pack = makePack();
+        pack.fallbackFontAssetId = FALLBACK_FONT_ASSET_ID;
+        pack.assets.items[FALLBACK_FONT_ASSET_ID] = {
+            ...pack.assets.items["component-font"],
+            id: FALLBACK_FONT_ASSET_ID,
+        };
         const home = pack.bundle.ui.uidoc.surfaces.find(surface => surface.id === "home")!;
         stubImages();
         vi.stubGlobal("fetch", () => Promise.resolve({ ok: true, status: 200, arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)) }));
@@ -565,6 +582,7 @@ describe("deciding what an asset is", () => {
         // The seam the whole warm-up hangs on: a face nobody can find is a face that gets loaded
         // again by the first widget that needs it.
         expect(registeredRuntimeFontCssFamily("component-font")).toBe(runtimeFontCssFamily("component-font"));
+        expect(registeredRuntimeFontCssFamily(FALLBACK_FONT_ASSET_ID)).toBe(FALLBACK_FONT_FAMILY);
     });
 });
 

@@ -209,10 +209,14 @@ const ASSET_ID_PROPERTY_NAMES = UI_ASSET_ID_PROPERTY_NAMES;
  * and for the same reason.
  */
 export function collectProjectFontDemands(pack: GameRuntimePackV1): ShippedAssetDemand[] {
-    return (pack.bundle.fonts ?? []).map(entry => ({
+    const demands = (pack.bundle.fonts ?? []).map(entry => ({
         assetId: entry.assetId.trim(),
         origin: "Project design",
     })).filter(demand => Boolean(demand.assetId));
+    if (pack.fallbackFontAssetId) {
+        demands.push({ assetId: pack.fallbackFontAssetId, origin: "Fallback font" });
+    }
+    return demands;
 }
 
 export function collectSurfaceAssetDemands(uidoc: UIDocument): ShippedAssetDemand[] {

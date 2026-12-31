@@ -16,9 +16,8 @@ import {
  *
  * Three hosts push, and none of them knows about the others - the editor from `BrandService`, Dev
  * Mode from the bundle it was handed, the shipped game from the pack it booted with. A host that has
- * pushed nothing reads the empty stack, which is the right answer for all three: no default font is
- * what a project that has never opened the Design surface has, and it renders exactly like a build
- * made before this existed.
+ * pushed nothing reads the empty stack. The bundled fallback is added when writing CSS, so it
+ * never becomes a project asset or an editable entry in the stack.
  *
  * ## The language is state here, not an argument at the call site
  *
@@ -147,6 +146,36 @@ export function subscribeActiveProjectFonts(listener: () => void): () => void {
 
 export function getActiveProjectFontsRevision(): number {
     return activeRevision;
+}
+
+export const FALLBACK_FONT_FAMILY = "NarraLeaf Source Han Sans SC";
+
+/** A locale filtering out every project font does not mean the build shipped a fallback. */
+export function needsFontFallback(stackIds: readonly string[]): boolean {
+    return activeEntries.length === 0 || stackIds.some(id => id.startsWith("builtin:font:"));
+}
+
+/**
+ * The built-in stacks end in generic families. Keep these last so a missing named face can
+ * reach the project's fonts and then the bundled face. A generic chosen as the primary family
+ * (e.g. monospace) keeps its place.
+ */
+export function withFontFallback(cssFamily: string | null): string {
+    const fallback = `"${FALLBACK_FONT_FAMILY}"`;
+    if (!cssFamily) {
+        return `system-ui, ${fallback}, sans-serif`;
+    }
+    const families = cssFamily.split(", ");
+    const named: string[] = [];
+    const generic: string[] = [];
+    for (const family of families) {
+        if (named.length && /^(sans-serif|serif|monospace)$/.test(family)) {
+            generic.push(family);
+        } else {
+            named.push(family);
+        }
+    }
+    return [...named, fallback, ...generic].join(", ");
 }
 
 /**
