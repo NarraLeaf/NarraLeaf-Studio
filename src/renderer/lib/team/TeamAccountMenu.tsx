@@ -10,9 +10,11 @@ import type { GlobalStateType } from "@shared/types/state/globalState";
 import type { TeamAccountProfile } from "@shared/types/team";
 import type { VcsServerSession } from "@shared/types/vcs";
 
+import { ACCOUNT_AVATARS_KEY, accountAvatarKey, useAccountAvatars } from "./accountAvatars";
 import { TeamAvatar } from "./TeamAvatar";
 import { getProfile } from "./teamCall";
 import { useTeamConnection } from "./useTeam";
+import { useTeamReconnecting } from "./useTeamLatency";
 
 /** What the card's lower sections are told about the moment they are drawn in. */
 export interface TeamAccountMenuState {
@@ -32,7 +34,8 @@ export interface TeamAccountMenuState {
  *
  * **Draws nothing without a sign-in to `remoteOrigin`.** A server that is not answering still
  * shows the account, from what was recorded at sign-in: dimmed, with the card saying it is not
- * connected, and with its monogram unless its avatar was already read in this window.
+ * connected, and with the avatar read for it last (from the cache) or its monogram when there is
+ * none. While a session that was up is on its way back, the face wears a spinning ring.
  */
 export function TeamAccountMenu({
     remoteOrigin,
@@ -53,6 +56,8 @@ export function TeamAccountMenu({
     const { t } = useTranslation();
     const { servers } = useServers();
     const connection = useTeamConnection(remoteOrigin);
+    const rememberedAvatars = useAccountAvatars();
+    const reconnecting = useTeamReconnecting(remoteOrigin, connection);
     const ready = connection.state === "ready" && connection.account !== undefined;
     // Not answering, and refusing the token kept here, are two different sentences: waiting fixes
     // the first, and only signing in again fixes the second.
@@ -85,6 +90,20 @@ export function TeamAccountMenu({
         };
     }, [ready, remoteOrigin, connection.since, open]);
 
+    // The avatar path last read for the account, kept in global state so a window that opens while
+    // the server is away still knows which picture to ask the main process's cache for.
+    useEffect(() => {
+        // A profile from the account this window was showing a moment ago is not this server's:
+        // the connection still describing another server means the old profile has not cleared yet.
+        if (remoteOrigin === null || profile === null || connection.remoteOrigin !== remoteOrigin) return;
+        const key = accountAvatarKey(remoteOrigin, profile.username);
+        if (profile.avatarUrl === rememberedAvatars[key]) return;
+        const next = { ...rememberedAvatars };
+        if (profile.avatarUrl === undefined) delete next[key];
+        else next[key] = profile.avatarUrl;
+        void getInterface().app.state.setGlobalState(ACCOUNT_AVATARS_KEY, next);
+    }, [remoteOrigin, profile, rememberedAvatars, connection.remoteOrigin]);
+
     useEffect(() => {
         if (!open) return;
         const away = (event: MouseEvent) => {
@@ -107,6 +126,12 @@ export function TeamAccountMenu({
 
     const username = profile?.username ?? account.username;
     const displayName = profile?.displayName ?? account.displayName ?? username;
+    // The profile read this session where there is one, and the path remembered from an earlier
+    // one while the server is away - so the face it showed is drawn from the cache instead of a
+    // monogram. A profile that says the account has no avatar says so: no remembered path is used.
+    const avatarUrl = profile !== null
+        ? profile.avatarUrl
+        : rememberedAvatars[accountAvatarKey(remoteOrigin, username)];
     // The organisation the account belongs to is the server it signed in to: named as the status
     // bar and the account rows below name it, so the three read the same.
     const organisation = stored
@@ -122,12 +147,12 @@ export function TeamAccountMenu({
                 data-tip={ready ? displayName : `${displayName} · ${t(offlineKey)}`}
                 aria-expanded={open}
                 onClick={() => setOpen((value) => !value)}
-                className="flex h-8 w-8 items-center justify-center rounded-md transition-colors cursor-default hover:bg-fill"
+                className="relative flex h-8 w-8 items-center justify-center rounded-md transition-colors cursor-default hover:bg-fill"
             >
                 <TeamAvatar
                     remoteOrigin={remoteOrigin}
                     name={username}
-                    avatarUrl={profile?.avatarUrl}
+                    avatarUrl={avatarUrl}
                     className={cn(
                         // The same visual weight as the 16px glyphs beside it, inside the same 32px
                         // square; the team project's ring stays inside that square too.
@@ -136,6 +161,13 @@ export function TeamAccountMenu({
                         ringed && "ring-2 ring-primary ring-offset-1 ring-offset-surface-sunken",
                     )}
                 />
+                {reconnecting && (
+                    <span
+                        aria-hidden
+                        data-team-account-reconnecting
+                        className="pointer-events-none absolute inset-0 animate-spin rounded-full border-2 border-edge border-t-primary"
+                    />
+                )}
             </button>
             {open && (
                 <div
@@ -149,7 +181,7 @@ export function TeamAccountMenu({
                         <TeamAvatar
                             remoteOrigin={remoteOrigin}
                             name={username}
-                            avatarUrl={profile?.avatarUrl}
+                            avatarUrl={avatarUrl}
                             className="h-10 w-10 text-sm"
                         />
                         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -208,6 +240,7 @@ export function TeamAccountMenuAccounts({ servers, active, onChoose }: {
     active: string | null;
     onChoose: (remoteOrigin: string) => void;
 }) {
+    const avatars = useAccountAvatars();
     return (
         <div data-team-accounts className="mt-3 flex flex-col gap-0.5 border-t border-edge pt-2">
             {servers.map((server) => {
@@ -222,7 +255,12 @@ export function TeamAccountMenuAccounts({ servers, active, onChoose }: {
                         onClick={() => onChoose(server.remoteOrigin)}
                         className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left transition-colors cursor-default hover:bg-fill"
                     >
-                        <TeamAvatar remoteOrigin={server.remoteOrigin} name={username} className="h-5 w-5" />
+                        <TeamAvatar
+                            remoteOrigin={server.remoteOrigin}
+                            name={username}
+                            avatarUrl={avatars[accountAvatarKey(server.remoteOrigin, username)]}
+                            className="h-5 w-5"
+                        />
                         <span className="flex min-w-0 flex-1 flex-col">
                             <span className="truncate text-sm text-fg">{server.account.displayName ?? username}</span>
                             <span className="truncate text-2xs text-fg-subtle">{serverDisplayName(server)}</span>

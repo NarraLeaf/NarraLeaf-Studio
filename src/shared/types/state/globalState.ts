@@ -608,6 +608,15 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "team.activeAccount": { remoteOrigin: string; chosenAt: number } | null;
     /**
+     * The avatar path last read for each Team account, keyed by server and username.
+     *
+     * Kept so a window that opens while the server is away still knows which picture to ask the
+     * cache for: a server serves avatars only to a signed-in caller, so the profile cannot be
+     * read then. The path carries its picture's content hash, so a value here cannot go stale.
+     * Written by the account menu whenever a profile is read, and never sent anywhere.
+     */
+    "team.accountAvatars": Record<string, string>;
+    /**
      * Where the launcher lists the projects on a Team server: in the Projects tab beside the
      * ones on this disk, or in the Team tab on their own. See
      * lib/settings/teamProjectsPlacement.
@@ -701,6 +710,7 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     // be calling itself the same thing.
     "team.machineLabel": "",
     "team.activeAccount": null,
+    "team.accountAvatars": {},
     "team.projectsPlacement": "projects",
     [AGENT_FOLLOW_KEY]: AGENT_FOLLOW_DEFAULT,
 };

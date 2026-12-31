@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamConnection } from "@shared/types/team";
 import { TeamAccountAvatar } from "./TeamAccountAvatar";
@@ -25,11 +25,19 @@ const ORIGIN = "lore://team.example.lan:41337";
 
 const state = vi.hoisted(() => ({
     connection: null as TeamConnection | null,
+    connectionListeners: [] as ((payload: { connection: TeamConnection }) => void)[],
     documents: { view: null as unknown, target: null as { remoteOrigin: string; project: string } | null },
     visible: true,
     projectOrigin: "lore://team.example.lan:41337" as string | null,
     servers: [] as { remoteOrigin: string; signedInAt: number; name?: string; account?: { userId: string; username: string; displayName: string } }[],
     calls: [] as { method: string; params: unknown }[],
+    /** Global state, written and broadcast the way the main process does. */
+    global: {} as Record<string, unknown>,
+    globalListeners: [] as ((change: { key: string; value: unknown }) => void)[],
+    /** The avatar path this account's profile carries, when it has one. */
+    profileAvatarUrl: undefined as string | undefined,
+    /** What the main process hands back for an avatar read. */
+    avatarDataUrl: null as string | null,
 }));
 
 vi.mock("./TeamProjectContext", () => ({
@@ -55,7 +63,12 @@ vi.mock("@/lib/app/bridge", () => ({
                             ok: true,
                             value: {
                                 profile: username === "lightdust"
-                                    ? { username, displayName: "Light Dust", bio: "Writes the night scenes" }
+                                    ? {
+                                        username,
+                                        displayName: "Light Dust",
+                                        bio: "Writes the night scenes",
+                                        ...(state.profileAvatarUrl === undefined ? {} : { avatarUrl: state.profileAvatarUrl }),
+                                    }
                                     : { username, displayName: "Sin Yoo" },
                             },
                         },
@@ -78,10 +91,13 @@ vi.mock("@/lib/app/bridge", () => ({
                 }
                 return Promise.resolve({ success: false });
             },
-            avatar: () => Promise.resolve({ success: true, data: { dataUrl: null } }),
+            avatar: () => Promise.resolve({ success: true, data: { dataUrl: state.avatarDataUrl } }),
             subscribe: () => Promise.resolve({ success: true, data: { ok: true, value: {} } }),
             unsubscribe: () => Promise.resolve({ success: true }),
-            onConnectionChanged: () => ({ cancel: vi.fn() }),
+            onConnectionChanged: (listener: (payload: { connection: TeamConnection }) => void) => {
+                state.connectionListeners.push(listener);
+                return { cancel: () => { state.connectionListeners = state.connectionListeners.filter((entry) => entry !== listener); } };
+            },
             onEvent: () => ({ cancel: vi.fn() }),
         },
         vcs: {
@@ -89,8 +105,19 @@ vi.mock("@/lib/app/bridge", () => ({
         },
         app: {
             state: {
-                getGlobalState: () => Promise.resolve({ success: true, data: { value: state.visible } }),
-                onGlobalStateChanged: () => ({ cancel: vi.fn() }),
+                getGlobalState: (key: string) => Promise.resolve({
+                    success: true,
+                    data: { value: key === "ui.teamAvatar.visible" ? state.visible : state.global[key] },
+                }),
+                setGlobalState: (key: string, value: unknown) => {
+                    state.global[key] = value;
+                    for (const listener of [...state.globalListeners]) listener({ key, value });
+                    return Promise.resolve({ success: true, data: undefined });
+                },
+                onGlobalStateChanged: (listener: (change: { key: string; value: unknown }) => void) => {
+                    state.globalListeners.push(listener);
+                    return { cancel: () => { state.globalListeners = state.globalListeners.filter((entry) => entry !== listener); } };
+                },
             },
         },
     }),
@@ -120,11 +147,16 @@ async function draw() {
 
 beforeEach(() => {
     state.connection = null;
+    state.connectionListeners = [];
     state.documents = { view: null, target: null };
     state.visible = true;
     state.projectOrigin = ORIGIN;
     state.servers = [];
     state.calls = [];
+    state.global = {};
+    state.globalListeners = [];
+    state.profileAvatarUrl = undefined;
+    state.avatarDataUrl = null;
 });
 afterEach(cleanup);
 
@@ -211,6 +243,66 @@ describe("while the server is not answering", () => {
         const { container } = await draw();
         fireEvent.click(container.querySelector("[data-team-account]")!);
         expect(container.querySelector("[data-team-account-online]")).toBeNull();
+    });
+});
+
+describe("the face across a lost connection", () => {
+    const signedIn = { remoteOrigin: ORIGIN, signedInAt: 1, account: { userId: "1", username: "lightdust", displayName: "Light Dust" } };
+    const AVATAR = `/api/team/v1/avatars/lightdust/${"a".repeat(64)}.png`;
+    const IMAGE = "data:image/png;base64,iVBORw0KGgo=";
+
+    function announce(connection: TeamConnection): void {
+        act(() => {
+            for (const listener of [...state.connectionListeners]) listener({ connection });
+        });
+    }
+
+    it("draws the avatar remembered from an earlier run while the server is not answering", async () => {
+        state.servers = [signedIn];
+        state.global["team.accountAvatars"] = { [`${ORIGIN}\nlightdust`]: AVATAR };
+        state.avatarDataUrl = IMAGE;
+        const { container } = await draw();
+        await waitFor(() => expect(container.querySelector("[data-team-account] img")).not.toBeNull());
+        expect(container.querySelector("[data-team-account] img")?.getAttribute("src")).toBe(IMAGE);
+        // Offline is still shown: the face is dimmed, and the account reads as not connected.
+        expect(container.querySelector("[data-team-account]")?.getAttribute("data-team-account")).toBe("offline");
+        expect(container.querySelector("[data-team-account]")?.getAttribute("data-tip")).toContain("workspace.shell.team.account.offline");
+    });
+
+    it("remembers the avatar path the profile carried, so a later window can draw it offline", async () => {
+        state.connection = ready();
+        state.profileAvatarUrl = AVATAR;
+        state.avatarDataUrl = IMAGE;
+        const { container } = await draw();
+        await waitFor(() => expect(state.global["team.accountAvatars"]).toEqual({ [`${ORIGIN}\nlightdust`]: AVATAR }));
+        await waitFor(() => expect(container.querySelector("[data-team-account] img")?.getAttribute("src")).toBe(IMAGE));
+    });
+
+    it("wears a spinning ring while a session that was up is on its way back", async () => {
+        state.connection = ready();
+        const { container } = await draw();
+        expect(container.querySelector("[data-team-account-reconnecting]")).toBeNull();
+
+        announce({ ...ready(), state: "connecting" });
+        expect(container.querySelector("[data-team-account-reconnecting]")).not.toBeNull();
+        expect(container.querySelector("[data-team-account]")?.getAttribute("data-team-account")).toBe("offline");
+
+        announce(ready());
+        expect(container.querySelector("[data-team-account-reconnecting]")).toBeNull();
+    });
+
+    it("does not wear the ring when the token was refused, since that is not coming back on its own", async () => {
+        state.connection = ready();
+        const { container } = await draw();
+        announce({ remoteOrigin: ORIGIN, state: "offline", capabilities: [], problem: { kind: "signed-out" }, since: 2 });
+        expect(container.querySelector("[data-team-account-reconnecting]")).toBeNull();
+    });
+
+    it("does not wear the ring for a first connection that has never been up", async () => {
+        state.connection = { remoteOrigin: ORIGIN, state: "connecting", capabilities: [], since: 1 };
+        state.servers = [signedIn];
+        const { container } = await draw();
+        expect(container.querySelector("[data-team-account-reconnecting]")).toBeNull();
     });
 });
 
