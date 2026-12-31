@@ -26,6 +26,7 @@ import { isScriptSourcePath } from "@shared/project/scriptsDirectory";
 import { StorySceneEditorTab } from "@/apps/workspace/modules/story/scene-editor/StorySceneEditorTab";
 import {
     getStorySceneEditorTabId,
+    withoutDraftJump,
     type StorySceneEditorTabPayload,
 } from "@/apps/workspace/modules/story/scene-editor/storySceneEditorTabId";
 import { createStoryMotionEditorTab } from "@/apps/workspace/modules/story-motion/StoryMotionEditorTab";
@@ -310,7 +311,7 @@ function serializeTabContent(tab: EditorTabDefinition): SerializedTabContent | n
         return { kind: "blueprintScript", scriptRef, title: tab.title };
     }
     if (tab.id.startsWith(STORY_SCENE_TAB_PREFIX) && isStorySceneEditorPayload(tab.payload)) {
-        return { kind: "storyScene", title: tab.title, payload: tab.payload };
+        return { kind: "storyScene", title: tab.title, payload: withoutDraftJump(tab.payload) };
     }
     if (tab.id.startsWith(STORY_MOTION_TAB_PREFIX) && isStoryMotionEditorPayload(tab.payload)) {
         return { kind: "storyMotion", title: tab.title, payload: tab.payload };
@@ -751,13 +752,20 @@ function buildTabDefinitionContent(ctx: WorkspaceContext, entry: SerializedTab):
         if (!storyService.getStoryEntry(entry.payload.storyId)) {
             return null;
         }
+        // A cold session can precede the story's first read. The scene editor checks again
+        // when the document arrives.
+        const document = storyService.getLoadedStoryDocument(entry.payload.storyId);
+        if (document && !document.scenes[entry.payload.sceneId]) {
+            return null;
+        }
         return {
             id: getStorySceneEditorTabId(entry.payload.storyId, entry.payload.sceneId),
             title: entry.title,
             icon: storyIcon(),
             component: StorySceneEditorTab,
             closable: true,
-            payload: entry.payload,
+            // Older sessions saved the flow-map gesture alongside the scene.
+            payload: withoutDraftJump(entry.payload),
         };
     }
     if (entry.kind === "storyMotion") {

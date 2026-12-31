@@ -1066,6 +1066,12 @@ export function useAssetActions({
                             const dupResult = await svc.duplicateGroup(g.category, g.id, groupIdFor(g.category));
                             if (dupResult.success) {
                                 pastedCount += 1;
+                            } else if (dupResult.failedItems) {
+                                // The folder itself arrived. Name only the entries missing from it.
+                                pastedCount += 1;
+                                for (const item of dupResult.failedItems) {
+                                    noteFailure(`${g.name}/${item.name}`, item);
+                                }
                             } else {
                                 noteFailure(g.name, dupResult);
                             }

@@ -26,7 +26,8 @@ import type { AssetsService } from "@/lib/workspace/services/core/AssetsService"
 import { useAssetObjectUrl } from "@/lib/workspace/hooks/useAssetObjectUrl";
 import { useAssetFieldNotice } from "@/lib/workspace/hooks/useAssetFieldNotice";
 import { AssetSelector } from "@/apps/workspace/modules/assets/components/AssetSelector";
-import type { StorySceneEditorTabPayload } from "./storySceneEditorTabId";
+import { withoutDraftJump, type StorySceneEditorTabPayload } from "./storySceneEditorTabId";
+import { closeStorySceneEditorTabs } from "../panel/closeStoryEditorTabs";
 import {
     STORY_ACTION_CREATE_REQUEST_EVENT,
     STORY_ACTION_CREATOR_PANEL_ID,
@@ -1387,6 +1388,14 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
      * while the list was still loading, found no scroller, and was never asked again.
      */
     const listLoading = editor.loading;
+    // A session can be restored before the story has loaded. A failed read is still worth
+    // showing, so only retire the tab when its own document proves the scene is gone.
+    useEffect(() => {
+        if (listLoading || !editor.context || !payload || !editor.document || editor.document.id !== payload.storyId || editor.scene) {
+            return;
+        }
+        closeStorySceneEditorTabs(editor.context.services.get<UIService>(Services.UI), payload.storyId, [payload.sceneId]);
+    }, [listLoading, editor.context, editor.document, editor.scene, payload]);
     const deepLinkBlockId = payload?.activeBlockId ?? null;
     // What counts as "this navigation, already handled". The token is part of it so that asking for
     // the same row twice is two navigations rather than one (see `StorySceneEditorTabPayload`).
@@ -1610,8 +1619,18 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         // reveal driver waits for the slot rather than looking for it exactly one frame later: the
         // list is windowed, so on a long chapter that single look found nothing and the page stayed
         // where it was.
-        editor.startJumpDraft(draftJump);
-    }, [active, listLoading, draftJump, rowCount, editor.scene, editor.startJumpDraft]);
+        if (editor.startJumpDraft(draftJump)) {
+            didRestoreRef.current = editor.scene.id;
+        }
+        // A cold remount loses the handled-token ref. Consume this request in the tab too,
+        // without overwriting a newer navigation that has already replaced the payload.
+        if (editor.context && payload) {
+            const tabs = editor.context.services.get<UIService>(Services.UI).editor;
+            if (tabs.getPayload(tabId) === payload) {
+                tabs.updatePayload(tabId, withoutDraftJump(payload));
+            }
+        }
+    }, [active, listLoading, draftJump, rowCount, editor.scene, editor.startJumpDraft, editor.context, payload, tabId]);
 
     // Dev Mode play head: follow the running row in place when this editor owns the scene.
     // Uses the plain row-select visual — never `revealBlock` (which would flip the author's

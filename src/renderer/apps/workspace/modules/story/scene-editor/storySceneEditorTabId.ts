@@ -43,6 +43,11 @@ export type StorySceneEditorTabPayload = {
     draftJump?: StorySceneEditorDraftJump;
 };
 
+/** A flow-map drag is a one-time editing request. Only the scene and its navigation state survive it. */
+export function withoutDraftJump({ draftJump: _draftJump, ...payload }: StorySceneEditorTabPayload): StorySceneEditorTabPayload {
+    return payload;
+}
+
 /**
  * The next {@link StorySceneEditorTabPayload.revealToken}.
  *

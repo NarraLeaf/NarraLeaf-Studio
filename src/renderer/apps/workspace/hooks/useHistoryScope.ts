@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "../context";
+import { collectEditorGroups } from "../components/layout/editorCommandsModel";
 import { HistoryService, type HistoryScope } from "@/lib/workspace/services/history/HistoryService";
 import type { HistoryLabel, HistoryScopeId } from "@/lib/workspace/services/history/historyModel";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
@@ -75,10 +76,15 @@ export function useHistoryScope<S>(options: {
             return;
         }
         const uiService = context.services.get<UIService>(Services.UI);
+        const store = uiService.getStore();
         const claim = (focus: FocusContext) => {
-            if (focus.area === FocusArea.Editor && focus.targetId === tabId) {
+            // The strip names a group, not a tab. Each half of a split has a current tab.
+            const ownsFocus = focus.area === FocusArea.EditorTabs
+                ? collectEditorGroups(store.getEditorLayout()).some(group => group.id === focus.targetId && group.focus === tabId)
+                : focus.area === FocusArea.Editor && focus.targetId === tabId;
+            if (ownsFocus) {
                 history.setActiveScope(scopeId);
-            } else if (history.getActiveScopeId() === scopeId && !isEditorOwnedFocus(focus)) {
+            } else if (history.getActiveScopeId() === scopeId && !isEditorOwnedFocus(focus, tabId)) {
                 // Moving into the property inspector is not leaving this editor: everything the
                 // inspector writes lands in this very stack. Disowning the scope there left the
                 // author's own Ctrl+Z, pressed where they had just made the edit, with nothing to
@@ -88,8 +94,16 @@ export function useHistoryScope<S>(options: {
         };
         claim(uiService.focus.getFocus());
         const unsubscribe = uiService.focus.onFocusChange(claim);
+        // Closing a tab can reveal a different editor without focus leaving the strip.
+        const unsubscribeLayout = store.getEvents().on("editorLayoutChanged", () => {
+            const focus = uiService.focus.getFocus();
+            if (focus.area === FocusArea.EditorTabs) {
+                claim(focus);
+            }
+        });
         return () => {
             unsubscribe();
+            unsubscribeLayout();
             if (history.getActiveScopeId() === scopeId) {
                 history.setActiveScope(null);
             }

@@ -4,6 +4,7 @@ import { EditorComponentProps } from "../../../types";
 import { useWorkspace } from "../../../../context";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
+import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import { AssetsService } from "@/lib/workspace/services/core/AssetsService";
 import { FileSystemService } from "@/lib/workspace/services/core/FileSystem";
 import { UIService } from "@/lib/workspace/services/core/UIService";
@@ -290,7 +291,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
      * that caches on it keeps serving the previous save.
      */
     const save = useCallback(async () => {
-        const model = editorRef.current?.getModel();
+        const model = retainedModelRef.current ?? editorRef.current?.getModel();
         if (!context || !asset || !model) {
             return false;
         }
@@ -803,6 +804,12 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     }, [freeze.frozen, loading]);
 
     // ---- flush points -------------------------------------------------------
+
+    useEffect(() => context?.services.get<SaveStatusService>(Services.SaveStatus).registerPendingEdit(async () => {
+        // A lossy buffer intentionally has no timer. Report it without overriding the interlock.
+        if (lossyRef.current && modifiedRef.current) return false;
+        return await flush() && !modifiedRef.current;
+    }), [context, flush]);
 
     useEffect(() => {
         if (active) {

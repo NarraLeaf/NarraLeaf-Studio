@@ -24,16 +24,17 @@ export type FlushPendingSavesResult = {
 
 type FlushTarget = {
     labelKey: TranslationKey;
+    after?: Promise<boolean>;
     flush: () => Promise<void>;
 };
 
-function withTimeout(promise: Promise<void>, timeoutMs: number, label: string): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`${label} did not finish within ${timeoutMs}ms`)), timeoutMs);
-        promise.then(
-            () => {
+        Promise.resolve(promise).then(
+            value => {
                 clearTimeout(timer);
-                resolve();
+                resolve(value);
             },
             error => {
                 clearTimeout(timer);
@@ -51,18 +52,19 @@ function withTimeout(promise: Promise<void>, timeoutMs: number, label: string): 
  * its own (already bounded) timer, and the asset library because it has no timer at all: it writes
  * as it changes, and what it can still owe is a write the disk refused.
  */
-function collectTargets(ctx: WorkspaceContext): { targets: FlushTarget[]; editorSettleFailed: boolean } {
+function collectTargets(ctx: WorkspaceContext, timeoutMs: number): { targets: FlushTarget[]; editorsSettled: Promise<boolean> } {
     const targets: FlushTarget[] = [];
-    let editorSettleFailed = false;
+    let editorsSettled = Promise.resolve(true);
 
     try {
         const saveStatus = ctx.services.get<SaveStatusService>(Services.SaveStatus);
         // Open editors first, and before the savers are even listed. A row that is open for editing
         // holds its words in the field until something moves them into the document; a flush that
         // asked only the savers would write every document except the one the author is typing
-        // into. Settling is synchronous, so by the time the savers are collected below the story's
-        // saver already owes the disk the line that was in the field.
-        editorSettleFailed = saveStatus.settlePendingEdits() === false;
+        // into. Story edits settle synchronously, so join any in-flight document writes now.
+        editorsSettled = withTimeout(
+            saveStatus.settlePendingEdits(), timeoutMs, translate("workspace.shell.save.stores.openEditors"),
+        ).catch(() => false);
         for (const { labelKey, saver } of saveStatus.listSavers()) {
             targets.push({ labelKey, flush: () => saver.flush() });
         }
@@ -76,6 +78,8 @@ function collectTargets(ctx: WorkspaceContext): { targets: FlushTarget[]; editor
         const assets = ctx.services.get<AssetsService>(Services.Assets);
         targets.push({
             labelKey: "workspace.shell.save.stores.assets",
+            // Text assets update the library only after their content writes have landed.
+            after: editorsSettled,
             flush: () => assets.flushOwedWrites(),
         });
     } catch {
@@ -92,7 +96,7 @@ function collectTargets(ctx: WorkspaceContext): { targets: FlushTarget[]; editor
         // Same.
     }
 
-    return { targets, editorSettleFailed };
+    return { targets, editorsSettled };
 }
 
 /**
@@ -122,13 +126,16 @@ export async function flushPendingSaves(
     options: { timeoutMs?: number } = {},
 ): Promise<FlushPendingSavesResult> {
     const timeoutMs = options.timeoutMs ?? FLUSH_STORE_TIMEOUT_MS;
-    const { targets, editorSettleFailed } = collectTargets(ctx);
+    const { targets, editorsSettled } = collectTargets(ctx, timeoutMs);
 
     const results = await Promise.allSettled(
-        targets.map(target => withTimeout(target.flush(), timeoutMs, translate(target.labelKey))),
+        targets.map(async target => {
+            if (target.after) await target.after;
+            return withTimeout(target.flush(), timeoutMs, translate(target.labelKey));
+        }),
     );
 
-    const failures: string[] = editorSettleFailed ? [translate("workspace.shell.save.stores.openEditors")] : [];
+    const failures: string[] = (await editorsSettled) === false ? [translate("workspace.shell.save.stores.openEditors")] : [];
     for (const [index, result] of results.entries()) {
         if (result.status === "rejected") {
             const label = translate(targets[index].labelKey);
