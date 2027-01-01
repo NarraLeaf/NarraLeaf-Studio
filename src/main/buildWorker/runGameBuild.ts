@@ -29,6 +29,7 @@ import {
 import { packWithoutPlatformTools } from "./crossHost/packWithoutPlatformTools";
 import { signArtifactsWithGpg } from "./gpgSign";
 import { runMobileRepack } from "./mobile/runMobileRepack";
+import { assertAndroidProjectDestinationAvailable, writeAndroidProject } from "./androidProject/generateAndroidProject";
 import { packageWebSite } from "./packageWebSite";
 import { packagePlayerGame } from "./packagePlayerGame";
 import type { GameBuildWorkerConfig, GameBuildWorkerFuses, GameBuildWorkerTarget } from "./protocol";
@@ -63,6 +64,7 @@ const BUILDER_TARGET_NAMES: Record<GameBuildFormat, string> = {
     apk: "apk",
     aab: "aab",
     ipa: "ipa",
+    "android-project": "android-project",
 };
 
 const BUILDER_ARCHS: Record<GameBuildArch, Arch> = {
@@ -310,6 +312,12 @@ export function electronFuseConfig(fuses: GameBuildWorkerFuses): ElectronFuseCon
 }
 
 export async function runGameBuild(config: GameBuildWorkerConfig, log: GameBuildLogger): Promise<string[]> {
+    if (config.androidProject) {
+        // This is the last point before any format writes a file. An existing
+        // source-project folder must refuse the whole run, not just its final
+        // export, so a mixed build cannot leave fresh APK/AAB/web output behind.
+        await assertAndroidProjectDestinationAvailable(config.outputDir, config.androidProject.outputName);
+    }
     const artifacts: string[] = [];
     // The web and mobile jobs first: both are orders of magnitude faster than
     // any electron-builder target, so their artifacts land even if a later
@@ -340,6 +348,26 @@ export async function runGameBuild(config: GameBuildWorkerConfig, log: GameBuild
     }
     if (config.mobile) {
         artifacts.push(...await runMobileRepack(config.mobile, config.outputDir, log));
+    }
+    if (config.androidProject) {
+        const job = config.androidProject;
+        log("info", `exporting Android project (${job.outputName})`);
+        const written = await writeAndroidProject({
+            templateDir: job.templateDir,
+            sourceDir: job.sourceDir,
+            outputDir: config.outputDir,
+            outputName: job.outputName,
+            applicationId: job.applicationId,
+            productName: job.productName,
+            versionName: job.versionName,
+            versionCode: job.versionCode,
+            orientation: job.orientation,
+            backgroundColor: job.backgroundColor,
+            indexHtmlOverride: job.indexHtmlOverride,
+            iconPngBySlot: job.iconPngBySlot,
+        });
+        log("info", "Android project exported: " + written.outputPath);
+        artifacts.push(written.outputPath);
     }
     if (config.targets.length > 0) {
         artifacts.push(...await packageDesktopTargets(config, log));

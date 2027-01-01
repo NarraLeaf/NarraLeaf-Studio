@@ -32,7 +32,7 @@ export type GameBuildDesktopPlatform = Exclude<GameBuildPlatform, "web" | "playe
  * single-file package NarraLeaf Player installs, "apk"/"aab"/"ipa" the mobile
  * packages; the rest are per-platform installers.
  */
-export type GameBuildFormat = "dir" | "zip" | "nlgame" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa";
+export type GameBuildFormat = "dir" | "zip" | "nlgame" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa" | "android-project";
 
 /**
  * The packages a mobile platform emits. Android has two, and they are formats
@@ -43,6 +43,9 @@ export type GameBuildFormat = "dir" | "zip" | "nlgame" | "nsis" | "dmg" | "appim
  * differ.
  */
 export type GameBuildMobileFormat = "apk" | "aab" | "ipa";
+
+/** The editable Android Studio project offered beside the installable packages. */
+export type GameBuildAndroidProjectFormat = "android-project";
 
 /** CPU architecture a desktop target is packaged for. "universal" is macOS-only. */
 export type GameBuildArch = "x64" | "arm64" | "universal";
@@ -337,7 +340,9 @@ export type BuildPreflightCode =
     | "signing-macos-not-developer-id"
     | "cross-build-download"
     | "output-not-writable"
-    | "output-not-empty";
+    | "output-not-empty"
+    /** The Android source-project destination is occupied and is never overwritten. */
+    | "android-project-output-exists";
 
 /**
  * One thing the build would complain about, found before the user commits.
@@ -626,7 +631,7 @@ export const GAME_BUILD_FORMATS_BY_PLATFORM: Record<GameBuildPlatform, GameBuild
     linux: ["zip", "appimage", "dir"],
     web: ["zip", "dir"],
     player: ["nlgame"],
-    android: ["apk", "aab"],
+    android: ["apk", "aab", "android-project"],
     ios: ["ipa"],
 };
 
@@ -751,6 +756,8 @@ const BUILDER_EXT_TOKEN: Record<Exclude<GameBuildFormat, "dir">, string> = {
     apk: "apk",
     aab: "aab",
     ipa: "ipa",
+    // Listed only to keep the map total; project export never reaches electron-builder.
+    "android-project": "android-project",
 };
 
 /**
@@ -825,6 +832,15 @@ export function webExportZipName(artifactBaseName: string, version: string): str
  * emits two packages that differ only in their container, so the one name has
  * to be able to end in either.
  */
+export function androidProjectExportDirName(artifactBaseName: string, version: string): string {
+    return `${artifactBaseName}-${version}-android-project`;
+}
+
+/** Whether a requested format asks for the editable Android project rather than a package. */
+export function isAndroidProjectFormat(format: GameBuildFormat): format is GameBuildAndroidProjectFormat {
+    return format === "android-project";
+}
+
 export function mobileExportFileName(
     platform: GameBuildMobilePlatform,
     format: GameBuildMobileFormat,
@@ -1026,6 +1042,15 @@ export function predictGameBuildArtifacts(input: {
             // One artifact per selected format, not one per platform: an Android
             // target asked for both packages writes both, off the same repack.
             for (const format of target.formats) {
+                if (platform === "android" && isAndroidProjectFormat(format)) {
+                    predicted.push({
+                        name: androidProjectExportDirName(artifactBaseName, version),
+                        kind: "folder",
+                        platform: "android",
+                        format,
+                    });
+                    continue;
+                }
                 const packageFormat = mobilePackageFormat(platform, format);
                 if (!packageFormat) {
                     continue;

@@ -39,6 +39,11 @@ running the command twice. One variant, one platform, one format, one exit code.
 | `--build-setting` | `key=value`, repeatable; `build.*` keys only | the profile's settings |
 | `--build-plugin=` | A plugin to switch on for this run, by name or id; repeatable | the profile's own plugins; see [below](#plugins-a-scratch-profile-has-switched-off) |
 
+Android also accepts `--build-format android-project`: it exports an editable Android Studio / Gradle
+project folder, not an install package. That export runs offline and needs neither Android tooling
+nor signing credentials. Studio does not compile it; the first Gradle build needs JDK 17, Android
+SDK 35 and access to the dependency repositories. An existing project folder is never overwritten.
+
 Every value-taking flag accepts both `--flag value` and `--flag=value`, except `--build-plugin`, which
 takes only `--build-plugin=value`: a plugin's name is free text, like the names the
 [check flags](command-line-checks.md#the-flags) take only that way.

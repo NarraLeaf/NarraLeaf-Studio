@@ -285,3 +285,39 @@ describe("runGameBuild player package", () => {
         }
     });
 });
+
+describe("runGameBuild Android project destination guard", () => {
+    it("refuses before writing a web artifact when the project folder exists", async () => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "nl-mixed-build-"));
+        try {
+            const sourceDir = path.join(root, "site");
+            const outputDir = path.join(root, "out");
+            const outputName = "Game-1.0.0-android-project";
+            const existing = path.join(outputDir, outputName);
+            await fs.promises.mkdir(sourceDir, { recursive: true });
+            await fs.promises.writeFile(path.join(sourceDir, "index.html"), "<!doctype html>");
+            await fs.promises.mkdir(existing, { recursive: true });
+            await fs.promises.writeFile(path.join(existing, "mine.txt"), "edited by hand");
+            const logs: string[] = [];
+            await expect(runGameBuild({
+                ...config,
+                outputDir,
+                web: {
+                    sourceDir,
+                    formats: ["zip"],
+                    dirName: "Game-1.0.0-web",
+                    zipName: "Game-1.0.0-web.zip",
+                },
+                androidProject: { outputName } as unknown as NonNullable<GameBuildWorkerConfig["androidProject"]>,
+            }, (_level, message) => { logs.push(message); })).rejects.toThrow(/already exists/);
+            expect(await fs.promises.readdir(outputDir)).toEqual([outputName]);
+            expect(await fs.promises.readFile(path.join(existing, "mine.txt"), "utf8"))
+                .toBe("edited by hand");
+            expect(fs.existsSync(path.join(outputDir, "Game-1.0.0-web.zip"))).toBe(false);
+            expect(fs.existsSync(path.join(outputDir, "SHA256SUMS"))).toBe(false);
+            expect(logs).toEqual([]);
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
+    });
+});

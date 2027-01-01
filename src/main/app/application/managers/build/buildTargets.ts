@@ -1,5 +1,6 @@
 import {
     GAME_BUILD_FORMATS_BY_PLATFORM,
+    isAndroidProjectFormat,
     isDesktopBuildPlatform,
     isMobileBuildPlatform,
     type GameBuildDesktopPlatform,
@@ -27,6 +28,15 @@ export function resolveBuildTargets(selection: readonly GameBuildTarget[] | unde
     })).filter(target => target.formats.length > 0);
     const desktopTargets = targets.filter(isDesktopTarget);
     const mobileTargets = targets.filter(isMobileTarget);
+    // The editable Android project is not an install package: it needs neither
+    // the shell template nor signing nor the private payload codec.
+    const mobilePackageTargets = mobileTargets
+        .map(target => ({ ...target, formats: target.formats.filter(format => !isAndroidProjectFormat(format)) }))
+        .filter(target => target.formats.length > 0);
+    const androidProjectTarget = targets.find(target => target.platform === "android" && target.formats.some(isAndroidProjectFormat));
+    const packagingTargets = targets
+        .map(target => ({ ...target, formats: target.formats.filter(format => !isAndroidProjectFormat(format)) }))
+        .filter(target => target.formats.length > 0);
     const webTarget = targets.find(target => target.platform === "web");
     const webFormats = webTarget?.formats.filter(format => GAME_BUILD_FORMATS_BY_PLATFORM.web.includes(format)) ?? [];
     const playerTarget = targets.find(target => target.platform === "player");
@@ -40,6 +50,9 @@ export function resolveBuildTargets(selection: readonly GameBuildTarget[] | unde
         targets,
         desktopTargets,
         mobileTargets,
+        mobilePackageTargets,
+        androidProjectTarget,
+        packagingTargets,
         webTarget,
         webFormats,
         playerTarget,

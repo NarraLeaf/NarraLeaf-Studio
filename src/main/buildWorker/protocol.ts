@@ -393,6 +393,33 @@ export type GameBuildWorkerMobileJob = {
     };
 };
 
+/**
+ * Editable Android Studio / Gradle project job. Unlike the mobile repack this
+ * needs no shell template, private binding or signing material: it writes the
+ * game site into the project template and commits one complete folder.
+ */
+export type GameBuildWorkerAndroidProjectJob = {
+    /** Studio's shipped project template directory. */
+    templateDir: string;
+    /** Compiled static-site directory, never modified. */
+    sourceDir: string;
+    /** Folder name under outputDir; the manager and artifact preview share it. */
+    outputName: string;
+    /** Already through normalizeAndroidPackageName. */
+    applicationId: string;
+    productName: string;
+    /** Raw semver, also android:versionName. */
+    versionName: string;
+    /** Monotonic integer from deriveAndroidVersionCode. */
+    versionCode: number;
+    orientation: MobileShellOrientation;
+    backgroundColor: string;
+    /** The mobile variant of index.html, written over the site's copy only in the archive. */
+    indexHtmlOverride: string;
+    /** Launcher icon slot → absolute path of the scaled PNG. */
+    iconPngBySlot: Record<string, string>;
+};
+
 export type GameBuildWorkerConfig = {
     /**
      * Compiled staging app dir (contains package.json + runtime + payload).
@@ -465,6 +492,8 @@ export type GameBuildWorkerConfig = {
     player?: GameBuildWorkerPlayerJob;
     /** Optional mobile repack job, packaged without electron-builder. */
     mobile?: GameBuildWorkerMobileJob;
+    /** Optional editable Android project export. */
+    androidProject?: GameBuildWorkerAndroidProjectJob;
 };
 
 export type GameBuildWorkerStartMessage = {

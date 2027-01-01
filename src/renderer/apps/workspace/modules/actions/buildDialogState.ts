@@ -113,7 +113,7 @@ export const OFFERED_FORMATS: Record<GameBuildPlatform, GameBuildFormat[]> = {
     linux: ["zip", "appimage", "dir"],
     web: ["zip", "dir"],
     player: ["nlgame"],
-    android: ["apk", "aab"],
+    android: ["apk", "aab", "android-project"],
     ios: ["ipa"],
 };
 

@@ -182,6 +182,14 @@ describe("predictGameBuildArtifacts", () => {
             ]);
     });
 
+    it("predicts the editable project as a folder beside the Android packages", () => {
+        expect(predictGameBuildArtifacts({ ...base, targets: [{ platform: "android", formats: ["apk", "android-project"] }] }))
+            .toEqual([
+                { name: "MyGame-1.2.0-android.apk", kind: "file", platform: "android", format: "apk" },
+                { name: "MyGame-1.2.0-android-project", kind: "folder", platform: "android", format: "android-project" },
+            ]);
+    });
+
     it("predicts one artifact per selected format, not one per mobile platform", () => {
         // The shape the AAB batch turned on: Android is one platform emitting
         // two differently-named packages, so a per-platform prediction would
@@ -213,7 +221,9 @@ describe("predictGameBuildArtifacts", () => {
             const predicted = predictGameBuildArtifacts({ ...base, targets: [{ platform, formats }] });
             expect(predicted.map(a => a.format)).toEqual(formats);
             expect(predicted.map(a => a.name)).toEqual(
-                formats.map(format => `MyGame-1.2.0-${platform}.${format}`),
+                formats.map(format => format === "android-project"
+                    ? "MyGame-1.2.0-android-project"
+                    : `MyGame-1.2.0-${platform}.${format}`),
             );
         }
     });
@@ -275,7 +285,7 @@ describe("gameBuildArtifactBaseName", () => {
                 { platform: "macos", formats: ["dmg"], arch: "arm64" },
                 { platform: "linux", formats: ["appimage"], arch: "x64" },
                 { platform: "web", formats: ["zip"] },
-                { platform: "android", formats: ["apk", "aab"] },
+                { platform: "android", formats: ["apk", "aab", "android-project"] },
                 { platform: "ios", formats: ["ipa"] },
             ],
         });
@@ -287,6 +297,7 @@ describe("gameBuildArtifactBaseName", () => {
             "放課後-体験版-1.0.0-web.zip",
             "放課後-体験版-1.0.0-android.apk",
             "放課後-体験版-1.0.0-android.aab",
+            "放課後-体験版-1.0.0-android-project",
             "放課後-体験版-1.0.0-ios.ipa",
         ]);
     });

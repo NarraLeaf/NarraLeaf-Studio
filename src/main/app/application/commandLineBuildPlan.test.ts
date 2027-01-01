@@ -71,6 +71,18 @@ describe("planCommandLineBuild", () => {
         expect(result.ok && result.plan.request.openWhenDone).toBe(false);
     });
 
+    it("plans the editable Android project as an Android target without an architecture", () => {
+        const result = plan({ platform: "android", format: "android-project", arch: null });
+        expect(result).toEqual({
+            ok: true,
+            plan: expect.objectContaining({
+                platform: "android",
+                format: "android-project",
+                request: expect.objectContaining({ targets: [{ platform: "android", formats: ["android-project"] }] }),
+            }),
+        });
+    });
+
     it("produces exactly one target", () => {
         const result = plan({ platform: "windows", format: "nsis", arch: "arm64" });
 

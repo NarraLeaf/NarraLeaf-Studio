@@ -23,7 +23,6 @@ import {
     sidecarLosesExecBit,
     signingCredentialSupportedOnHost,
     signingExpiryCode,
-    signingPlatformForTarget,
     signingReachesNetwork,
     unprotectedTargetCodes,
 } from "./preflight";
@@ -382,19 +381,83 @@ describe("the Google Play finding", () => {
     });
 });
 
-describe("signingPlatformForTarget", () => {
-    it("maps each build target onto the slot it signs from", () => {
-        expect(signingPlatformForTarget("windows")).toBe("windows");
-        expect(signingPlatformForTarget("macos")).toBe("macos");
-        expect(signingPlatformForTarget("linux")).toBe("linux");
-        expect(signingPlatformForTarget("android")).toBe("android");
-        expect(signingPlatformForTarget("ios")).toBe("ios");
+describe("signing checks follow the artifacts the selection writes", () => {
+    let vaultRoot: string;
+
+    beforeEach(async () => {
+        vaultRoot = await fs.mkdtemp(path.join(os.tmpdir(), "nls-preflight-slots-"));
     });
 
-    it("gives the web export no slot", () => {
-        // Not "forgotten": a web export is files on a server, with nothing to
-        // sign and nothing that would check a signature.
-        expect(signingPlatformForTarget("web")).toBeNull();
+    afterEach(async () => {
+        await fs.rm(vaultRoot, { recursive: true, force: true });
+    });
+
+    function manager(): GameBuildManager {
+        return new GameBuildManager({
+            storageManager: { getNamespacePath: () => vaultRoot },
+        } as unknown as ConstructorParameters<typeof GameBuildManager>[0]);
+    }
+
+    function signingPreflightFor(
+        instance: GameBuildManager,
+        signingIds: Record<string, string>,
+        targets: GameBuildTarget[],
+    ): Promise<BuildPreflightFinding[]> {
+        return (instance as unknown as {
+            signingPreflight(
+                projectConfig: ProjectConfigData | null,
+                targets: GameBuildTarget[],
+                hostPlatform: "windows",
+                iosBundleId: string,
+            ): Promise<BuildPreflightFinding[]>;
+        }).signingPreflight.call(
+            instance,
+            config({ signing: signingIds }),
+            targets,
+            "windows",
+            "com.example.game",
+        );
+    }
+
+    it("does not inspect Android or GPG credentials for an Android project-only export", async () => {
+        const findings = await signingPreflightFor(manager(), { android: "cred-droid", linux: "cred-gpg" }, [
+            { platform: "android", formats: ["android-project"] },
+        ]);
+        expect(findings.filter(finding => finding.section === "signing")).toEqual([]);
+    });
+
+    it("does not require GPG when the selection only writes directories", async () => {
+        const findings = await signingPreflightFor(manager(), { linux: "cred-gpg" }, [
+            { platform: "web", formats: ["dir"] },
+        ]);
+        expect(findings.filter(finding => finding.section === "signing")).toEqual([]);
+    });
+
+    it("still checks configured GPG when the selection writes a regular file", async () => {
+        const findings = await signingPreflightFor(manager(), { linux: "cred-gpg" }, [
+            { platform: "web", formats: ["dir", "zip"] },
+        ]);
+        expect(findings).toContainEqual(expect.objectContaining({
+            code: "signing-credential-missing",
+            detail: { platform: "linux" },
+        }));
+    });
+
+    it("does not resolve a configured GPG credential for an Android project export", async () => {
+        const instance = manager();
+        const resolveSigning = (instance as unknown as {
+            resolveSigningForBuild(
+                session: unknown,
+                projectConfig: ProjectConfigData | null,
+                targets: GameBuildTarget[],
+            ): Promise<Record<string, unknown>>;
+        }).resolveSigningForBuild;
+        await expect(resolveSigning.call(
+            instance,
+            {},
+            config({ signing: { linux: "cred-gpg" } }),
+            [{ platform: "android", formats: ["android-project"] }],
+        )).resolves.toEqual({});
     });
 });
 

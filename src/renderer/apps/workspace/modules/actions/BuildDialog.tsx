@@ -48,6 +48,7 @@ import {
     type PluginBuildConfigDeclaringPlugin,
 } from "@shared/utils/pluginBuildConfig";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
+import { describeBuildSigning } from "@shared/utils/buildSigning";
 import type { AppTagService } from "@/lib/workspace/services/appTag/AppTagService";
 import { countAppTagStoryUsage, type AppTagStoryUsage } from "@shared/story/appTagStoryUsage";
 import {
@@ -558,20 +559,13 @@ export function BuildDialogContent({
         };
     }, [request, runPreflight, contentRevision]);
 
-    // Only the platforms this build actually produces: a credential row for a
-    // target nobody selected is a question the author has no reason to answer.
-    //
-    // The GPG slot is the exception. It is filed under "linux" in the config,
-    // but its detached signatures cover every artifact the build writes, not
-    // Linux's - so it is offered whenever the build writes anything. Gating it
-    // on a Linux target would put it out of reach on a Windows host, which
-    // cannot build a Linux target at all.
+    // The same shared rule the pipeline uses: Android's project export does not
+    // consume the Android credential, and the global GPG slot applies only when
+    // the selection writes a regular file for it to sign.
     const signablePlatforms = useMemo(() => {
-        const producesSomething = DIALOG_PLATFORMS.some(platform => state.formats[platform].size > 0);
-        return SIGNING_PLATFORMS.filter(platform => (platform === "linux"
-            ? producesSomething
-            : state.formats[platform].size > 0));
-    }, [state.formats]);
+        const slots = new Set(describeBuildSigning(request.targets).slots);
+        return SIGNING_PLATFORMS.filter(platform => slots.has(platform));
+    }, [request.targets]);
 
     /**
      * What of the project the selected platforms fall short on.
@@ -1126,6 +1120,9 @@ function TargetsSection({
                         )}
                         {enabled && platform === "player" && (
                             <p className="mt-2 text-2xs leading-relaxed text-fg-subtle">{t("build.playerTargetHint")}</p>
+                        )}
+                        {enabled && platform === "android" && state.formats.android.has("android-project") && (
+                            <p className="mt-2 text-2xs leading-relaxed text-fg-subtle">{t("build.androidProjectHint")}</p>
                         )}
                     </div>
                 );

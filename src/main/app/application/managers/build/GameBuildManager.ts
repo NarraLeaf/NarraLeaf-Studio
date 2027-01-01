@@ -15,7 +15,7 @@ import { CacheNamespace, UserDataNamespace } from "@shared/types/constants";
 import { electronBuilderCacheRoot } from "../storage/cacheInventory";
 import type { DevModeConsoleLogPayload } from "@shared/types/devMode";
 import type { GameRuntimeLaunchEntry } from "@shared/types/gameRuntime";
-import { assetCompressionDidSomething, currentGameBuildPlatform, deriveAndroidVersionCode, deriveGameAppId, deriveIosBundleVersion, gameBuildArtifactBaseName, hostBuildLimitsSentence, hostCanBuildFormat, hostCanBuildTarget, hostPackagesWithoutPlatformTools, iosAppDirectoryName, isDesktopBuildPlatform, mobileExportFileName, normalizeAndroidPackageName, normalizeGameBuildArch, normalizeIosBundleId, webExportDirName, webExportZipName, type AssetCompressionReport, type AssetCompressionTrackReport, type BuildPreflightFinding, type GameBuildArch, type GameBuildDesktopPlatform, type GameBuildFormat, type GameBuildMobilePlatform, type GameBuildPlatform, type GameBuildRequest, type GameBuildStateSnapshot, type GameBuildTarget, type GamePatchExportRequest, type GameBuildRunKind, type LastGameBuildRun, type ShippedAssetReport } from "@shared/types/gameBuild";
+import { assetCompressionDidSomething, currentGameBuildPlatform, deriveAndroidVersionCode, deriveGameAppId, deriveIosBundleVersion, hostBuildLimitsSentence, hostCanBuildFormat, hostCanBuildTarget, hostPackagesWithoutPlatformTools, iosAppDirectoryName, isDesktopBuildPlatform, mobileExportFileName, normalizeAndroidPackageName, normalizeGameBuildArch, normalizeIosBundleId, webExportDirName, webExportZipName, type AssetCompressionReport, type AssetCompressionTrackReport, type BuildPreflightFinding, type GameBuildArch, type GameBuildDesktopPlatform, type GameBuildFormat, type GameBuildMobilePlatform, type GameBuildPlatform, type GameBuildRequest, type GameBuildStateSnapshot, type GameBuildTarget, type GamePatchExportRequest, type GameBuildRunKind, type LastGameBuildRun, type ShippedAssetReport } from "@shared/types/gameBuild";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
 import {
     buildPlayerIndexHtml,
@@ -34,6 +34,7 @@ import {
 } from "@shared/types/assetCompression";
 import { SIGNING_CREDENTIAL_PLATFORM, SIGNING_CREDENTIAL_SECRET_FIELDS, signingNotarizes, type ResolvedAppleNotarization, type ResolvedSigningMaterial, type SigningPlatform } from "@shared/types/signing";
 import { resolveGameRuntimeInitialBackgroundColor } from "@shared/utils/gameRuntimeEntrySurface";
+import { describeBuildSigning, signingPlatformForTarget } from "@shared/utils/buildSigning";
 import { Fs } from "@shared/utils/fs";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import {
@@ -55,7 +56,6 @@ import {
     sidecarTargetPlatform,
     signingCredentialSupportedOnHost,
     signingExpiryCode,
-    signingPlatformForTarget,
     signingReachesNetwork,
     unprotectedTargetCodes,
     type ProjectSigningIds,
@@ -79,6 +79,14 @@ import { readIconSlotSizes, writeScaledIcons } from "./mobileIcons";
 import { loadMobileShellTemplateForApp } from "./mobileShellTemplate";
 import { resolveMobileSigningIdentity } from "./mobileSigningIdentity";
 import { payloadExceedsLimit } from "../../../../buildWorker/mobile/runMobileRepack";
+import { ANDROID_PROJECT_ICON_SLOTS, assertAndroidProjectDestinationAvailable } from "../../../../buildWorker/androidProject/generateAndroidProject";
+import {
+    collectAndroidProjectOutputFindings,
+    resolveAndroidProjectOutputLayout,
+    resolveArtifactBaseName,
+    resolveBuildOutputDirectory,
+    resolveDeclaredVersion,
+} from "./androidProjectOutput";
 import { resolveZsignTool, type ZsignTool } from "../../../../buildWorker/mobile/zsignTool";
 import {
     parseProvisioningProfile,
@@ -151,6 +159,7 @@ import { resolvePlayerTileImages } from "../../../../buildWorker/packagePlayerGa
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
+    GameBuildWorkerAndroidProjectJob,
     GameBuildWorkerAndroidSigning,
     GameBuildWorkerConfig,
     GameBuildWorkerFuses,
@@ -245,7 +254,6 @@ const NO_ASSET_COMPRESSION: AssetCompressionTrackReport = {
     afterBytes: 0,
 };
 
-const DEFAULT_OUTPUT_DIR_NAME = "dist";
 /**
  * The player-facing copyright notice, as it is named in a shipped game.
  *
@@ -717,7 +725,7 @@ export class GameBuildManager {
         const variant = resolveAppTag(appTagDocument.tags, request.appTagId);
         const overrides = variant.overrides;
         const hostPlatform = currentGameBuildPlatform();
-        const { targets, desktopTargets, mobileTargets } = resolveBuildTargets(request.targets);
+        const { targets, desktopTargets, mobileTargets, mobilePackageTargets, androidProjectTarget, packagingTargets } = resolveBuildTargets(request.targets);
         const findings: BuildPreflightFinding[] = [];
 
         if (targets.length === 0) {
@@ -1034,19 +1042,17 @@ export class GameBuildManager {
                 detail: { setting: String(video.crf) },
             });
         }
-        if (mobileTargets.length > 0) {
+        if (mobilePackageTargets.length > 0) {
             findings.push(...await this.mobilePreflight(normalizedProjectPath));
         }
         findings.push(...await this.signingPreflight(
             projectConfig,
-            targets,
+            packagingTargets,
             hostPlatform,
             normalizeIosBundleId(appId),
         ));
 
-        const outputDir = request.outputDir?.trim()
-            ? path.resolve(request.outputDir.trim())
-            : path.join(normalizedProjectPath, DEFAULT_OUTPUT_DIR_NAME);
+        const outputDir = resolveBuildOutputDirectory(normalizedProjectPath, request.outputDir);
         const outputCheck = await checkOutputDir(outputDir);
         if (outputCheck === "not-writable") {
             findings.push({
@@ -1057,6 +1063,15 @@ export class GameBuildManager {
             });
         } else if (outputCheck === "not-empty") {
             findings.push({ code: "output-not-empty", severity: "warning", section: "output" });
+        }
+        if (androidProjectTarget) {
+            const layout = resolveAndroidProjectOutputLayout({
+                projectConfig,
+                projectPath: normalizedProjectPath,
+                requestedOutputDir: request.outputDir,
+                variant,
+            });
+            findings.push(...await collectAndroidProjectOutputFindings(layout));
         }
         return findings;
     }
@@ -2057,7 +2072,7 @@ export class GameBuildManager {
         const projectConfig = await readProjectConfigFromDir(projectPath).catch(() => null);
         const debuggable = this.reportDebuggableBuild(session, this.encryptAssetsEnabled(projectConfig));
         const hostPlatform = currentGameBuildPlatform();
-        const { targets, desktopTargets, mobileTargets, webTarget, webFormats, playerTarget, playerFormats, unknownTargets } = resolveBuildTargets(request.targets);
+        const { targets, desktopTargets, mobileTargets, mobilePackageTargets, androidProjectTarget, packagingTargets, webTarget, webFormats, playerTarget, playerFormats, unknownTargets } = resolveBuildTargets(request.targets);
         if (targets.length === 0) {
             throw new Error("No build targets selected");
         }
@@ -2085,7 +2100,7 @@ export class GameBuildManager {
         // of packing assets is a worse time to learn it.
         const electronMirror = this.readElectronMirror();
         const electronDownloads = planElectronDownloads(desktopTargets, hostPlatform, electronMirror);
-        if (mobileTargets.length > 0) {
+        if (mobilePackageTargets.length > 0) {
             requirePrivateBindings("Android and iOS packaging");
         }
         if (desktopTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
@@ -2106,12 +2121,30 @@ export class GameBuildManager {
         // came from different versions of the same decision.
         const assetAxes = resolveAppTagAssetAxes(appTag, appTagDocument?.assetAxes);
         const identity = this.resolveIdentity(session, projectConfig, projectPath, appTag);
+        const outputDir = resolveBuildOutputDirectory(projectPath, request.outputDir);
+        const androidProjectOutput = androidProjectTarget
+            ? resolveAndroidProjectOutputLayout({
+                projectConfig,
+                projectPath,
+                requestedOutputDir: request.outputDir,
+                variant: appTag,
+            })
+            : null;
+        if (androidProjectOutput) {
+            // Refuse before compiling or writing another format. The worker and
+            // writer repeat this check so stale preflight or a direct caller
+            // cannot overwrite an existing folder.
+            await assertAndroidProjectDestinationAvailable(
+                androidProjectOutput.outputDir,
+                androidProjectOutput.outputName,
+            );
+        }
         // Everything the credentials this build needs unseals to. Resolved here,
         // before the compile: a credential this machine cannot use fails the
         // build either way, and finding out after several minutes of packing
         // assets is a worse way to learn it. See resolveSigningForBuild for why
         // a problem with a configured credential throws rather than degrades.
-        const signing = await this.resolveSigningForBuild(session, projectConfig, targets);
+        const signing = await this.resolveSigningForBuild(session, projectConfig, packagingTargets);
         // Build-level rather than per-target: the detached signatures cover
         // every artifact this build writes, whatever platform produced it.
         const gpgSigning = signing.linux ? toWorkerGpgSigning(signing.linux) : null;
@@ -2161,7 +2194,7 @@ export class GameBuildManager {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: "asset protection does not apply to Android or iOS packages",
+                message: "asset protection does not apply to Android or iOS packages or an exported Android project",
             });
         }
         this.ensureNotCancelled(session);
@@ -2418,11 +2451,6 @@ export class GameBuildManager {
 
         this.emit(session, { level: "info", source: "Build", message: "packaging..." });
 
-        // The output dir is an absolute path chosen through the native folder
-        // picker (or the "<project>/dist" default), so it is used as-is.
-        const outputDir = request.outputDir?.trim()
-            ? path.resolve(request.outputDir.trim())
-            : path.join(projectPath, DEFAULT_OUTPUT_DIR_NAME);
         const binariesMirror = this.readStringSetting("build.electronBuilderBinariesMirror");
         if (binariesMirror) {
             this.emit(session, {
@@ -2496,14 +2524,23 @@ export class GameBuildManager {
                 },
             } : {}),
             ...(playerJob ? { player: playerJob } : {}),
-            ...(mobileTargets.length > 0 && webArtifact ? {
+            ...(mobilePackageTargets.length > 0 && webArtifact ? {
                 mobile: await this.buildMobileJob(session, {
                     projectPath,
                     projectConfig,
                     identity,
-                    targets: mobileTargets,
+                    targets: mobilePackageTargets,
                     site: webArtifact,
                     signing,
+                }),
+            } : {}),
+            ...(androidProjectOutput && androidProjectTarget && webArtifact ? {
+                androidProject: await this.buildAndroidProjectJob(session, {
+                    projectPath,
+                    projectConfig,
+                    identity,
+                    site: webArtifact,
+                    outputName: androidProjectOutput.outputName,
                 }),
             } : {}),
         };
@@ -2938,17 +2975,9 @@ export class GameBuildManager {
             findings.push({ code: "unsigned-player", severity: "warning", section: "signing" });
         }
 
-        const slots = new Set(
-            targets.map(target => signingPlatformForTarget(target.platform))
-                .filter((slot): slot is SigningPlatform => slot !== null),
-        );
-        // Checked whenever one is configured, not only alongside a Linux target:
-        // the GPG signatures cover every artifact, and resolveSigningForBuild
-        // will go looking for this credential on the same terms.
-        if (configured("linux")) {
-            slots.add("linux");
-        }
-        for (const platform of slots) {
+        // Includes the global GPG slot only when this selection writes a regular file.
+        // Directory-only exports have nothing for checksums or detached signatures to cover.
+        for (const platform of describeBuildSigning(targets).slots) {
             const found = await this.preflightSigningCredential(vault, ids, platform);
             if (found.status === "none") {
                 continue;
@@ -3253,18 +3282,10 @@ export class GameBuildManager {
         targets: GameBuildTarget[],
     ): Promise<ResolvedBuildSigning> {
         const ids = readProjectSigningIds(projectConfig);
-        const needed = new Set(
-            targets.map(target => signingPlatformForTarget(target.platform))
-                .filter((slot): slot is SigningPlatform => slot !== null),
-        );
-        // The GPG slot is not tied to the target that shares its name: its
-        // detached signatures go beside every artifact this build writes. So it
-        // is resolved whenever the author configured one, whether or not a Linux
-        // target is in the request - which is the only way it is reachable at
-        // all from a Windows host, where a Linux target cannot be built.
-        if (ids.linux || this.commandLineSigning.has("linux")) {
-            needed.add("linux");
-        }
+        // The GPG slot is not tied to a Linux target: it covers the regular-file
+        // artifacts of any platform. The shared rule decides whether this selection
+        // writes any, so a project or folder export never reaches for a GPG key.
+        const needed = new Set(describeBuildSigning(targets).slots);
         const slots = [...needed].filter(slot => this.commandLineSigning.has(slot) || ids[slot]);
         if (slots.length === 0) {
             return {};
@@ -3322,6 +3343,83 @@ export class GameBuildManager {
             });
         }
         return signing;
+    }
+
+    /**
+     * Assemble the editable Android project job. This path deliberately does not
+     * read the mobile shell template package: a source export must work in a
+     * checkout or install without those prebuilt binaries and without signing.
+     */
+    private async buildAndroidProjectJob(
+        session: BuildSession,
+        input: {
+            projectPath: string;
+            projectConfig: ProjectConfigData | null;
+            identity: { appId: string; productName: string; artifactBaseName: string; version: string };
+            site: GameRuntimeArtifactCompileResult;
+            outputName: string;
+        },
+    ): Promise<GameBuildWorkerAndroidProjectJob> {
+        const { identity, site } = input;
+        const applicationId = normalizeAndroidPackageName(identity.appId);
+        if (applicationId !== identity.appId) {
+            this.emit(session, {
+                level: "warning",
+                source: "Build",
+                message: `the app id ${identity.appId} is not a valid Android package name; exporting as ${applicationId}`,
+            });
+        }
+        const versionCode = deriveAndroidVersionCode(identity.version);
+        if (versionCode === null) {
+            throw new Error(
+                `Version "${identity.version}" cannot be encoded as an Android version code. `
+                + "Each of major, minor and patch must fit its budget (major ≤ 2099, minor and patch ≤ 999).",
+            );
+        }
+        const orientation = readMobileOrientation(input.projectConfig);
+        const hasFavicon = await fs.access(path.join(site.appDir, WEB_FAVICON_FILENAME)).then(() => true).catch(() => false);
+        const hasAppleTouchIcon = await fs.access(path.join(site.appDir, WEB_APPLE_TOUCH_FILENAME)).then(() => true).catch(() => false);
+        const icons = await this.resolveAndroidProjectIcons(session, {
+            projectPath: input.projectPath,
+            projectConfig: input.projectConfig,
+        });
+        return {
+            templateDir: this.app.resolveResource("android-project"),
+            sourceDir: site.appDir,
+            outputName: input.outputName,
+            applicationId,
+            productName: identity.productName,
+            versionName: identity.version,
+            versionCode,
+            orientation,
+            backgroundColor: resolveGameRuntimeInitialBackgroundColor(site.pack),
+            indexHtmlOverride: buildWebIndexHtml(site.pack, { hasFavicon, hasAppleTouchIcon, variant: "mobile" }),
+            iconPngBySlot: icons,
+        };
+    }
+
+    /** Scale the configured Android icon into the slots the source template references. */
+    private async resolveAndroidProjectIcons(
+        session: BuildSession,
+        input: { projectPath: string; projectConfig: ProjectConfigData | null },
+    ): Promise<Record<string, string>> {
+        const icon = await checkIcon(input.projectPath, input.projectConfig, "android");
+        let sourceIconPath = icon.status === "ok" ? icon.iconPath : null;
+        if (!sourceIconPath) {
+            sourceIconPath = this.app.getDefaultGameIconPath(false);
+            this.emit(session, {
+                level: "warning",
+                source: "Build",
+                message: (icon.status === "missing"
+                    ? "no android app icon configured; "
+                    : "the android icon could not be read; ")
+                    + (sourceIconPath ? "using the NarraLeaf icon" : "the Android project needs an icon"),
+            });
+        }
+        if (!sourceIconPath) throw new Error("No Android app icon is available for the exported project");
+        const slots = ANDROID_PROJECT_ICON_SLOTS.map(slot => ({ slot: slot.slot, width: slot.width, height: slot.width }));
+        const outputDir = path.join(input.projectPath, ".nlstudio", "build", "android-project-icons");
+        return writeScaledIcons(sourceIconPath, slots, outputDir);
     }
 
     /**
@@ -3744,7 +3842,7 @@ export class GameBuildManager {
         // variant of it. `??` on all three: an override is absent or it is a value, and `||` would
         // have made an empty one mean "inherited" for one key and not for the others.
         const productName = overrides.displayName ?? projectName;
-        const version = overrides.version ?? readProjectVersion(projectConfig);
+        const version = resolveDeclaredVersion(projectConfig, variant);
         if (version && !isValidProjectVersion(version)) {
             throw new Error(
                 `Project version "${version}" is not a valid semantic version. Fix it in the project settings.`,
@@ -3774,10 +3872,7 @@ export class GameBuildManager {
             appId,
             productName,
             ...(identifier ? { identifier } : {}),
-            artifactBaseName: gameBuildArtifactBaseName(
-                projectName,
-                isBuiltinAppTagId(variant.id) ? null : variant.name,
-            ),
+            artifactBaseName: resolveArtifactBaseName(projectConfig, projectPath, variant),
             // Same fallback electron-builder applies via the app manifest, so
             // web artifact names line up with the desktop ones.
             version: version ?? "0.0.0",

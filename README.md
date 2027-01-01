@@ -40,7 +40,7 @@ Unlike traditional lightweight editors, NarraLeaf Studio does not require users 
 - **Asset sets.** One library entry standing for several files that differ by language or by build variant. A story row names the set, and the game uses the file that matches.
 - **Build variants.** One project, several editions. A cut point row ends a variant's story there, and everything written after it, including the assets only those rows used, is left out of that variant's package.
 - **Patches.** Later changes to the story, the pages, the translations, the voice lines and the assets, delivered to an installed game without reinstalling it.
-- **Builds.** Windows, macOS, Linux, Web, Android and iOS, in eight formats, with each platform's icons generated from one image. Studio also builds [without an interface](#building-from-the-command-line).
+- **Builds.** Windows, macOS, Linux, Web, Android and iOS, with each platform's icons generated from one image. Android can also be exported as an editable Android Studio / Gradle source project, built by the developer with standard Android tooling. Studio also builds [without an interface](#building-from-the-command-line).
 - **Plugins.** Story commands, blueprint nodes, widgets, inline text effects, tests and panels, appearing in the same places as the built-in equivalents. What a plugin needs is approved when it is installed.
 
 ## Studio

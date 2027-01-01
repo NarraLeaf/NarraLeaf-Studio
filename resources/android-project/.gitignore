@@ -1,0 +1,13 @@
+# Gradle / Android Studio
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+
+# Signing material stays on the developer's machine.
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildPreflightSection, GameBuildPlatform } from "@shared/types/gameBuild";
+import type { BuildPreflightSection, GameBuildFormat, GameBuildPlatform } from "@shared/types/gameBuild";
 import type { PlatformGaps } from "@/lib/lint/rules/portability";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { SigningCredential } from "@shared/types/signing";
@@ -106,10 +106,10 @@ describe("the build dialog's rail", () => {
  * nothing else in the suite would notice.
  */
 describe("the targets section's format pills", () => {
-    it("offers Android both of its packages, with the APK first", () => {
-        // Two formats of one platform, not two platforms: same payload, same
-        // signing credential, different container.
-        expect(OFFERED_FORMATS.android).toEqual(["apk", "aab"]);
+    it("offers Android both of its packages, with the APK first, and the editable project", () => {
+        // Two packages plus one source project: same platform, same identity,
+        // but the project is not a package and needs no signing credential.
+        expect(OFFERED_FORMATS.android).toEqual(["apk", "aab", "android-project"]);
     });
 
     it("has a label for every format any platform offers", () => {
@@ -299,6 +299,54 @@ describe("buildPluginEntries", () => {
         const shown = [["a.game", false], ["a.gone", true]];
         expect(buildPluginEntries(resolution, used, installed).map(entry => [entry.id, entry.suppressed])).toEqual(shown);
         expect(buildPluginEntries(null, used, installed).map(entry => entry.id)).toEqual(["a.game", "a.gone"]);
+    });
+});
+
+describe("the signing page's target selection", () => {
+    function renderSigning(selected: Partial<Record<GameBuildPlatform, GameBuildFormat[]>>): string {
+        const base = initialDialogState(null, "windows", "x64");
+        const formats = { ...base.formats };
+        for (const platform of Object.keys(formats) as GameBuildPlatform[]) {
+            formats[platform] = new Set(selected[platform] ?? []);
+        }
+        return renderToStaticMarkup(
+            <BuildDialogContent
+                info={info}
+                initialState={{ ...base, formats }}
+                initialPage="signing"
+                copyright=""
+                signing={{ android: "cred-android", linux: "cred-gpg" }}
+                initialContent={{ encryptAssets: false, networkPolicy: "off" as const }}
+                initialPlugins={[]}
+                appTagService={null}
+                loadStoryUsage={null}
+                loadPlatformGaps={null}
+                onChange={noop}
+                onPersistContent={async () => undefined}
+                onRescanPlugins={async () => []}
+                onEditIdentity={noop}
+                onEditSigning={noop}
+                onCommit={noop}
+                onCancel={noop}
+                runPreflight={async () => []}
+            />,
+        );
+    }
+
+    it("offers neither Android nor GPG signing for a project-only export", () => {
+        const markup = renderSigning({ android: ["android-project"] });
+
+        expect(markup).toContain("Select a target that can be signed.");
+        expect(markup).not.toContain("Android");
+        expect(markup).not.toContain("Detached signatures");
+    });
+
+    it("restores Android and GPG rows once an APK is also selected", () => {
+        for (const formats of [["apk"], ["android-project", "apk"]] as GameBuildFormat[][]) {
+            const markup = renderSigning({ android: formats });
+            expect(markup).toContain("Android");
+            expect(markup).toContain("Detached signatures");
+        }
     });
 });
 

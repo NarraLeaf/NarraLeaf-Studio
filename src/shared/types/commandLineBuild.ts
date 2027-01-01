@@ -176,13 +176,16 @@ export type CommandLineBuildReport = {
     durationMs: number;
     signing: {
         /**
-         * Whether an artifact of this platform can carry an OS-enforced code signature at all.
+         * Whether the selected format can carry an OS-enforced code signature at all.
          *
-         * False for the web export, the mobile packages and Linux - a page has nothing to sign, and
-         * Linux's detached GPG signatures are distribution integrity rather than a signature over
-         * the binary. Reported separately from {@link signed} because collapsing them is the exact
-         * lie this field exists to prevent: "not signed" and "there is nothing here to sign" would
-         * otherwise both read as `false` and be told apart by nothing.
+         * Decided by the platform and actual format: an Android project export is source for another
+         * build and is false, while APK/AAB are true. False for the web export, Player, and Linux - a
+         * page has nothing to sign, Player's publisher signature is not OS-enforced, and Linux's
+         * detached GPG signatures are distribution integrity rather than a signature over the binary.
+         * A desktop directory output can still contain signed binaries and remains true. Reported
+         * separately from {@link signed} because collapsing them is the exact lie this field exists
+         * to prevent: "not signed" and "there is nothing here to sign" would otherwise both read as
+         * `false` and be told apart by nothing.
          */
         signable: boolean;
         /** Whether this build actually carried one. Never true when `signable` is false. */
