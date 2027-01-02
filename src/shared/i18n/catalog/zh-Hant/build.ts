@@ -346,7 +346,7 @@ export const build = {
     },
     webStaticNotice: "Web 建置是可部署到任意網頁伺服器的靜態站點；資產加密與 HTTP 限制對它不生效",
     playerTargetHint: "匯出為一個 .nlgame 檔案；玩家需先安裝 NarraLeaf Player，再用它開啟該檔案。遊戲包不含 DLC，資產加密與網路策略對它不生效",
-    androidProjectHint: "「Android 專案（Gradle）」匯出可在 Android Studio 中編輯的原始碼專案。Studio 不負責編譯，也不需要本機 Android 工具鏈；首次 Gradle 建置需要 JDK 17、Android SDK 35，並連網下載相依項目",
+    androidProjectHint: "「Android 專案（Gradle）」匯出可在 Android Studio 中編輯的原始碼專案。Studio 不負責編譯，也不需要本機 Android 工具鏈；首次 Gradle 建置需要 JDK 17、Android SDK 34，並連網下載相依項目",
     playerStaticNotice: "資產加密與網路策略對 Player 遊戲包不生效",
     toast: {
         submitted: "建置已開始，進度顯示在主控台",

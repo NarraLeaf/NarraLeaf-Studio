@@ -409,7 +409,7 @@ export const build = {
     },
     webStaticNotice: "Web ビルドは、どのウェブサーバーにも置ける静的サイト。アセットの暗号化と HTTP の制限は効かない",
     playerTargetHint: "1 つの .nlgame ファイルになる。プレイヤーは先に NarraLeaf Player をインストールし、そこでこのファイルを開く。DLC は含まれず、アセットの暗号化とネットワークポリシーは効かない",
-    androidProjectHint: "「Android プロジェクト（Gradle）」は Android Studio で編集できるソースプロジェクトを書き出す。Studio はビルドせず、Android ツールチェーンも不要。初回の Gradle ビルドには JDK 17、Android SDK 35、依存関係取得のためのネットワークが必要。",
+    androidProjectHint: "「Android プロジェクト（Gradle）」は Android Studio で編集できるソースプロジェクトを書き出す。Studio はビルドせず、Android ツールチェーンも不要。初回の Gradle ビルドには JDK 17、Android SDK 34、依存関係取得のためのネットワークが必要。",
     playerStaticNotice: "アセットの暗号化とネットワークポリシーは Player パッケージには効かない",
     toast: {
         submitted: "ビルドを開始した。進み具合はコンソールに出る",

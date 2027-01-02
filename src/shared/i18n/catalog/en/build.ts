@@ -444,7 +444,7 @@ export const build = {
     },
     webStaticNotice: "The Web build is a static site for any web server. Asset encryption and the HTTP restriction do not apply to it.",
     playerTargetHint: "One .nlgame file. Players install NarraLeaf Player first and open the file in it. It carries no DLC, and asset encryption and the network policy do not apply to it.",
-    androidProjectHint: "Android project (Gradle) exports an editable Android Studio project. Studio does not compile it and does not need the Android toolchain. The first Gradle build needs JDK 17, Android SDK 35 and network access for dependencies.",
+    androidProjectHint: "Android project (Gradle) exports an editable Android Studio project. Studio does not compile it and does not need the Android toolchain. The first Gradle build needs JDK 17, Android SDK 34 and network access for dependencies.",
     playerStaticNotice: "Asset encryption and the network policy do not apply to the Player package.",
     toast: {
         submitted: "Build started. Progress is in the console.",

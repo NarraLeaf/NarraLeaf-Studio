@@ -1,25 +1,24 @@
 import fs from "fs/promises";
-import { createReadStream } from "fs";
 import path from "path";
-import crypto from "crypto";
-import { FileZipOutput } from "../crossHost/archive";
-import { writeZip, type ZipWriteEntry } from "../mobile/zipWriter";
 import type { MobileShellOrientation } from "../mobile/mobileShellManifest";
 
 /**
-  * Exporting an editable Android Studio / Gradle project.
-  *
-  * The project is a snapshot: Studio writes nothing to the Android toolchain and
-  * never reads the exported project back. Template files are trusted input from
-  * Studio's own resources; everything derived from a project is either validated
-  * or XML/JSON escaped here.
-  */
+ * Exporting an editable Android Studio / Gradle project.
+ *
+ * The native shell lives in NarraLeaf/Studio-Shell, not in this repository.
+ * project/build/prepare-android-project-template.js stages that official
+ * Android source into resources/android-project from a pinned, digest-checked
+ * commit, together with the pinned Gradle wrapper. This writer only copies the
+ * staged snapshot and fills in the per-project files Studio owns: identity,
+ * icons, game content and shell configuration.
+ *
+ * The project is a snapshot: Studio writes nothing to the Android toolchain and
+ * never reads the exported project back. Template files are trusted input from
+ * Studio's own resources; everything derived from a project is either validated
+ * or XML/JSON/Kotlin-escaped here.
+ */
 
-export const ANDROID_PROJECT_TEMPLATE_VERSION = 1;
-export const ANDROID_PROJECT_ARCHIVE = "game.zip";
-export const ANDROID_PROJECT_INFO = "game-info.json";
-
-/** The launcher icon slots the template's manifest references, in density order. */
+/** The launcher icon slots the official template's manifest references, in density order. */
 export const ANDROID_PROJECT_ICON_SLOTS = [
     { slot: "mipmap-mdpi/ic_launcher.png", width: 48 },
     { slot: "mipmap-hdpi/ic_launcher.png", width: 72 },
@@ -41,18 +40,43 @@ const TEMPLATE_ENTRIES = [
     "app",
 ] as const;
 
-const FIXED_MTIME = new Date(Date.UTC(2020, 0, 1));
 const PACKAGE_ID = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 
-export type AndroidProjectGameInfo = {
-    schemaVersion: 1;
-    contentId: string;
-    orientation: MobileShellOrientation;
-    backgroundColor: string;
-};
+/** Placeholders in the pinned Studio-Shell Android source that Studio replaces. */
+const OFFICIAL_APPLICATION_ID = 'applicationId = "com.narraleaf.shell.placeholder"';
+const OFFICIAL_VERSION_CODE = "versionCode = 1";
+const OFFICIAL_VERSION_NAME = 'versionName = "0.0.0"';
+const OFFICIAL_LABEL = 'android:label="NarraLeaf Shell"';
+
+const RELEASE_SIGNING_SNIPPET = `
+// Added by NarraLeaf Studio: optional release signing from keystore.properties.
+val nlKeystorePropertiesFile = rootProject.file("keystore.properties")
+val nlKeystoreProperties = java.util.Properties().apply {
+    if (nlKeystorePropertiesFile.isFile) {
+        nlKeystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+android {
+    signingConfigs {
+        if (nlKeystorePropertiesFile.isFile) {
+            create("release") {
+                storeFile = rootProject.file(nlKeystoreProperties.getProperty("storeFile"))
+                storePassword = nlKeystoreProperties.getProperty("storePassword")
+                keyAlias = nlKeystoreProperties.getProperty("keyAlias")
+                keyPassword = nlKeystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+}
+`.trimStart();
 
 export type WriteAndroidProjectInput = {
-    /** Absolute path of Studio's shipped template directory. */
+    /** Absolute path of Studio's staged official-template directory. */
     templateDir: string;
     /** Compiled static-site directory. Never modified. */
     sourceDir: string;
@@ -93,6 +117,24 @@ export function encodeAndroidStringResource(value: string): string {
     return '"' + androidEscaped + '"';
 }
 
+function escapeKotlinString(value: string): string {
+    return value
+        .replaceAll("\\", "\\\\")
+        .replaceAll('"', '\\"')
+        .replaceAll("$", "\\$");
+}
+
+function replaceExactlyOnce(source: string, search: string, replacement: string, description: string): string {
+    const parts = source.split(search);
+    if (parts.length !== 2) {
+        throw new Error(
+            `Android project template is missing the expected ${description} `
+            + `(found ${parts.length - 1} occurrences)`,
+        );
+    }
+    return parts[0] + replacement + parts[1];
+}
+
 /** Whether a label contains a control character or an unpaired surrogate. */
 function hasInvalidLabelCharacter(value: string): boolean {
     for (let index = 0; index < value.length;) {
@@ -112,10 +154,11 @@ function hasInvalidLabelCharacter(value: string): boolean {
 }
 
 /**
-  * Convert the common CSS color forms Studio's boot color can take into the
-  * #AARRGGBB form Android resources accept. Unknown named colors fall back to
-  * black; the runtime still applies the exact CSS value programmatically.
-  */
+ * Convert the common CSS color forms Studio's boot color can take into the
+ * #AARRGGBB form Android resources and the shell's ShellConfig parser accept.
+ * Unknown named colors fall back to black; the runtime still applies the exact
+ * CSS value programmatically in the web document.
+ */
 export function androidLaunchColor(value: string): string {
     const color = value.trim().toLowerCase();
     const hex = color.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/);
@@ -152,19 +195,48 @@ export function androidLaunchColor(value: string): string {
     return "#ff000000";
 }
 
-/** Replace the generated nl.* keys in gradle.properties, leaving tuning keys intact. */
-export function generateGradleProperties(
+/** Keep the official Gradle properties and allow project folders with non-ASCII names. */
+export function generateGradleProperties(template: string): string {
+    const kept = template.split(/\r?\n/).filter((line) => !line.startsWith("android.overridePathCheck="));
+    while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
+    kept.push("android.overridePathCheck=true");
+    return kept.join("\n") + "\n";
+}
+
+/** Fill the official app module's identity placeholders and add optional keystore signing. */
+export function generateAppBuildGradle(
     template: string,
     input: Pick<WriteAndroidProjectInput, "applicationId" | "versionCode" | "versionName">,
 ): string {
-    const kept = template.split(/\r?\n/).filter((line) => !line.startsWith("nl."));
-    while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
-    kept.push(
-        "nl.applicationId=" + input.applicationId,
-        "nl.versionCode=" + String(input.versionCode),
-        "nl.versionName=" + input.versionName,
+    let generated = template;
+    generated = replaceExactlyOnce(
+        generated,
+        OFFICIAL_APPLICATION_ID,
+        `applicationId = "${escapeKotlinString(input.applicationId)}"`,
+        "applicationId placeholder",
     );
-    return kept.join("\n") + "\n";
+    generated = replaceExactlyOnce(
+        generated,
+        OFFICIAL_VERSION_CODE,
+        `versionCode = ${input.versionCode}`,
+        "versionCode placeholder",
+    );
+    generated = replaceExactlyOnce(
+        generated,
+        OFFICIAL_VERSION_NAME,
+        `versionName = "${escapeKotlinString(input.versionName)}"`,
+        "versionName placeholder",
+    );
+    return generated.trimEnd() + "\n\n" + RELEASE_SIGNING_SNIPPET;
+}
+
+function generateAndroidManifest(template: string): string {
+    return replaceExactlyOnce(
+        template,
+        OFFICIAL_LABEL,
+        'android:label="@string/app_name"',
+        "application label",
+    );
 }
 
 function stringsXml(productName: string): string {
@@ -174,16 +246,6 @@ function stringsXml(productName: string): string {
         '    <string name="app_name" formatted="false">' +
             encodeAndroidStringResource(productName) +
             "</string>",
-        "</resources>",
-        "",
-    ].join("\n");
-}
-
-function colorsXml(backgroundColor: string): string {
-    return [
-        '<?xml version="1.0" encoding="utf-8"?>',
-        "<resources>",
-        '    <color name="nl_launch_background">' + androidLaunchColor(backgroundColor) + "</color>",
         "</resources>",
         "",
     ].join("\n");
@@ -234,59 +296,32 @@ async function collectSiteFiles(sourceDir: string): Promise<SiteFile[]> {
     return files;
 }
 
-async function writeGameArchive(
+/**
+ * Write the compiled site into assets/www exactly as the official shell serves
+ * it, with Studio's mobile index.html override replacing the exported one.
+ */
+async function writeSiteContent(
     sourceDir: string,
+    wwwDir: string,
     indexHtmlOverride: string,
-    archivePath: string,
 ): Promise<void> {
     const files = await collectSiteFiles(sourceDir);
-    if (!files.some((file) => file.relativePath === "index.html")) {
-        // The override itself creates the entry; no original is required.
-    }
-    const entries: ZipWriteEntry[] = [];
+    await fs.mkdir(wwwDir, { recursive: true });
     let insertedIndex = false;
     for (const file of files) {
+        const target = path.join(wwwDir, ...file.relativePath.split("/"));
+        await fs.mkdir(path.dirname(target), { recursive: true });
         if (file.relativePath === "index.html") {
             if (insertedIndex) continue;
             insertedIndex = true;
-            entries.push({
-                name: "index.html",
-                source: { kind: "buffer", data: Buffer.from(indexHtmlOverride, "utf8") },
-            });
+            await fs.writeFile(target, indexHtmlOverride, "utf8");
             continue;
         }
-        entries.push({
-            name: file.relativePath,
-            source: {
-                kind: "stream",
-                size: file.size,
-                open: () => createReadStream(file.absolutePath),
-            },
-        });
+        await fs.copyFile(file.absolutePath, target);
     }
-    if (!insertedIndex)
-        entries.push({
-            name: "index.html",
-            source: { kind: "buffer", data: Buffer.from(indexHtmlOverride, "utf8") },
-        });
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    const output = await FileZipOutput.create(archivePath);
-    try {
-        await writeZip(output, entries, { mtime: FIXED_MTIME, allowZip64: true });
-    } finally {
-        await output.close();
+    if (!insertedIndex) {
+        await fs.writeFile(path.join(wwwDir, "index.html"), indexHtmlOverride, "utf8");
     }
-}
-
-async function sha256File(filePath: string): Promise<string> {
-    const hash = crypto.createHash("sha256");
-    await new Promise<void>((resolve, reject) => {
-        const stream = createReadStream(filePath);
-        stream.on("data", (chunk) => hash.update(chunk));
-        stream.on("end", () => resolve());
-        stream.on("error", reject);
-    });
-    return hash.digest("hex");
 }
 
 function validateTemplateInput(input: WriteAndroidProjectInput): void {
@@ -428,13 +463,13 @@ export async function assertAndroidProjectDestinationAvailable(
 }
 
 /**
-  * Write one complete export. The destination is checked and only renamed into
-  * place after every file exists; an existing destination is never removed or
-  * overwritten, even if it is an empty folder or an earlier export.
-  */
+ * Write one complete export. The destination is checked and only renamed into
+ * place after every file exists; an existing destination is never removed or
+ * overwritten, even if it is an empty folder or an earlier export.
+ */
 export async function writeAndroidProject(
     input: WriteAndroidProjectInput,
-): Promise<{ outputPath: string; contentId: string }> {
+): Promise<{ outputPath: string }> {
     validateTemplateInput(input);
     assertOutputName(input.outputName);
     const outputDir = path.resolve(input.outputDir);
@@ -459,30 +494,46 @@ export async function writeAndroidProject(
             stringsXml(input.productName),
             "utf8",
         );
-        await fs.writeFile(
-            path.join(resDir, "values", "colors.xml"),
-            colorsXml(input.backgroundColor),
-            "utf8",
-        );
         for (const slot of ANDROID_PROJECT_ICON_SLOTS) {
             const target = path.join(resDir, ...slot.slot.split("/"));
             await fs.mkdir(path.dirname(target), { recursive: true });
             await fs.copyFile(input.iconPngBySlot[slot.slot], target);
         }
+
         const assetsDir = path.join(appMain, "assets");
         await fs.mkdir(assetsDir, { recursive: true });
-        const archivePath = path.join(assetsDir, ANDROID_PROJECT_ARCHIVE);
-        await writeGameArchive(input.sourceDir, input.indexHtmlOverride, archivePath);
-        const contentId = await sha256File(archivePath);
-        const info: AndroidProjectGameInfo = {
+        await writeSiteContent(
+            input.sourceDir,
+            path.join(assetsDir, "www"),
+            input.indexHtmlOverride,
+        );
+        const shellConfig = {
             schemaVersion: 1,
-            contentId,
             orientation: input.orientation,
-            backgroundColor: input.backgroundColor,
+            backgroundColor: androidLaunchColor(input.backgroundColor),
         };
         await fs.writeFile(
-            path.join(assetsDir, ANDROID_PROJECT_INFO),
-            JSON.stringify(info, null, 2) + "\n",
+            path.join(assetsDir, "shell-config.json"),
+            JSON.stringify(shellConfig, null, 2) + "\n",
+            "utf8",
+        );
+
+        const templateManifest = await fs.readFile(
+            path.join(input.templateDir, "app", "src", "main", "AndroidManifest.xml"),
+            "utf8",
+        );
+        await fs.writeFile(
+            path.join(appMain, "AndroidManifest.xml"),
+            generateAndroidManifest(templateManifest),
+            "utf8",
+        );
+        const templateAppGradle = await fs.readFile(
+            path.join(input.templateDir, "app", "build.gradle.kts"),
+            "utf8",
+        );
+        await fs.writeFile(
+            path.join(staging, "app", "build.gradle.kts"),
+            generateAppBuildGradle(templateAppGradle, input),
             "utf8",
         );
 
@@ -492,7 +543,7 @@ export async function writeAndroidProject(
         );
         await fs.writeFile(
             path.join(staging, "gradle.properties"),
-            generateGradleProperties(templateProperties, input),
+            generateGradleProperties(templateProperties),
             "utf8",
         );
         const readmePath = path.join(staging, "README.md");
@@ -517,7 +568,7 @@ export async function writeAndroidProject(
         // renaming it keeps the mode and publishes it at its final path.
         if (process.platform !== "win32") await fs.chmod(staging, 0o755);
         await fs.rename(staging, destination);
-        return { outputPath: destination, contentId };
+        return { outputPath: destination };
     } catch (error) {
         await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
         throw error;

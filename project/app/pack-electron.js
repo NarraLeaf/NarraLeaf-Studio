@@ -132,6 +132,9 @@ async function main() {
         console.log('[pack] Staging mobile shell templates...');
         await run('node', ['project/build/prepare-mobile-shell.js']);
 
+        console.log('[pack] Staging editable Android project template...');
+        await run('node', ['project/build/prepare-android-project-template.js']);
+
         console.log('[pack] Staging the head detector runtime...');
         stageMlRuntime(rootDir);
 

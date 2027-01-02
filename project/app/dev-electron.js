@@ -58,7 +58,7 @@ const forwardedElectronArgs = process.argv.slice(2)
 
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const esbuild = require('esbuild');
 const {
     rootDir,
@@ -138,6 +138,22 @@ function broadcastReload(target = 'all') {
             console.error('[dev] failed to start the reload server:', error);
         }
         process.exit(1);
+    }
+
+    // Stage the pinned Studio-Shell Android source used by the editable Android
+    // project export. The script is a fast no-op once staged; a failed fetch
+    // must not stop unrelated dev work.
+    const androidTemplateStage = spawnSync(
+        process.execPath,
+        ['project/build/prepare-android-project-template.js'],
+        { cwd: rootDir, encoding: 'utf8' },
+    );
+    if (androidTemplateStage.status !== 0) {
+        console.warn(
+            '[dev] editable Android project template was not staged; exporting that format will fail until '
+            + '`node project/build/prepare-android-project-template.js` succeeds:\n'
+            + (androidTemplateStage.stderr || androidTemplateStage.stdout || '').trim(),
+        );
     }
 
     // Only now that this process owns the session is it safe to drop the last

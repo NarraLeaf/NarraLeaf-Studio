@@ -428,6 +428,34 @@ export function readProjectSigningIds(projectConfig: ProjectConfigData | null): 
 }
 
 /**
+ * The signing slot a build target draws its credential from, or null when the
+ * target has none to draw. A web export is files on a server, with nothing to
+ * sign and nothing to check a signature. A Player game package carries a
+ * publisher signature the Player checks and pins.
+ *
+ * Exhaustive on purpose - the next platform addition must answer this question
+ * rather than fall through to "unsigned" unnoticed.
+ */
+export function signingPlatformForTarget(platform: GameBuildPlatform): SigningPlatform | null {
+    switch (platform) {
+        case "windows":
+            return "windows";
+        case "macos":
+            return "macos";
+        case "linux":
+            return "linux";
+        case "android":
+            return "android";
+        case "ios":
+            return "ios";
+        case "player":
+            return "player";
+        case "web":
+            return null;
+    }
+}
+
+/**
  * Whether this host can sign with a credential of this kind at all.
  *
  * Three kinds are host-bound, all for the same underlying reason: the private

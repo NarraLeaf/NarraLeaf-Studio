@@ -5,8 +5,8 @@ import type { AppWindow } from "./managers/window/appWindow";
 import { WindowAppType } from "@shared/types/window";
 import type { AppEventToken } from "@shared/types/app";
 import type { RecentlyOpenedProject } from "@shared/types/state/appStateTypes";
-import type { BuildPreflightFinding } from "@shared/types/gameBuild";
-import { currentGameBuildPlatform } from "@shared/types/gameBuild";
+import type { BuildPreflightCode, BuildPreflightFinding } from "@shared/types/gameBuild";
+import { currentGameBuildPlatform, isAndroidProjectFormat, type GameBuildPlatform } from "@shared/types/gameBuild";
 import {
     COMMAND_LINE_BUILD_EXIT_CODES,
     COMMAND_LINE_BUILD_REPORT_SCHEMA,
@@ -24,7 +24,7 @@ import {
     type CommandLineBuildPlan,
 } from "./commandLineBuildPlan";
 import { readCommandLineSigning, type CommandLineSigningCredential } from "./commandLineSigning";
-import { commandLineSigningReport, UNSIGNED_FINDING_CODES } from "./commandLineBuildSigning";
+import { signingPlatformForTarget } from "./managers/build/preflight";
 import { resolveStartupProject } from "./startupProject";
 import { readProjectConfigFromDir } from "./utils/projectConfigFile";
 import { readProjectAppTagsFromDir } from "./utils/appTagsFile";
@@ -120,6 +120,32 @@ export interface CommandLineBuildProjectLookup {
     recentProjects(): readonly RecentlyOpenedProject[];
     isProjectDirectory(directory: string): boolean;
 }
+
+/**
+ * Findings that say "this artifact will carry no code signature".
+ *
+ * Warnings, because an unsigned build is a legitimate thing to make - it is what every local check
+ * and every unsigned release is. They stop a *command-line* build only because the acknowledgement
+ * the dialog gets by being read cannot happen here.
+ *
+ * `unsigned-player` is not one of them. A `.nlgame` carries no code signature at all; its publisher
+ * signature is an optional fact the Player pins, and an unsigned package installs everywhere. Stopping
+ * every scripted Player export that predates the key would be a break for no protection gained, so
+ * the finding is printed as the warning it is and the build goes on.
+ */
+const UNSIGNED_FINDING_CODES: readonly BuildPreflightCode[] = ["unsigned", "unsigned-android", "unsigned-ios"];
+
+/**
+ * Platforms whose package carries a signature of its own - the four `signingPreflight` can report an
+ * `unsigned*` finding for.
+ *
+ * Linux and the web are absent deliberately. A page has nothing to sign, and Linux's signing is
+ * detached GPG signatures beside the artifacts - distribution integrity, not an OS-enforced
+ * signature over the binary, as `hasSigningIdentityForPlatform` sets out. The report says so in a
+ * field of its own rather than reporting them as "not signed", because a build that cannot carry a
+ * signature and a build that was supposed to and did not are not the same news.
+ */
+const SIGNABLE_PLATFORMS: readonly GameBuildPlatform[] = ["windows", "macos", "android", "ios"];
 
 export class CommandLineBuildRun {
     private readonly log: CommandLineRunLogLine[] = [];
@@ -573,12 +599,16 @@ export class CommandLineBuildRun {
         this.emit(outcome === "success" ? "success" : "error", `${outcome} (exit ${exitCode})`);
 
         const finishedAt = Date.now();
-        const signing = commandLineSigningReport({
-            plan: this.plan,
-            outcome,
-            findings: this.findings,
-            credentials: this.signingCredentials,
-        });
+        // The editable Android project is source for a later build, not a package that can carry a
+        // signature of its own, even though APK/AAB on the same platform are signable.
+        const signable = this.plan !== null
+            && SIGNABLE_PLATFORMS.includes(this.plan.platform)
+            && !isAndroidProjectFormat(this.plan.format);
+        // Only a build that ran can have carried a signature, and it carried one exactly when the
+        // platform could and nothing reported that it would not.
+        const signed = signable
+            && outcome === "success"
+            && !this.findings.some(finding => UNSIGNED_FINDING_CODES.includes(finding.code));
         const report: CommandLineBuildReport = {
             schema: COMMAND_LINE_BUILD_REPORT_SCHEMA,
             result: outcome,
@@ -602,7 +632,12 @@ export class CommandLineBuildRun {
             startedAt: this.startedAt,
             finishedAt,
             durationMs: finishedAt - this.startedAt,
-            signing,
+            signing: {
+                signable,
+                signed,
+                unsignedAccepted: this.plan?.allowUnsigned ?? false,
+                ...(signed ? { credentialSource: this.credentialSource() } : {}),
+            },
             experimental: this.experimental,
             plugins: this.plugins,
             findings: this.findings,
@@ -635,6 +670,20 @@ export class CommandLineBuildRun {
             // carry, and losing the report must not turn a good build into a failed one.
             process.stderr.write(`[error] could not write the build report to ${this.reportPath}: ${describeError(error)}\n`);
         }
+    }
+
+    /**
+     * Which side of the two supplied the credential this build signed with.
+     *
+     * The plan names one platform, so there is one answer. The GPG slot is not it: Linux is not a
+     * signable platform here (`SIGNABLE_PLATFORMS`), so a run that only gpg-signed never reaches
+     * this.
+     */
+    private credentialSource(): "vault" | "command-line" {
+        const slot = this.plan ? signingPlatformForTarget(this.plan.platform) : null;
+        return slot !== null && this.signingCredentials.some(credential => credential.platform === slot)
+            ? "command-line"
+            : "vault";
     }
 
     private readStudioVersion(): string {

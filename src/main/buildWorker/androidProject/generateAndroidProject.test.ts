@@ -7,11 +7,11 @@ import {
     ANDROID_PROJECT_ICON_SLOTS,
     androidLaunchColor,
     encodeAndroidStringResource,
+    generateAppBuildGradle,
     generateGradleProperties,
     writeAndroidProject,
     type WriteAndroidProjectInput,
 } from "./generateAndroidProject";
-import { parseZipIndex, readEntryBytes } from "../mobile/zipModel";
 
 const templateDir = path.resolve(__dirname, "../../../../resources/android-project");
 const tempDirs: string[] = [];
@@ -63,7 +63,7 @@ async function fixture(): Promise<{ root: string; input: WriteAndroidProjectInpu
 }
 
 describe("Android project export", () => {
-    it("writes a complete project with generated identity, icons, archive and metadata", async () => {
+    it("writes a complete project from the staged official Studio-Shell source", async () => {
         const { input } = await fixture();
         const result = await writeAndroidProject(input);
         const out = result.outputPath;
@@ -71,19 +71,40 @@ describe("Android project export", () => {
             "gradlew",
             "gradlew.bat",
             "gradle/wrapper/gradle-wrapper.jar",
+            "gradle/wrapper/gradle-wrapper.properties",
             "settings.gradle.kts",
+            "build.gradle.kts",
+            "gradle.properties",
             "app/build.gradle.kts",
             "app/src/main/AndroidManifest.xml",
-            "app/src/main/java/com/narraleaf/studio/shell/MainActivity.kt",
+            "app/src/main/kotlin/com/narraleaf/shell/MainActivity.kt",
+            "app/src/main/kotlin/com/narraleaf/shell/WwwServer.kt",
         ]) {
             await expect(fs.access(path.join(out, relative))).resolves.toBeUndefined();
         }
+        const mainActivity = await fs.readFile(
+            path.join(out, "app/src/main/kotlin/com/narraleaf/shell/MainActivity.kt"),
+            "utf8",
+        );
+        expect(mainActivity).toContain("private fun disableBackKey()");
+        expect(mainActivity).not.toContain("finish()");
+        const gradle = await fs.readFile(path.join(out, "app/build.gradle.kts"), "utf8");
+        expect(gradle).toContain('applicationId = "com.example.story"');
+        expect(gradle).toContain("versionCode = 1002003");
+        expect(gradle).toContain('versionName = "1.2.3"');
+        expect(gradle).not.toContain("com.narraleaf.shell.placeholder");
+        expect(gradle).not.toContain('versionName = "0.0.0"');
+        expect(gradle).toContain('rootProject.file("keystore.properties")');
+        expect(gradle).toContain('getByName("release")');
         const props = await fs.readFile(path.join(out, "gradle.properties"), "utf8");
-        expect(props).toContain("nl.applicationId=com.example.story");
-        expect(props).toContain("nl.versionCode=1002003");
-        expect(props).toContain("nl.versionName=1.2.3");
-        expect(props.match(/^nl\.applicationId=/gm)).toHaveLength(1);
         expect(props).toContain("android.overridePathCheck=true");
+        expect(props).not.toContain("nl.applicationId");
+        const manifest = await fs.readFile(
+            path.join(out, "app/src/main/AndroidManifest.xml"),
+            "utf8",
+        );
+        expect(manifest).toContain('android:label="@string/app_name"');
+        expect(manifest).not.toContain('android:label="NarraLeaf Shell"');
         const strings = await fs.readFile(
             path.join(out, "app/src/main/res/values/strings.xml"),
             "utf8",
@@ -94,27 +115,23 @@ describe("Android project export", () => {
         expect(readme).toContain("星 & <物语> '二'");
         expect(readme).not.toContain("{{");
 
-        const archive = await fs.readFile(path.join(out, "app/src/main/assets/game.zip"));
-        const index = parseZipIndex(archive);
-        expect(index.entries.map((entry) => entry.name)).toEqual([
-            "assets/game.js",
-            "index.html",
-            "素材/中文 名.txt",
-        ]);
-        expect(readEntryBytes(archive, index.entries[1]).toString("utf8")).toBe(
-            input.indexHtmlOverride,
+        const www = path.join(out, "app/src/main/assets/www");
+        expect(await fs.readFile(path.join(www, "index.html"), "utf8")).toBe(input.indexHtmlOverride);
+        expect(await fs.readFile(path.join(www, "assets", "game.js"), "utf8")).toBe(
+            "console.log('game')",
         );
-        expect(readEntryBytes(archive, index.entries[2]).toString("utf8")).toBe("保持原样");
-        const info = JSON.parse(
-            await fs.readFile(path.join(out, "app/src/main/assets/game-info.json"), "utf8"),
+        expect(await fs.readFile(path.join(www, "素材", "中文 名.txt"), "utf8")).toBe("保持原样");
+        await expect(fs.access(path.join(out, "app/src/main/assets/game.zip"))).rejects.toThrow();
+        await expect(fs.access(path.join(out, "app/src/main/assets/game-info.json"))).rejects.toThrow();
+        const shellConfig = JSON.parse(
+            await fs.readFile(path.join(out, "app/src/main/assets/shell-config.json"), "utf8"),
         );
-        expect(info).toEqual({
+        expect(shellConfig).toEqual({
             schemaVersion: 1,
-            contentId: createHash("sha256").update(archive).digest("hex"),
             orientation: "landscape",
-            backgroundColor: "#123456",
+            backgroundColor: "#ff123456",
         });
-        expect(result.contentId).toBe(info.contentId);
+        await expect(fs.access(path.join(out, ".android-project-template.json"))).rejects.toThrow();
         const fore = await fs.readFile(
             stack(path.join(out, "app/src/main/res"), "mipmap-mdpi/ic_launcher.png"),
         );
@@ -178,7 +195,7 @@ describe("Android project export", () => {
         await expect(fs.readdir(input.outputDir).catch(() => [] as string[])).resolves.toEqual([]);
     });
 
-    it("leaves no staging folder when the archive cannot be written", async () => {
+    it("leaves no staging folder when the site cannot be written", async () => {
         const { input } = await fixture();
         await fs.mkdir(input.outputDir, { recursive: true });
         await fs.rm(input.sourceDir, { recursive: true, force: true });
@@ -195,20 +212,22 @@ describe("generated Android values", () => {
         );
     });
 
-    it("normalizes launch colors and replaces only generated properties", () => {
+    it("normalizes launch colors and keeps official Gradle properties", () => {
         expect(androidLaunchColor("#ABC")).toBe("#ffaabbcc");
         expect(androidLaunchColor("rgb(64, 168, 196)")).toBe("#ff40a8c4");
         expect(androidLaunchColor("rgba(255, 255, 255, 0.5)")).toBe("#80ffffff");
         expect(androidLaunchColor("transparent")).toBe("#ff000000");
         expect(
-            generateGradleProperties("org.gradle.jvmargs=-Xmx1g\nnl.old=x\n", {
-                applicationId: "com.example.a",
-                versionCode: 3,
-                versionName: "1.0.2",
-            }),
-        ).toBe(
-            "org.gradle.jvmargs=-Xmx1g\nnl.applicationId=com.example.a\nnl.versionCode=3\nnl.versionName=1.0.2\n",
-        );
+            generateGradleProperties("org.gradle.jvmargs=-Xmx1g\nandroid.overridePathCheck=false\n"),
+        ).toBe("org.gradle.jvmargs=-Xmx1g\nandroid.overridePathCheck=true\n");
+    });
+
+    it("refuses a template whose official placeholders are missing", () => {
+        expect(() => generateAppBuildGradle("plugins { }\n", {
+            applicationId: "com.example.a",
+            versionCode: 3,
+            versionName: "1.0.2",
+        })).toThrow(/applicationId placeholder/);
     });
 });
 

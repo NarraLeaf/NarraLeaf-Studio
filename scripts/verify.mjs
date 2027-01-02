@@ -227,6 +227,7 @@ function failureOutput(check, output) {
 async function runTests() {
     const started = performance.now();
     await stageCodesignTools();
+    await stageAndroidProjectTemplate();
 
     const reportPath = path.join(os.tmpdir(), `nls-verify-${process.pid}.json`);
     try {
@@ -323,6 +324,20 @@ async function stageCodesignTools() {
         console.log(`verify: could not stage zsign, so the iOS signing oracle will skip:\n${indent(result.output.trimEnd())}`);
     } else if (result.output.includes("fetching")) {
         console.log("verify: staged zsign for the iOS signing oracle");
+    }
+}
+
+/**
+ * The Android project export tests run against the official Studio-Shell source
+ * snapshot and Gradle wrapper staged under resources/android-project. Staging is
+ * pinned and checksummed, and a no-op once done; without it those tests fail.
+ */
+async function stageAndroidProjectTemplate() {
+    const result = await run(["project/build/prepare-android-project-template.js"]);
+    if (result.code !== 0) {
+        console.log(`verify: could not stage the Android project template:\n${indent(result.output.trimEnd())}`);
+    } else if (result.output.includes("Staged")) {
+        console.log("verify: staged the Android project template from Studio-Shell");
     }
 }
 

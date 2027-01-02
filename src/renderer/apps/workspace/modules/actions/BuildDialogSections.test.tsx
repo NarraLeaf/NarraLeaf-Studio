@@ -333,12 +333,12 @@ describe("the signing page's target selection", () => {
         );
     }
 
-    it("offers neither Android nor GPG signing for a project-only export", () => {
+    it("hides Android signing for a project-only export while keeping the folder GPG row", () => {
         const markup = renderSigning({ android: ["android-project"] });
 
-        expect(markup).toContain("Select a target that can be signed.");
         expect(markup).not.toContain("Android");
-        expect(markup).not.toContain("Detached signatures");
+        expect(markup).not.toContain("Select a target that can be signed.");
+        expect(markup).toContain("Detached signatures");
     });
 
     it("restores Android and GPG rows once an APK is also selected", () => {

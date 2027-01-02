@@ -48,7 +48,6 @@ import {
     type PluginBuildConfigDeclaringPlugin,
 } from "@shared/utils/pluginBuildConfig";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
-import { describeBuildSigning } from "@shared/utils/buildSigning";
 import type { AppTagService } from "@/lib/workspace/services/appTag/AppTagService";
 import { countAppTagStoryUsage, type AppTagStoryUsage } from "@shared/story/appTagStoryUsage";
 import {
@@ -559,13 +558,26 @@ export function BuildDialogContent({
         };
     }, [request, runPreflight, contentRevision]);
 
-    // The same shared rule the pipeline uses: Android's project export does not
-    // consume the Android credential, and the global GPG slot applies only when
-    // the selection writes a regular file for it to sign.
+    // Only the platforms this build actually produces: a credential row for a
+    // target nobody selected is a question the author has no reason to answer.
+    //
+    // The GPG slot is the exception. It is filed under "linux" in the config,
+    // but its detached signatures cover every artifact the build writes, not
+    // Linux's - so it is offered whenever the build writes anything. Gating it
+    // on a Linux target would put it out of reach on a Windows host, which
+    // cannot build a Linux target at all.
     const signablePlatforms = useMemo(() => {
-        const slots = new Set(describeBuildSigning(request.targets).slots);
-        return SIGNING_PLATFORMS.filter(platform => slots.has(platform));
-    }, [request.targets]);
+        const producesSomething = DIALOG_PLATFORMS.some(platform => state.formats[platform].size > 0);
+        return SIGNING_PLATFORMS.filter(platform => {
+            if (platform === "linux") return producesSomething;
+            // The editable Android project is a source folder, not a package:
+            // it does not consume the Android signing credential.
+            if (platform === "android") {
+                return [...state.formats.android].some(format => format !== "android-project");
+            }
+            return state.formats[platform].size > 0;
+        });
+    }, [state.formats]);
 
     /**
      * What of the project the selected platforms fall short on.

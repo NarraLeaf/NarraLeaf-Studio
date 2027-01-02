@@ -98,6 +98,11 @@ jobs:
       - name: Stage the code-signing tools
         run: node project/build/prepare-codesign-tools.js
 
+      # The editable Android project tests run against the staged official
+      # Studio-Shell source tree and pinned Gradle wrapper.
+      - name: Stage the editable Android project template
+        run: node project/build/prepare-android-project-template.js
+
       # Both REQUIRE_* variables turn a missing tool into a failure rather than a
       # skip. These oracles are the only judgement from outside our own code on
       # whether a signed package is real, and a silent skip is indistinguishable

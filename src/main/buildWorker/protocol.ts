@@ -414,7 +414,7 @@ export type GameBuildWorkerAndroidProjectJob = {
     versionCode: number;
     orientation: MobileShellOrientation;
     backgroundColor: string;
-    /** The mobile variant of index.html, written over the site's copy only in the archive. */
+    /** The mobile variant of index.html, written over the site's copy under assets/www/. */
     indexHtmlOverride: string;
     /** Launcher icon slot → absolute path of the scaled PNG. */
     iconPngBySlot: Record<string, string>;

@@ -34,7 +34,6 @@ import {
 } from "@shared/types/assetCompression";
 import { SIGNING_CREDENTIAL_PLATFORM, SIGNING_CREDENTIAL_SECRET_FIELDS, signingNotarizes, type ResolvedAppleNotarization, type ResolvedSigningMaterial, type SigningPlatform } from "@shared/types/signing";
 import { resolveGameRuntimeInitialBackgroundColor } from "@shared/utils/gameRuntimeEntrySurface";
-import { describeBuildSigning, signingPlatformForTarget } from "@shared/utils/buildSigning";
 import { Fs } from "@shared/utils/fs";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import {
@@ -56,6 +55,7 @@ import {
     sidecarTargetPlatform,
     signingCredentialSupportedOnHost,
     signingExpiryCode,
+    signingPlatformForTarget,
     signingReachesNetwork,
     unprotectedTargetCodes,
     type ProjectSigningIds,
@@ -2975,9 +2975,17 @@ export class GameBuildManager {
             findings.push({ code: "unsigned-player", severity: "warning", section: "signing" });
         }
 
-        // Includes the global GPG slot only when this selection writes a regular file.
-        // Directory-only exports have nothing for checksums or detached signatures to cover.
-        for (const platform of describeBuildSigning(targets).slots) {
+        const slots = new Set(
+            targets.map(target => signingPlatformForTarget(target.platform))
+                .filter((slot): slot is SigningPlatform => slot !== null),
+        );
+        // Checked whenever one is configured, not only alongside a Linux target:
+        // the GPG signatures cover every artifact, and resolveSigningForBuild
+        // will go looking for this credential on the same terms.
+        if (configured("linux")) {
+            slots.add("linux");
+        }
+        for (const platform of slots) {
             const found = await this.preflightSigningCredential(vault, ids, platform);
             if (found.status === "none") {
                 continue;
@@ -3282,10 +3290,18 @@ export class GameBuildManager {
         targets: GameBuildTarget[],
     ): Promise<ResolvedBuildSigning> {
         const ids = readProjectSigningIds(projectConfig);
-        // The GPG slot is not tied to a Linux target: it covers the regular-file
-        // artifacts of any platform. The shared rule decides whether this selection
-        // writes any, so a project or folder export never reaches for a GPG key.
-        const needed = new Set(describeBuildSigning(targets).slots);
+        const needed = new Set(
+            targets.map(target => signingPlatformForTarget(target.platform))
+                .filter((slot): slot is SigningPlatform => slot !== null),
+        );
+        // The GPG slot is not tied to the target that shares its name: its
+        // detached signatures go beside every artifact this build writes. So it
+        // is resolved whenever the author configured one, whether or not a Linux
+        // target is in the request - which is the only way it is reachable at
+        // all from a Windows host, where a Linux target cannot be built.
+        if (ids.linux || this.commandLineSigning.has("linux")) {
+            needed.add("linux");
+        }
         const slots = [...needed].filter(slot => this.commandLineSigning.has(slot) || ids[slot]);
         if (slots.length === 0) {
             return {};
@@ -3346,9 +3362,10 @@ export class GameBuildManager {
     }
 
     /**
-     * Assemble the editable Android project job. This path deliberately does not
-     * read the mobile shell template package: a source export must work in a
-     * checkout or install without those prebuilt binaries and without signing.
+     * Assemble the editable Android project job. The template is the official
+     * Studio-Shell Android source staged by prepare-android-project-template.js
+     * under resources/android-project; this pass only supplies the per-project
+     * identity, icons, content and shell configuration.
      */
     private async buildAndroidProjectJob(
         session: BuildSession,
