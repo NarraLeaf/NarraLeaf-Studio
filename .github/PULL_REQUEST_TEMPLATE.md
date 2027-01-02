@@ -1,13 +1,17 @@
 <!--
+  Before opening any pull request, including a draft, obtain a maintainer's approval in the related issue.
+  Only the three core developers in the NarraLeaf organisation may skip this step. Other submissions without prior issue approval will be closed immediately.
+  创建 Pull Request（含草稿）前，须先在相关 Issue 中获得维护者明确同意。除 NarraLeaf 组织内的三名常驻开发者外，未开 Issue 或未通过评估就提交的 Pull Request 将被直接关闭
+
   Complete only the sections that apply to this change and remove the others.
   仅填写与本次变更相关的内容，并删除其余小节
 -->
 
-> Opening this pull request requests a review from the maintainers automatically; any one maintainer's approval is enough to merge. / 打开 Pull Request 后会自动请求维护者审查，任意一位维护者批准即可合并
+> Opening a pull request automatically requests a review. Merging requires approval from one maintainer and passing all CI checks. / 创建 Pull Request 后会自动请求审查，合并前须获得一位维护者批准并通过全部 CI 检查
 
 ## Summary / 变更说明
 
-<!-- What changes, and why? Link the related issue. / 说明改动内容与原因，并关联相关 Issue -->
+<!-- Describe what changed and why in formal, precise language. English is preferred. Link the approved issue. / 请使用正式、准确的书面语说明变更内容与原因，建议使用英文，并关联已通过评估的 Issue -->
 
 ## Verification / 验证
 
@@ -27,7 +31,7 @@
 
 - [ ] Pull request targets `develop` / Pull Request 的目标分支为 `develop`
 - [ ] Scope is limited to one logical change / 变更范围聚焦单一逻辑变更
-- [ ] Related issue is linked, or the reason an issue is unnecessary is stated / 已关联相关 Issue，或已说明无需关联的原因
+- [ ] A maintainer approved the change in the linked issue before this pull request was opened / 创建 Pull Request 前，维护者已在所关联的 Issue 中评估并同意此次变更
 - [ ] Tests cover the affected behaviour and failure paths / 测试覆盖受影响行为与失败路径
 - [ ] User-visible text is localised and follows `docs/help-system.md` / 用户可见文案已完成本地化，并遵循 `docs/help-system.md`
 - [ ] UI changes follow `docs/design-system.md` and include visual evidence when applicable / 界面改动遵循 `docs/design-system.md`，适用时已附视觉证据

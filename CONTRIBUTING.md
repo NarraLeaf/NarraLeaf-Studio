@@ -6,8 +6,10 @@ NarraLeaf Studio accepts bug reports, documentation improvements, fixes and feat
 
 ## Before starting
 
+**A maintainer must review and approve the proposed change in an issue before you open a pull request.** This applies to all pull requests, including new features, bug fixes and drafts. Maintainers will immediately close any pull request opened without prior issue approval. Only the three core developers in the NarraLeaf organisation may skip this step. All other requirements apply to everyone.
+
 - Search [existing issues](https://github.com/NarraLeaf/NarraLeaf-Studio/issues) and pull requests before opening a new one.
-- Use the issue forms for bug reports and feature requests. For a new feature or a large architectural change, describe the problem, intended behaviour and affected area before implementation.
+- If no issue covers the change, open one. Use the issue forms for bug reports and feature requests. Describe the problem, intended behaviour and affected area in the issue before implementation.
 - Report security vulnerabilities through [GitHub Security Advisories](https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new), not a public issue.
 - Plugin registration and official plugin submissions belong in [NarraLeaf/Plugins](https://github.com/NarraLeaf/Plugins). Its [CONTRIBUTING.md](https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.md) defines that process. Studio can install plugins from a local directory without registry submission.
 - Keep public reports, commits, comments, tests and screenshots free of credentials, personal data, unpublished project content and names of third-party games or characters. Refer to a ported game as "a ported game" and anonymise test data.
@@ -30,11 +32,12 @@ The repository does not commit `yarn.lock`; CI installs with `yarn install --no-
 `develop` is the integration branch. `master` carries released versions. Fork the repository, create a topic branch from `develop`, and open every pull request against `develop`.
 
 - Keep each pull request focused on one logical change. Separate refactors from behaviour changes where practical.
-- Open a draft pull request when early feedback would help.
-- Link the related issue, or state why an issue is unnecessary.
+- Link the issue where a maintainer approved the change. After approval, you may open a draft pull request for early feedback on the implementation.
 - Keep the branch current with `develop` and resolve conflicts locally.
 - Complete the pull request template, including the checks executed and visual evidence for UI changes.
-- After opening a pull request, wait for all CI checks to pass. If CI fails, the CI Bot posts a notification on the pull request; address the failure and push the update.
+- Use formal, precise language to describe what changed and why. English is preferred. Chinese is discouraged and subject to the same standard. Maintainers will close pull requests whose descriptions are both colloquial and inaccurate.
+- Submit high-quality code that meets the [code requirements](docs/code-requirements.md). Maintainers will immediately close pull requests containing low-quality AI-generated code.
+- All CI checks on the pull request must pass before merge. If CI fails, follow the CI Bot notification to resolve the failure and push the update.
 - Once CI is green, wait for a maintainer to review and merge. Do not merge the pull request yourself.
 - Passing CI is necessary, not sufficient: maintainers also review scope, architecture, user-facing behaviour, design and localisation.
 

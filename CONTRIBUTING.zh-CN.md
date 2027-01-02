@@ -6,8 +6,10 @@ NarraLeaf Studio 接受缺陷报告、文档改进、缺陷修复，以及符合
 
 ## 开始之前
 
+**创建 Pull Request 前，必须先由维护者在 Issue 中评估并明确同意拟议变更。** 此规则适用于所有 Pull Request，包括新增功能、缺陷修复和 Draft Pull Request。未开 Issue 或未通过评估就提交的 Pull Request 将被直接关闭。仅 NarraLeaf 组织内的三名常驻开发者可跳过此步骤，其他要求对所有人均适用
+
 - 创建 Issue 或 Pull Request 前，请先搜索已有的 [Issue](https://github.com/NarraLeaf/NarraLeaf-Studio/issues) 与 Pull Request
-- 缺陷报告与功能建议请使用仓库提供的 Issue 表单。新增功能或大范围架构调整须先通过 Issue 说明问题、预期行为与影响范围，再进入实现
+- 如无相关 Issue，请先创建。缺陷报告与功能建议请使用仓库提供的 Issue 表单。开始实现前，请在 Issue 中说明问题、预期行为与影响范围
 - 安全漏洞请通过 [GitHub Security Advisories](https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new) 私下报告，不得公开提交 Issue
 - 插件登记与官方插件提交由 [NarraLeaf/Plugins](https://github.com/NarraLeaf/Plugins) 管理，具体流程见该仓库的 [CONTRIBUTING.md](https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.md)。Studio 支持从本地目录安装插件，无需先完成插件仓库登记
 - 公开的 Issue、提交信息、评论、测试数据与截图中不得包含凭据、个人信息、未公开的项目内容，或第三方游戏与角色名称。涉及移植项目时，统一使用 `a ported game`，并对测试数据作匿名化处理
@@ -30,11 +32,12 @@ yarn install
 `develop` 为集成分支，`master` 承载已发布版本。请先 Fork 仓库，从 `develop` 创建主题分支，并将所有 Pull Request 的目标分支设为 `develop`
 
 - 保持每个 Pull Request 聚焦单一逻辑变更。条件允许时，将重构与行为变更拆分处理
-- 需要早期反馈时，可先创建 Draft Pull Request
-- 关联相关 Issue，或说明无需关联的原因
+- 关联维护者已评估通过的 Issue。如需就实现方案征求早期反馈，可在评估通过后创建 Draft Pull Request
 - 保持分支与 `develop` 同步，并在本地解决冲突
 - 按模板填写 Pull Request，包括已执行的检查与界面改动所需的视觉证据
-- 创建 Pull Request 后，请等待全部 CI 检查通过。若 CI 未通过，CI Bot 会在 Pull Request 中发出通知；请根据通知处理失败项并重新推送
+- 请使用正式、准确的书面语说明变更内容与原因。建议使用英文，不建议使用中文。中文描述须遵循相同标准。描述口语化且不准确的 Pull Request 将被关闭
+- 请提交符合[代码要求](docs/code-requirements.zh-CN.md)的高质量代码。包含低质量 AI 生成代码的 Pull Request 将被直接关闭
+- 合并前必须通过 Pull Request 的全部 CI 检查。若 CI 未通过，请根据 CI Bot 的通知处理失败项并重新推送
 - CI 通过后，请等待维护者审查与合并，请勿自行合并 Pull Request
 - CI 通过是必要条件，不替代维护者对变更范围、架构、用户可见行为、设计规范与本地化的审查
 
